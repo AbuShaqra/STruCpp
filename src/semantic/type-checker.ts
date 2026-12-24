@@ -159,6 +159,7 @@ import {
   type SpelledName,
 } from "./enum-name-clash.js";
 import { stripEnEno, walkAST } from "../ast-utils.js";
+import { acceptedWith, hintFeatures } from "./feature-hints.js";
 import {
   addressFit,
   addressMisuse,
@@ -5536,6 +5537,7 @@ export class TypeChecker {
       fail(
         `Cannot assign ${typeNameUtil(valueType)} to ${typeNameUtil(target)}`,
       );
+      this.hint(...this.enumStoreFeatures(target, valueType));
     }
   }
 
@@ -11823,9 +11825,15 @@ export class TypeChecker {
    * `to`: as TwinCAT, when its base type is no wider (C0032 otherwise).
    */
   private enumFitsEnum(to: IECType, from: IECType): boolean {
-    if (this.strict || !hasFeature(this.features, FEATURES.enum_conversions)) {
-      return false;
-    }
+    return (
+      !this.strict &&
+      hasFeature(this.features, FEATURES.enum_conversions) &&
+      this.enumBaseFits(to, from)
+    );
+  }
+
+  /** Whether the enumeration `from` has a base type no wider than that of another one `to`. */
+  private enumBaseFits(to: IECType, from: IECType): boolean {
     if (to.typeKind !== "enum" || from.typeKind !== "enum") return false;
     const target = this.enumBaseElementary(to);
     const source = this.enumBaseElementary(from);
@@ -11835,6 +11843,72 @@ export class TypeChecker {
       source.sizeBits <= target.sizeBits &&
       typeNameUtil(to).toUpperCase() !== typeNameUtil(from).toUpperCase()
     );
+  }
+
+  /** `s[i]`, a character of a string: a BYTE or WORD with string_byte_index. */
+  private isStringCharacter(expr: Expression): boolean {
+    const e = unparenthesized(expr);
+    return (
+      (e.kind === "VariableExpression" && e.stringElement === true) ||
+      (e.kind === "CallResultAccessExpression" &&
+        e.accessChain.some(
+          (s) => s.kind === "subscript" && s.stringElement === true,
+        ))
+    );
+  }
+
+  /** The features that take `value`, of type `from`, in `target`, of type `to`. */
+  private storeFeatures(
+    to: IECType,
+    from: IECType,
+    target: Expression,
+    value: Expression,
+  ): FeatureDef[] {
+    const number = (t: IECType): boolean =>
+      this.integerOrBitBase(t) !== undefined;
+    return (this.isStringCharacter(value) && number(to)) ||
+      (this.isStringCharacter(target) && number(from))
+      ? [FEATURES.string_byte_index]
+      : this.enumStoreFeatures(to, from);
+  }
+
+  /** Name the features that accept the form the last error refuses; they are off under --strict. */
+  private hint(...features: FeatureDef[]): void {
+    if (!this.strict) hintFeatures(this.errors, this.features, features);
+  }
+
+  /** Name enum_as_number for a numeric standard function whose arguments are enumerations and integers. */
+  private hintEnumArgument(expr: FunctionCallExpression): void {
+    const upper = expr.functionName.toUpperCase();
+    if (!ENUM_NUMBER_FUNCTIONS.has(upper)) return;
+    const inputs = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    const values =
+      upper === "SEL" || upper === "MUX" ? inputs.slice(1) : inputs;
+    const types = values.map((a) => a.value.resolvedType);
+    if (
+      types.every(
+        (t) =>
+          t !== undefined &&
+          (t.typeKind === "enum" || this.integerOrBitBase(t) !== undefined),
+      )
+    ) {
+      this.hint(FEATURES.enum_as_number);
+    }
+  }
+
+  /** The features that take a value of type `from` where `to` is declared, for an enumeration in either. */
+  private enumStoreFeatures(to: IECType, from: IECType): FeatureDef[] {
+    if (to.typeKind === "enum" && from.typeKind === "enum") {
+      return this.enumBaseFits(to, from) ? [FEATURES.enum_conversions] : [];
+    }
+    if (to.typeKind !== "enum" && from.typeKind !== "enum") return [];
+    const other = to.typeKind === "enum" ? from : to;
+    if (this.integerOrBitBase(other) !== undefined) {
+      return [FEATURES.enum_integer_ops];
+    }
+    return other === to && this.isRealTarget(to)
+      ? [FEATURES.enum_integer_ops, FEATURES.enum_as_number]
+      : [];
   }
 
   /**
@@ -12725,8 +12799,26 @@ export class TypeChecker {
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
       );
+    // Two enumerations, or one beside an integer or a bit string
+    const operands = [leftType, rightType].every(
+      (t) => t.typeKind === "enum" || this.integerOrBitBase(t) !== undefined,
+    );
+    // Ed. 3's AND, OR and XOR take no integer, so none of its enumerations
+    const accepted =
+      operands &&
+      !(this.inOutErrors && ["AND", "OR", "XOR"].includes(expr.operator));
+    const mixed =
+      leftEnum &&
+      rightEnum &&
+      typeNameUtil(leftType).toUpperCase() !==
+        typeNameUtil(rightType).toUpperCase();
+    const features =
+      mixed && !COMPARISON_OPS.has(expr.operator)
+        ? [FEATURES.enum_integer_ops, FEATURES.enum_conversions]
+        : [FEATURES.enum_integer_ops];
     if (!COMPARISON_OPS.has(expr.operator)) {
       fail(enumOperatorMessage(expr.operator, leftEnum ? leftType : rightType));
+      if (accepted) this.hint(...features);
       return true;
     }
     const other = leftEnum ? rightType : leftType;
@@ -12741,6 +12833,7 @@ export class TypeChecker {
       fail(
         `Cannot compare ${typeNameUtil(leftType)} with ${typeNameUtil(rightType)}; an enumeration compares only with a value of its own enumeration`,
       );
+      if (accepted) this.hint(...features);
     }
     return false;
   }
@@ -13352,6 +13445,9 @@ export class TypeChecker {
           expr.sourceSpan.startCol,
           expr.sourceSpan.file,
         );
+        if (expr.operator !== "NOT" || !this.inOutErrors) {
+          this.hint(FEATURES.enum_integer_ops);
+        }
         return undefined;
       }
     }
@@ -18279,6 +18375,12 @@ export class TypeChecker {
       target.sourceSpan.startCol,
       target.sourceSpan.file,
     );
+    if (
+      propShape?.chain[0] === "reference_to" ||
+      this.isReferenceToAlias(prop.type)
+    ) {
+      this.hint(FEATURES.reference_property_writes);
+    }
   }
 
   /** Refuse a positional output argument into a value property or a read-only property. */
@@ -23346,6 +23448,12 @@ export class TypeChecker {
         value.sourceSpan.startCol,
         value.sourceSpan.file,
       );
+      if (
+        address ||
+        (compared && INTEGER_STORAGE[base] !== undefined && base !== "BOOL")
+      ) {
+        this.hint(FEATURES.null_as_number);
+      }
     }
   }
 
@@ -24525,6 +24633,9 @@ export class TypeChecker {
             bound.sourceSpan.startCol,
             bound.sourceSpan.file,
           );
+          if (controlType !== undefined && label !== "step") {
+            this.hint(...this.enumStoreFeatures(controlType, boundType));
+          }
         }
         // Start, end and step are stored in the control variable.
         const addressBound = new Set<Expression>();
@@ -24622,6 +24733,11 @@ export class TypeChecker {
               stmt.sourceSpan.startCol,
               stmt.sourceSpan.file,
             );
+            if (ctrlType.typeKind === "enum") {
+              this.hint(FEATURES.enum_as_number);
+            } else if (this.isBitStringTarget(stepped)) {
+              this.hint(FEATURES.permissive_for);
+            }
           }
           // A POINTER TO control variable takes an address (`e : PINT` included).
           if (level === "pointer_to") {
@@ -26388,6 +26504,7 @@ export class TypeChecker {
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
       );
+      if (!difference) this.hintIntegerAddress(expr, integer, scope);
       return "refuse";
     };
     const notRefMessage = (sourceText: string): boolean => {
@@ -27214,6 +27331,7 @@ export class TypeChecker {
         value.sourceSpan.startCol,
         value.sourceSpan.file,
       );
+      this.hint(...this.storeFeatures(targetType, valueType, target, value));
       return;
     }
   }
@@ -28399,6 +28517,7 @@ export class TypeChecker {
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
       );
+      this.hint(...this.enumStoreFeatures(paramType, valueType));
     });
   }
 
@@ -28596,6 +28715,9 @@ export class TypeChecker {
         fail(
           `REFERENCE TO input '${input.name}' needs a variable to refer to, not an expression`,
         );
+        if (this.isStringLiteralFor(target, value)) {
+          this.hint(FEATURES.literal_references);
+        }
         return;
       }
       if (
@@ -28879,9 +29001,19 @@ export class TypeChecker {
     target: ReferenceShape,
     value: Expression,
   ): boolean {
-    const literal = unparenthesized(value);
     return (
       hasFeature(this.features, FEATURES.literal_references) &&
+      this.isStringLiteralFor(target, value)
+    );
+  }
+
+  /** Whether `value` is a string literal of the string type a REFERENCE TO `target` refers to. */
+  private isStringLiteralFor(
+    target: ReferenceShape,
+    value: Expression,
+  ): boolean {
+    const literal = unparenthesized(value);
+    return (
       literal.kind === "LiteralExpression" &&
       target.chain.length === 1 &&
       (literal.literalType === "STRING" || literal.literalType === "WSTRING") &&
@@ -29157,7 +29289,11 @@ export class TypeChecker {
           ) {
             return undefined;
           }
-          return `${describeReferenceShape(t)} cannot refer to ${withArticle(stringText(v))} variable`;
+          const accepted =
+            target.chain.length === 1 && target.chain[0] === "reference_to"
+              ? [FEATURES.string_reference_lengths]
+              : [];
+          return `${describeReferenceShape(t)} cannot refer to ${withArticle(stringText(v))} variable${acceptedWith(accepted)}`;
         }
         if (
           target.chain[0] === "reference_to" &&
@@ -31156,6 +31292,7 @@ export class TypeChecker {
       operand.sourceSpan.startCol,
       operand.sourceSpan.file,
     );
+    if (what === "ADR()") this.hint(FEATURES.constant_addresses);
     return true;
   }
 
@@ -35162,7 +35299,22 @@ export class TypeChecker {
       ? "A difference of two addresses is a byte count, not an address; a POINTER TO takes ADR(...), another pointer or 0"
       : "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
     this.addError(message, span.startLine, span.startCol, span.file);
+    if (!difference) this.hintIntegerAddress(value, integer, scope);
     return true;
+  }
+
+  /** Name integer_into_pointer where it takes the refused integer `value`: no 32-bit variable. */
+  private hintIntegerAddress(
+    value: Expression,
+    base: string | undefined,
+    scope: Scope,
+  ): void {
+    if (
+      (base !== undefined && elementarySize(base)?.bytes !== 4n) ||
+      this.pointsAsConstant(value, scope)
+    ) {
+      this.hint(FEATURES.integer_into_pointer);
+    }
   }
 
   /**
@@ -35204,6 +35356,7 @@ export class TypeChecker {
         v.sourceSpan.startCol,
         v.sourceSpan.file,
       );
+      this.hintIntegerAddress(v, base, scope);
       return true;
     });
   }
@@ -35406,6 +35559,9 @@ export class TypeChecker {
         value.sourceSpan.startCol,
         value.sourceSpan.file,
       );
+      if (exactIntegerValue(value) !== undefined) {
+        this.hint(FEATURES.integer_into_pointer);
+      }
       return;
     }
     this.checkStatementKind(
@@ -35538,6 +35694,9 @@ export class TypeChecker {
       target.sourceSpan.startCol,
       target.sourceSpan.file,
     );
+    if (elementarySize(base)?.bytes !== 4n) {
+      this.hint(FEATURES.integer_into_pointer);
+    }
     return "refused";
   }
 
@@ -40066,6 +40225,7 @@ export class TypeChecker {
       other.value.sourceSpan.startCol,
       other.value.sourceSpan.file,
     );
+    this.hintEnumArgument(expr);
     return "refused";
   }
 
@@ -40173,6 +40333,7 @@ export class TypeChecker {
       index.sourceSpan.startCol,
       index.sourceSpan.file,
     );
+    this.hint(FEATURES.enum_integer_ops);
   }
 
   /**
@@ -40262,6 +40423,16 @@ export class TypeChecker {
       label.sourceSpan.startCol,
       label.sourceSpan.file,
     );
+    if (selectorType.typeKind === "enum" && labelType.typeKind === "enum") {
+      this.hint(...this.enumStoreFeatures(selectorType, labelType));
+    } else if (
+      (selectorType.typeKind === "enum" &&
+        this.integerOrBitBase(labelType) !== undefined) ||
+      (labelType.typeKind === "enum" &&
+        this.integerOrBitBase(selectorType) !== undefined)
+    ) {
+      this.hint(FEATURES.enum_as_number);
+    }
   }
 
   /** `SEL(b, 1, 2)`, `MUX(k, 1, 2)`: a selection among integer literals, which takes its type from its use. */
@@ -40672,6 +40843,9 @@ export class TypeChecker {
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
     );
+    if (signatures.every((x) => x.startsWith("POINTER TO "))) {
+      this.hint(FEATURES.mixed_pointer_selection);
+    }
     this.refusedSelections.add(expr);
     return true;
   }
@@ -41407,6 +41581,7 @@ export class TypeChecker {
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
       );
+      this.hintEnumArgument(expr);
     });
     this.enumOrderingChecked.set(expr, refused);
     return refused;
@@ -41577,6 +41752,10 @@ export class TypeChecker {
       arg.value.sourceSpan.startCol,
       arg.value.sourceSpan.file,
     );
+    // Ed. 3's ANY_REAL takes no integer
+    if (expected !== "ANY_REAL" || !this.inOutErrors) {
+      this.hintEnumArgument(expr);
+    }
   }
 
   /**

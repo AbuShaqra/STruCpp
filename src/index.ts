@@ -40,6 +40,7 @@ import { markGlobalScopeDots } from "./frontend/global-scope-operator.js";
 import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
 import { transpileILSource } from "./il/il-transpiler.js";
+import { copyFeatureHint } from "./semantic/feature-hints.js";
 import { buildProjectModel } from "./project-model.js";
 import { libraryDeclarationsIn } from "./semantic/library-declarations.js";
 import { SymbolTables } from "./semantic/symbol-table.js";
@@ -3520,13 +3521,15 @@ function runPipeline(
       // A pass that threw on a tree the parser repaired says nothing new
       if (recovered && err === semanticResult.failure) continue;
       if (echoes.has(err)) continue;
-      errors.push({
+      const error: CompileError = {
         message: err.message,
         line: err.line ?? 0,
         column: err.column ?? 0,
         severity: "error",
         ...(err.file ? { file: err.file } : {}),
-      });
+      };
+      copyFeatureHint(err, error);
+      errors.push(error);
     }
     for (const warn of semanticResult.warnings) {
       warnings.push({

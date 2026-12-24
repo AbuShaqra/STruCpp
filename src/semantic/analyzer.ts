@@ -210,6 +210,7 @@ import {
   stripEnEno,
   walkAST,
 } from "../ast-utils.js";
+import { hintFeatures } from "./feature-hints.js";
 import {
   charLiteralUnits,
   stringBodyBeforeNul,
@@ -637,6 +638,15 @@ function droppedFractionDigits(literal: LiteralExpression): string | undefined {
     return undefined;
   }
   return `${unit[0]} literal '${literal.rawValue}' has digits below ${unit[2]}, the ${unit[0]} resolution`;
+}
+
+/** Where a METHOD differs from the one it stands for. */
+interface SignatureMismatch {
+  detail: string;
+  /** The parameters compared alike before it. */
+  parameter: number;
+  /** The feature differing_signatures accepts it. */
+  acceptedDiffering?: boolean;
 }
 
 export class SemanticAnalyzer {
@@ -2342,6 +2352,9 @@ export class SemanticAnalyzer {
             span.startCol,
             span.file,
           );
+          if (this.convertible(property.type, req.type)) {
+            this.hint(FEATURES.differing_signatures);
+          }
           continue;
         }
         const accessors: [string, boolean, boolean][] = [
@@ -6476,12 +6489,29 @@ export class SemanticAnalyzer {
     });
   }
 
+  /** Name the feature that accepts the form the last error refuses. */
+  private hint(feature: FeatureDef): void {
+    hintFeatures(this.errors, this.features, [feature]);
+  }
+
   /** Feature differing_signatures: `a` may stand where the INTERFACE declares `b`. */
   private mayDiffer(a: TypeReference, b: TypeReference): boolean {
     return (
       hasFeature(this.features, FEATURES.differing_signatures) &&
-      convertibleInSignature(this.throughAliases(a), this.throughAliases(b))
+      this.convertible(a, b)
     );
+  }
+
+  private convertible(a: TypeReference, b: TypeReference): boolean {
+    return convertibleInSignature(
+      this.throughAliases(a),
+      this.throughAliases(b),
+    );
+  }
+
+  /** Whether `a` and `b` are one type once their aliases are followed. */
+  private sameThroughAliases(a: TypeReference, b: TypeReference): boolean {
+    return sameCppType(this.aliasedTypeKey(a), this.aliasedTypeKey(b));
   }
 
   /**
@@ -6517,6 +6547,7 @@ export class SemanticAnalyzer {
         );
       } else {
         this.addError(what, startLine, startCol, file);
+        this.hint(FEATURES.differing_signatures);
       }
     };
     const libraryMethods = this.libraryBaseMethods(fb, fbMap) ?? [];
@@ -6584,6 +6615,10 @@ export class SemanticAnalyzer {
     if (!hasFeature(this.features, FEATURES.differing_signatures)) {
       return this.libraryTypeKey(type);
     }
+    return this.aliasedTypeKey(type);
+  }
+
+  private aliasedTypeKey(type: TypeReference): string {
     const end = this.throughAliases(type);
     return this.libraryTypeKey(
       aliasedDeclaration(end, this.symbolTables) ?? end,
@@ -6667,7 +6702,7 @@ export class SemanticAnalyzer {
     required: MethodDeclaration,
     other: string,
     inputsMayDiffer = false,
-  ): { detail: string; parameter: number } | undefined {
+  ): SignatureMismatch | undefined {
     const key = (m: MethodDeclaration): string =>
       m.returnType ? this.signatureKey(m.returnType) : "";
     const result = (m: MethodDeclaration): string =>
@@ -6676,6 +6711,10 @@ export class SemanticAnalyzer {
       return {
         detail: `it returns ${result(method)}, ${other} ${result(required)}`,
         parameter: 0,
+        acceptedDiffering:
+          method.returnType !== undefined &&
+          required.returnType !== undefined &&
+          this.sameThroughAliases(method.returnType, required.returnType),
       };
     }
     const own = signatureParams(method);
@@ -6705,6 +6744,10 @@ export class SemanticAnalyzer {
         return {
           detail: `parameter ${i + 1} '${a.name}' is ${typeText(a.type)}, ${other}'s '${b.name}' is ${typeText(b.type)}`,
           parameter: i,
+          acceptedDiffering:
+            (a.blockType !== "VAR_IN_OUT" &&
+              this.sameThroughAliases(a.type, b.type)) ||
+            (!byRef && inputsMayDiffer && this.convertible(a.type, b.type)),
         };
       }
     }
@@ -6824,7 +6867,12 @@ export class SemanticAnalyzer {
           // TwinCAT compares the inputs of the block's own METHOD only
           !fb.methods.includes(method),
         );
-        if (mismatch !== undefined) fail(mismatch.detail);
+        if (mismatch !== undefined) {
+          fail(mismatch.detail);
+          if (mismatch.acceptedDiffering === true) {
+            this.hint(FEATURES.differing_signatures);
+          }
+        }
         for (let i = 0; i < (mismatch?.parameter ?? own.length); i++) {
           const a = own[i]!;
           const b = want[i]!;
@@ -7475,6 +7523,7 @@ export class SemanticAnalyzer {
                       stmt.sourceSpan.startCol,
                       stmt.sourceSpan.file,
                     );
+                    this.hint(FEATURES.reference_property_writes);
                     break;
                   }
                   if (info.referenceTarget === undefined) break;

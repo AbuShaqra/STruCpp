@@ -51,6 +51,8 @@ import type {
 import { WORD_COUNTER_SUFFIX } from "../library/word-counters.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { FEATURES } from "../dialect.js";
+import { acceptedWith } from "./feature-hints.js";
 import { declaredBeside } from "../library/clash-renames.js";
 import {
   dereferenced,
@@ -314,6 +316,9 @@ function sameVariable(a: Expression, b: Expression): boolean {
       : undefined;
   return path(a) !== undefined && path(a) === path(b);
 }
+
+/** Why repeated_named_args does not leave out an earlier value. */
+const LOST_CALL = "the earlier value holds a call, which would not run";
 
 class StandardParameterNames {
   private readonly errors: CompileError[] = [];
@@ -749,16 +754,8 @@ class StandardParameterNames {
     callee: string,
   ): boolean {
     if (this.repeatWarnings === undefined) return false;
-    const last = args.find((a) => a === later);
-    const first = args.find(
-      (a) =>
-        a !== last && a.overridden !== true && a.name?.toUpperCase() === key,
-    );
-    if (first === undefined || last === undefined) return false;
-    if ((first.isOutput === true) !== (last.isOutput === true)) return false;
-    if (last.isOutput === true) {
-      if (!sameVariable(first.value, last.value)) return false;
-    } else if (this.callsAnything(first.value)) return false;
+    const first = this.repeatedArgument(args, key, later);
+    if (first === undefined || typeof first === "string") return false;
     first.overridden = true;
     const span = later.sourceSpan;
     this.repeatWarnings.push({
@@ -769,6 +766,44 @@ class StandardParameterNames {
       ...(span.file !== undefined ? { file: span.file } : {}),
     });
     return true;
+  }
+
+  /** The argument `later` repeats, or why it cannot be left out; undefined where there is none. */
+  private repeatedArgument(
+    args: Argument[],
+    key: string,
+    later: { sourceSpan: SourceSpan },
+  ): Argument | string | undefined {
+    const last = args.find((a) => a === later);
+    const first = args.find(
+      (a) =>
+        a !== last && a.overridden !== true && a.name?.toUpperCase() === key,
+    );
+    if (first === undefined || last === undefined) return undefined;
+    if ((first.isOutput === true) !== (last.isOutput === true)) {
+      return undefined;
+    }
+    if (last.isOutput === true) {
+      return sameVariable(first.value, last.value)
+        ? first
+        : "both captures would have to name one plain variable";
+    }
+    return this.callsAnything(first.value) ? LOST_CALL : first;
+  }
+
+  /** What an error for the repeated argument `later` adds: the feature that accepts it, or why it does not. */
+  private repeatNote(
+    args: Argument[],
+    key: string,
+    later: { sourceSpan: SourceSpan },
+  ): string {
+    const first = this.repeatedArgument(args, key, later);
+    if (typeof first === "string") {
+      return this.repeatWarnings === undefined ? "" : `: ${first}`;
+    }
+    return first === undefined || this.repeatWarnings !== undefined
+      ? ""
+      : acceptedWith([FEATURES.repeated_named_args]);
   }
 
   /**
@@ -801,6 +836,23 @@ class StandardParameterNames {
       ...(span.file !== undefined ? { file: span.file } : {}),
     });
     return true;
+  }
+
+  /** As {@link repeatNote}, for an element of a structure initializer. */
+  private repeatedElementNote(
+    parts: ReadonlyArray<{ name?: string; value?: Expression }>,
+    key: string,
+  ): string {
+    const first = parts.find((e) => e.name?.toUpperCase() === key);
+    if (
+      !this.namesProperty(key) &&
+      (first?.value === undefined || this.callsAnything(first.value))
+    ) {
+      return this.repeatWarnings === undefined ? "" : `: ${LOST_CALL}`;
+    }
+    return this.repeatWarnings === undefined
+      ? acceptedWith([FEATURES.repeated_named_args])
+      : "";
   }
 
   /**
@@ -865,7 +917,10 @@ class StandardParameterNames {
             `Parameter '${key}' of '${this.value(type).name}' is given more than once` +
             (before.toUpperCase() === written.toUpperCase()
               ? ""
-              : `: '${before}' and '${written}' are the same parameter`),
+              : `: '${before}' and '${written}' are the same parameter`) +
+            (args
+              ? this.repeatNote(args, key, part)
+              : this.repeatedElementNote(parts, key)),
           line: span.startLine,
           column: span.startCol,
           severity: "error",
@@ -893,7 +948,9 @@ class StandardParameterNames {
         }
         const span = part.sourceSpan;
         this.errors.push({
-          message: `Parameter '${key}' of '${callee}' is given more than once`,
+          message:
+            `Parameter '${key}' of '${callee}' is given more than once` +
+            (part.isOutput === true ? this.repeatNote(parts, key, part) : ""),
           line: span.startLine,
           column: span.startCol,
           severity: "error",

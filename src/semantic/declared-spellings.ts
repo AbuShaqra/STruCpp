@@ -26,6 +26,7 @@ import { allTokens, tokenize } from "../frontend/lexer.js";
 import { respellWordCounters } from "../library/word-counters.js";
 import { displayDirectAddresses } from "./lower-direct-addresses.js";
 import type { CompileError } from "../types.js";
+import { applyFeatureHints } from "./feature-hints.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import {
@@ -1100,4 +1101,5 @@ export function respellDiagnostics(
       }
     }
   }
+  applyFeatureHints(diagnostics);
 }

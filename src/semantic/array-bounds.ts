@@ -55,6 +55,8 @@ import {
   type ConstantLookup,
 } from "../library/constant-values.js";
 import { FEATURES } from "../dialect.js";
+import { acceptedWith } from "./feature-hints.js";
+import { platformTypeTarget } from "./platform-types.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import {
   exactIntegerValue,
@@ -3364,7 +3366,13 @@ export function resolveArrayBounds(
         ? `${unknown} in a constant expression needs the feature sizeof_bounds`
         : /^X/i.test(unknown) && !options.sizes.vendorOperators
           ? `XSIZEOF needs the feature ${FEATURES.vendor_operators.id}`
-          : `the size of ${unknown} is not known here`;
+          : `the size of ${unknown} is not known here${
+              !options.sizes.platformTypes &&
+              platformTypeTarget(/\((.*)\)/.exec(unknown)?.[1] ?? "") !==
+                undefined
+                ? acceptedWith([FEATURES.platform_types])
+                : ""
+            }`;
   const diagnostic = (
     expr: { sourceSpan: Expression["sourceSpan"] },
     message: string,

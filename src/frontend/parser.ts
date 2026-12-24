@@ -12,12 +12,15 @@ import {
   CstNode,
   EOF,
   MismatchedTokenException,
+  type IRecognitionException,
   type IToken,
   type TokenType,
 } from "chevrotain";
 import * as tokens from "./lexer.js";
 import { takeGlobalScopeDots } from "./global-scope-operator.js";
 import { keywordsAsNames } from "./keyword-names.js";
+import { FEATURES } from "../dialect.js";
+import { acceptedWith, withHint } from "../semantic/feature-hints.js";
 import { resolveErrorMessageProvider } from "./parser-error-message-provider.js";
 
 /** Contextual keywords accepted as names (derived from keyword metadata). */
@@ -632,6 +635,9 @@ export class STParser extends CstParser {
   /** Feature case_else_anywhere, for the parse in progress. */
   caseElseAnywhere = false;
 
+  /** The first label after each ELSE branch that case_else_anywhere would accept. */
+  labelsAfterElse = new Set<IToken>();
+
   /** Record one parse error at the first extra `;` after a declaration or header. */
   private recordExtraDeclarationSemicolon(
     extra: IToken,
@@ -642,7 +648,7 @@ export class STParser extends CstParser {
     this.errors = [
       ...this.errors,
       new MismatchedTokenException(
-        `Unexpected extra ';' after a ${what}; remove the duplicate ';'`,
+        `Unexpected extra ';' after a ${what}; remove the duplicate ';'${acceptedWith([FEATURES.repeated_semicolons])}`,
         extra,
         previous,
       ),
@@ -2979,6 +2985,14 @@ export class STParser extends CstParser {
       DEF: () => {
         this.CONSUME(tokens.ELSE);
         this.SUBRULE(this.statementList);
+        this.ACTION(() => {
+          if (
+            this.LA(1).tokenType !== tokens.END_CASE &&
+            this.isCaseLabelStart()
+          ) {
+            this.labelsAfterElse.add(this.LA(1));
+          }
+        });
       },
     });
     this.CONSUME(tokens.END_CASE);
@@ -4099,6 +4113,35 @@ export interface ParseOptions {
 }
 
 /**
+ * The errors of `parser` over `input`, each at a form a feature would accept
+ * with that feature named: a leading dot, or a label after ELSE in a CASE.
+ */
+function withFeatureNames(
+  parser: STParser,
+  input: IToken[],
+  options: ParseOptions,
+): IRecognitionException[] {
+  const { errors } = parser;
+  if (errors.length === 0) return errors;
+  const dots = new Set(
+    options.globalScopeOperator === true
+      ? []
+      : takeGlobalScopeDots(input).dots.values(),
+  );
+  for (const error of errors) {
+    const feature = dots.has(error.token)
+      ? FEATURES.global_scope_operator
+      : parser.labelsAfterElse.has(error.token)
+        ? FEATURES.case_else_anywhere
+        : undefined;
+    if (feature !== undefined) {
+      error.message = withHint(error.message, acceptedWith([feature]));
+    }
+  }
+  return errors;
+}
+
+/**
  * Parse ST source code into a CST.
  *
  * The lexer skips characters it cannot match and still yields the other
@@ -4132,11 +4175,12 @@ export function parse(
   parser.input = scoped.tokens;
   parser.repeatedSemicolons = options.repeatedSemicolons === true;
   parser.caseElseAnywhere = options.caseElseAnywhere === true;
+  parser.labelsAfterElse.clear();
   const cst = parser.compilationUnit();
 
   return {
     cst,
-    errors: [...lexResult.errors, ...parser.errors],
+    errors: [...lexResult.errors, ...withFeatureNames(parser, named, options)],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
     globalDots: scoped.dots,
@@ -4174,11 +4218,15 @@ export function parseTestSource(
   testParser.input = scoped.tokens;
   testParser.repeatedSemicolons = options.repeatedSemicolons === true;
   testParser.caseElseAnywhere = options.caseElseAnywhere === true;
+  testParser.labelsAfterElse.clear();
   const cst = testParser.testFile();
 
   return {
     cst,
-    errors: [...lexResult.errors, ...testParser.errors],
+    errors: [
+      ...lexResult.errors,
+      ...withFeatureNames(testParser, named, options),
+    ],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
     globalDots: scoped.dots,
