@@ -20,7 +20,8 @@ import type {
   ExtractedPOU,
 } from "./types.js";
 import { pouToSources } from "./pou-formatter.js";
-import { extractConstantGlobals, parseV3Library } from "./v3-parser.js";
+import { promoteConstantLists } from "./declaration-text.js";
+import { parseV3Library } from "./v3-parser.js";
 
 /** ZIP local file header magic (PK\x03\x04). */
 const ZIP_MAGIC = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
@@ -87,16 +88,16 @@ export async function importCodesysLibraryFromBytes(
  * Import a CODESYS V2.3 library from pre-read binary data.
  */
 function importV23(data: Uint8Array): CodesysImportResult {
-  const { pous, warnings } = parseV23Library(data);
+  const { pous, warnings, errors } = parseV23Library(data);
 
-  if (pous.length === 0) {
+  if (pous.length === 0 || errors.length > 0) {
     return {
       success: false,
       sources: [],
       globalConstants: {},
       metadata: { format: "v23", pouCount: 0, counts: {} },
       warnings,
-      errors: ["No POUs found in library file."],
+      errors: errors.length > 0 ? errors : ["No POUs found in library file."],
     };
   }
 
@@ -104,18 +105,7 @@ function importV23(data: Uint8Array): CodesysImportResult {
   // GVL from the runtime sources — mirroring the V3 path. OSCAT's STRING_LENGTH /
   // LIST_LENGTH need to be constexpr (they parameterise IECStringVar<…>), and emitting
   // them as a runtime GVL as well collides with the compiler's global scope.
-  const globalConstants: Record<string, number> = {};
-  const kept: typeof pous = [];
-  for (const pou of pous) {
-    if (pou.type === "GVL") {
-      const constants = extractConstantGlobals(pou.declaration);
-      if (constants) {
-        Object.assign(globalConstants, constants);
-        continue;
-      }
-    }
-    kept.push(pou);
-  }
+  const { kept, globalConstants } = promoteConstantLists(pous, warnings);
 
   const sources = pouToSources(kept);
   const counts = countByType(kept);
@@ -134,16 +124,21 @@ function importV23(data: Uint8Array): CodesysImportResult {
  * Import a CODESYS V3 library from pre-read ZIP binary data.
  */
 async function importV3(data: Uint8Array): Promise<CodesysImportResult> {
-  const { pous, guid, globalConstants, warnings } = await parseV3Library(data);
+  const { pous, guid, globalConstants, warnings, errors } =
+    await parseV3Library(data);
 
-  if (pous.length === 0) {
+  if (
+    errors.length > 0 ||
+    (pous.length === 0 && Object.keys(globalConstants).length === 0)
+  ) {
     return {
       success: false,
       sources: [],
       globalConstants,
       metadata: { format: "v3", pouCount: 0, guid, counts: {} },
       warnings,
-      errors: ["No POUs found in library archive."],
+      errors:
+        errors.length > 0 ? errors : ["No POUs found in library archive."],
     };
   }
 

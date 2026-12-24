@@ -16,8 +16,9 @@
  *   [0x12 separator] [4-byte LE impl-length] [implementation text]
  * GVLs and data types are a single length-prefixed declaration with no body.
  *
- * We locate each artefact by scanning for its leading ST keyword and then reading the
- * length prefix that sits immediately before it, extracting EXACTLY that many bytes.
+ * We locate each artefact by scanning for a plausible length prefix whose text starts
+ * with an ST header (comments and blanks may precede it, keywords may be in any case),
+ * extracting EXACTLY that many bytes.
  * This is what keeps the extraction clean: an earlier approach regex-scanned the whole
  * latin1-decoded blob for `VAR_GLOBAL … END_VAR`, which let the match run past the real
  * end of a (often empty) GVL and swallow the surrounding container framing — null
@@ -29,48 +30,38 @@ import {
   bytesEqual,
   bytesToHex,
   bytesToLatin1,
-  findSubArray,
   readUInt32LE,
   utf8ToBytes,
 } from "../../byte-utils.js";
-import type { ExtractedPOU, POUType } from "./types.js";
+import {
+  accessSpecifierWarning,
+  isOtherObjectHeader,
+  maskTrivia,
+  notImportedWarning,
+  readDeclarationHeader,
+} from "./declaration-text.js";
+import type { DeclarationHeader } from "./declaration-text.js";
+import type { ExtractedPOU } from "./types.js";
 
 const CODESYS_V23_MAGIC = utf8ToBytes("CoDeSys+");
 
-/** Min/max plausible length for a length-prefixed declaration record. */
-const MIN_DECL_LEN = 10;
-const MAX_DECL_LEN = 100_000;
-const MAX_IMPL_LEN = 500_000;
+/** Shortest declaration record: `PROGRAM P`. */
+const MIN_DECL_LEN = 9;
+/** Lengths from here on are text or filler, not a length prefix. */
+const LENGTH_LIMIT = 0x1000000;
+/** Bytes decoded to recognize the header of a record. */
+const HEADER_PROBE = 512;
 
 /** Implementation-section separator byte that follows a POU declaration record. */
 const IMPL_SEPARATOR = 0x12;
 
-/** Keyword patterns that begin a length-prefixed record, in scan order. */
-const RECORD_KEYWORDS: Array<{
-  bytes: Uint8Array;
-  type: POUType;
-  hasImpl: boolean;
-}> = [
-  {
-    bytes: utf8ToBytes("FUNCTION_BLOCK "),
-    type: "FUNCTION_BLOCK",
-    hasImpl: true,
-  },
-  { bytes: utf8ToBytes("FUNCTION "), type: "FUNCTION", hasImpl: true },
-  { bytes: utf8ToBytes("PROGRAM "), type: "PROGRAM", hasImpl: true },
-  { bytes: utf8ToBytes("VAR_GLOBAL"), type: "GVL", hasImpl: false },
-  { bytes: utf8ToBytes("TYPE "), type: "TYPE", hasImpl: false },
-];
-
-/** Regex for extracting POU names from declaration text. */
-const POU_NAME_RE =
-  /^\s*(?:FUNCTION_BLOCK\s+(\w+)|FUNCTION\s+(\w+)|PROGRAM\s+(\w+))/;
-
-/** Regex for extracting the type name from a `TYPE Name : …` declaration. */
-const TYPE_NAME_RE = /^\s*TYPE\s+(\w+)\s*:/;
+/** The header keywords in the case CODESYS writes them. */
+const CODESYS_HEADER_RE =
+  /^\s*(?:FUNCTION_?BLOCK|FUNCTION|PROGRAM|TYPE|VAR_GLOBAL)\b/;
 
 /**
- * True if `text` is clean ST source: printable characters plus tab/CR/LF only.
+ * True if `text` is clean ST source: printable characters plus blanks (tab, CR, LF,
+ * vertical tab, form feed) only.
  * Rejects NUL and other C0 control bytes (a length-prefix misread that ran into
  * container padding/filler) as well as long runs of 0xCD filler.
  */
@@ -79,7 +70,7 @@ function isCleanText(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (c === 0x00) return false;
-    if (c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) return false;
+    if (c < 0x20 && (c < 0x09 || c > 0x0d)) return false;
     cdRun = c === 0xcd ? cdRun + 1 : 0;
     if (cdRun >= 3) return false; // 0xCD uninitialised-memory filler
   }
@@ -93,52 +84,62 @@ export function isV23Library(data: Uint8Array): boolean {
   return data.length >= 8 && bytesEqual(data.subarray(0, 8), CODESYS_V23_MAGIC);
 }
 
-/**
- * Given the byte offset where a record's text begins, walk back over up to two
- * leading whitespace bytes (some declarations are stored with a leading tab/space)
- * and return the real text start, or `idx` unchanged.
- */
-function withLeadingWhitespace(data: Uint8Array, idx: number): number {
-  let textStart = idx;
-  for (let lookback = 1; lookback <= 2; lookback++) {
-    const b = data[idx - lookback];
-    if (idx >= lookback && (b === 0x09 || b === 0x20))
-      textStart = idx - lookback;
-    else break;
-  }
-  return textStart;
+/** True for a byte an ST header, a comment or a pragma can start with. */
+function canStartHeader(byte: number): boolean {
+  return (
+    (byte >= 0x41 && byte <= 0x5a) ||
+    (byte >= 0x61 && byte <= 0x7a) ||
+    (byte >= 0x09 && byte <= 0x0d) ||
+    byte === 0x20 ||
+    byte === 0x28 ||
+    byte === 0x2f ||
+    byte === 0x7b
+  );
 }
 
 /**
- * Read the length-prefixed declaration record whose text starts at `textStart`.
- * Returns the decoded text + the offset just past it, or null if the 4-byte length
- * prefix is implausible or the bytes aren't clean ST.
+ * True when a header may be taken for a declaration. The container also holds
+ * plain strings ("Program settings"), so a header in another case than CODESYS
+ * writes needs a section end or a body as well.
  */
-function readDeclRecord(
+function isDeclaration(
+  text: string,
+  header: DeclarationHeader,
+  next: number | undefined,
+): boolean {
+  if (CODESYS_HEADER_RE.test(maskTrivia(text))) return true;
+  if (header.type === "TYPE") return /\bEND_TYPE\b/i.test(text);
+  if (/\bEND_VAR\b/i.test(text)) return true;
+  return header.type !== "GVL" && next === IMPL_SEPARATOR;
+}
+
+/**
+ * Read the implementation record that follows a POU declaration:
+ * `[0x12][4-byte LE impl-length][implementation text]`. `text` is null when
+ * there is none, `error` tells why a record that is there cannot be read.
+ */
+function readImplRecord(
   data: Uint8Array,
-  textStart: number,
-): { text: string; end: number } | null {
-  if (textStart < 4) return null;
-  const len = readUInt32LE(data, textStart - 4);
-  if (len < MIN_DECL_LEN || len > MAX_DECL_LEN) return null;
-  if (textStart + len > data.length) return null;
-  const text = bytesToLatin1(data.subarray(textStart, textStart + len));
-  if (!isCleanText(text)) return null;
-  return { text, end: textStart + len };
-}
-
-/**
- * Read the optional implementation record that follows a POU declaration:
- * `[0x12][4-byte LE impl-length][implementation text]`. Returns "" when absent.
- */
-function readImplRecord(data: Uint8Array, declEnd: number): string {
-  if (declEnd >= data.length || data[declEnd] !== IMPL_SEPARATOR) return "";
-  if (declEnd + 5 > data.length) return "";
-  const len = readUInt32LE(data, declEnd + 1);
-  if (len === 0 || len > MAX_IMPL_LEN || declEnd + 5 + len > data.length)
-    return "";
-  const text = bytesToLatin1(data.subarray(declEnd + 5, declEnd + 5 + len));
-  return isCleanText(text) ? text : "";
+  declEnd: number,
+): { text: string | null; end: number; error?: string } {
+  if (data[declEnd] !== IMPL_SEPARATOR) return { text: null, end: declEnd };
+  const start = declEnd + 5;
+  if (start > data.length) {
+    return { text: null, end: data.length, error: "the file is cut short" };
+  }
+  const end = start + readUInt32LE(data, declEnd + 1);
+  if (end > data.length) {
+    return {
+      text: null,
+      end: start,
+      error: "its length reaches past the end of the file",
+    };
+  }
+  const text = bytesToLatin1(data.subarray(start, end));
+  if (!isCleanText(text)) {
+    return { text: null, end, error: "it holds bytes that are no text" };
+  }
+  return { text, end };
 }
 
 /**
@@ -180,67 +181,127 @@ function recoverGvlName(
 }
 
 /**
- * Scan the binary for every length-prefixed record beginning with a known ST keyword
+ * Scan the binary for every length-prefixed record that starts with an ST header
  * and extract it cleanly. POUs additionally carry an implementation record.
  */
-function findRecords(data: Uint8Array): ExtractedPOU[] {
-  const out: ExtractedPOU[] = [];
-  const seen = new Set<number>(); // text-start offsets, to avoid duplicate detections
+function findRecords(data: Uint8Array): {
+  pous: ExtractedPOU[];
+  warnings: string[];
+  errors: string[];
+} {
+  const pous: ExtractedPOU[] = [];
+  const warnings: string[] = [];
+  const errors: string[] = [];
+  const accessDropped: string[] = [];
   let gvlIndex = 0;
 
-  for (const { bytes: pattern, type, hasImpl } of RECORD_KEYWORDS) {
-    let offset = 0;
-    for (;;) {
-      const idx = findSubArray(data, pattern, offset);
-      if (idx === -1) break;
-      offset = idx + 1;
+  for (let i = 4; i < data.length; i++) {
+    // The top byte of a length is 0, which rules out most offsets at once.
+    if (data[i - 1] !== 0 || !canStartHeader(data[i]!)) continue;
+    const length = readUInt32LE(data, i - 4);
+    if (length < MIN_DECL_LEN || length >= LENGTH_LIMIT) continue;
 
-      const textStart = withLeadingWhitespace(data, idx);
-      if (seen.has(textStart)) continue;
-
-      const decl = readDeclRecord(data, textStart);
-      if (!decl) continue;
-
-      let name: string;
-      if (type === "GVL") {
-        // GVL text is just `VAR_GLOBAL [modifier]\n…\nEND_VAR`; its name lives in the
-        // preceding object metadata.
-        if (!/^\s*VAR_GLOBAL\b/.test(decl.text)) continue;
-        name = recoverGvlName(data, textStart, gvlIndex++);
-      } else if (type === "TYPE") {
-        const m = decl.text.match(TYPE_NAME_RE);
-        if (!m) continue;
-        name = m[1]!;
-      } else {
-        const m = decl.text.match(POU_NAME_RE);
-        if (!m) continue;
-        name = m[1] ?? m[2] ?? m[3] ?? "";
+    const end = i + length;
+    const probe = bytesToLatin1(
+      data.subarray(i, Math.min(end, i + HEADER_PROBE)),
+    );
+    if (data[i - 5] === IMPL_SEPARATOR && end <= data.length) {
+      // A body no declaration has claimed, such as the one of an ACTION.
+      const body = bytesToLatin1(data.subarray(i, end));
+      if (isCleanText(body) && /;/.test(maskTrivia(body))) {
+        const warning = notImportedWarning(body);
+        if (warning !== null) warnings.push(warning);
+        i = end - 1;
+        continue;
       }
+    }
+    const leadsWithTrivia = /^\s*(?:\(\*|\/\/|\{)/.test(probe);
+    if (
+      !leadsWithTrivia &&
+      !readDeclarationHeader(probe) &&
+      !isOtherObjectHeader(probe)
+    ) {
+      continue;
+    }
 
-      seen.add(textStart);
-      out.push({
-        type,
-        name,
-        declaration: decl.text.trimStart(),
-        implementation: hasImpl ? readImplRecord(data, decl.end) : "",
-        offset: textStart,
-      });
+    const text = bytesToLatin1(data.subarray(i, end));
+    const header = readDeclarationHeader(text);
+    const clean = isCleanText(text);
+    if (end > data.length || !clean) {
+      // Only a header CODESYS writes tells a declaration from binary data.
+      if (header && CODESYS_HEADER_RE.test(maskTrivia(text))) {
+        const what = header.name || "a global variable list";
+        if (end > data.length && clean) {
+          errors.push(
+            `The declaration of ${what} cannot be read: its length reaches past the end of the file.`,
+          );
+        } else {
+          warnings.push(
+            `Not imported: ${header.type} ${what}; its declaration holds bytes that are no text.`,
+          );
+        }
+      }
+      continue;
+    }
+
+    if (!header) {
+      const isOther =
+        isOtherObjectHeader(text) &&
+        (/\bEND_VAR\b/i.test(text) || data[end] === IMPL_SEPARATOR);
+      const warning = isOther ? notImportedWarning(text) : null;
+      if (warning !== null) {
+        warnings.push(warning);
+        i = end - 1;
+      }
+      continue;
+    }
+    if (!isDeclaration(text, header, data[end])) continue;
+
+    const pou: ExtractedPOU = {
+      type: header.type,
+      // The name of a variable list lives in the preceding object metadata.
+      name:
+        header.type === "GVL"
+          ? recoverGvlName(data, i, gvlIndex++)
+          : header.name,
+      declaration: header.declaration.trimStart(),
+      implementation: "",
+      offset: i,
+    };
+    if (header.accessDropped) accessDropped.push(pou.name);
+    pous.push(pou);
+    i = end - 1;
+    if (header.type === "GVL" || header.type === "TYPE") continue;
+
+    const body = readImplRecord(data, end);
+    if (body.error !== undefined) {
+      errors.push(`The body of ${pou.name} cannot be read: ${body.error}.`);
+    } else if (body.text === null) {
+      warnings.push(
+        `${header.type} ${pou.name} has no ST body in the library file; it is imported with an empty body.`,
+      );
+    } else {
+      pou.implementation = body.text;
+      i = body.end - 1;
     }
   }
 
-  out.sort((a, b) => a.offset - b.offset);
-  return out;
+  const access = accessSpecifierWarning(accessDropped);
+  if (access !== null) warnings.push(access);
+  return { pous, warnings, errors };
 }
 
 /**
  * Parse a CODESYS V2.3 .lib buffer and extract all POUs / GVLs / data types.
  *
  * @param data - Raw binary content of the .lib file
- * @returns Array of extracted artefacts sorted by offset
+ * @returns Extracted artefacts sorted by offset, warnings for text that is left
+ *   out, and errors for bodies that cannot be read
  */
 export function parseV23Library(data: Uint8Array): {
   pous: ExtractedPOU[];
   warnings: string[];
+  errors: string[];
 } {
   if (!isV23Library(data)) {
     return {
@@ -248,8 +309,9 @@ export function parseV23Library(data: Uint8Array): {
       warnings: [
         `Not a CODESYS V2.3 library (magic: ${bytesToHex(data.subarray(0, 8))})`,
       ],
+      errors: [],
     };
   }
 
-  return { pous: findRecords(data), warnings: [] };
+  return findRecords(data);
 }

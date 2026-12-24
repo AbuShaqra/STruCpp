@@ -106,16 +106,63 @@ export function readUInt16LE(bytes: Uint8Array, offset: number): number {
  * Uses the standard `DecompressionStream` API available in modern
  * browsers (Chrome 80+, Firefox 113+, Safari 16.4+) and Node 18+.
  * Both platforms run the same code path — no fork between worker
- * and Node CLI.
+ * and Node CLI.  Rejects when the data is damaged, cut short or
+ * inflates to more than `maxSize` bytes.
  */
-export async function inflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
-  const decompressionStream = new DecompressionStream("deflate-raw");
-  const decompressedStream = new Blob([bytes])
-    .stream()
-    .pipeThrough(decompressionStream);
-  const buffer = await new Response(decompressedStream).arrayBuffer();
-  return new Uint8Array(buffer);
+export async function inflateRaw(
+  bytes: Uint8Array,
+  maxSize = Number.POSITIVE_INFINITY,
+): Promise<Uint8Array> {
+  const stream = new DecompressionStream("deflate-raw");
+  const writer = stream.writable.getWriter();
+  const write = async (): Promise<void> => {
+    await writer.write(new Uint8Array(bytes));
+    await writer.close();
+  };
+  const read = async (): Promise<Uint8Array> => {
+    const readable: ReadableStream<Uint8Array> = stream.readable;
+    const reader = readable.getReader();
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      length += value.length;
+      if (length > maxSize) {
+        await reader.cancel();
+        throw new RangeError(`The data inflates to more than ${maxSize} bytes`);
+      }
+    }
+    const out = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return out;
+  };
+  // Damaged data rejects both sides; a side left alone is an unhandled rejection.
+  const [written, content] = await Promise.allSettled([write(), read()]);
+  if (content.status === "rejected") throw content.reason;
+  if (written.status === "rejected") throw written.reason;
+  return content.value;
 }
+
+/** CRC-32 of a byte sequence, as ZIP archives store it. */
+export function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = CRC32_TABLE[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c;
+});
 
 /** Code points of the CP1252 bytes 0x80–0x9F (an unassigned byte maps to itself). */
 const CP1252_HIGH: readonly number[] = [
