@@ -3415,6 +3415,7 @@ function runPipeline(
                 construct,
                 profilesWithFeature(dialect, FEATURES.standard_parameter_names),
               ),
+        warnings,
       ),
       // Before the accessors are lowered: one with a call gets a variable
       ...(hasFeature(dialect.features, FEATURES.reference_to) &&

@@ -13811,6 +13811,7 @@ export class SemanticAnalyzer {
         ? undefined
         : (construct): string =>
             this.featureMessage(FEATURES.standard_parameter_names, construct),
+      this.warnings,
     );
     // The program's declarations have their C++ names by now
     if (sourceAst !== undefined) {
