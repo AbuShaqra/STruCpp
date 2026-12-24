@@ -16358,9 +16358,7 @@ export class TypeChecker {
       seen.add(name);
       const fb = blockNamed(this.ast, name);
       const itf = this.interfaceNamed(name);
-      const found = (fb?.properties ?? itf?.properties ?? []).find(
-        (p) => p.name.toUpperCase() === prop,
-      );
+      const found = declarationNamed(fb?.properties ?? itf?.properties, prop);
       if (found) return found.type;
       if (fb?.extends !== undefined) pending.push(fb.extends.toUpperCase());
       for (const b of itf?.extends ?? []) pending.push(b.toUpperCase());
@@ -16385,9 +16383,7 @@ export class TypeChecker {
       seen.add(name);
       const fb = blockNamed(this.ast, name);
       const itf = this.interfaceNamed(name);
-      const found = (fb?.properties ?? itf?.properties ?? []).find(
-        (p) => p.name.toUpperCase() === prop,
-      );
+      const found = declarationNamed(fb?.properties ?? itf?.properties, prop);
       if (found) return found;
       if (fb?.extends !== undefined) pending.push(fb.extends.toUpperCase());
       for (const b of itf?.extends ?? []) pending.push(b.toUpperCase());

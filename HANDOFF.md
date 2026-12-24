@@ -273,6 +273,7 @@ This file is the summary; that file is the detail.
   only), an in/out passed by copy computes its indices once, NOT keeps its sign in a subrange (`keepNotSigned`), X_TO_Y goes through aliases, a
   selection of sums of one enumeration is a number. (F140, speed, branch `perf/lookups-by-name`, merged) names are looked up through
   `declaration-index.ts` (`declarationNamed`, `declarationsNamed`), no longer by `list.find`; who renames a declaration in place calls `declarationsRenamed()`. 4000 METHODs compile in 1.9 s (12.1), 4000 FUNCTIONs in
+  Second part, branch `perf/remaining-scans`, merged: PROPERTY types, METHOD names of a class, overrides and the order of blocks no longer compare every pair, and `__POUNAME` reads a file's tokens only when used. 8000 PROPERTYs' uses 3.5 s (7.3), 24000 blocks 17 s (23). What is left is spread over about 50 passes that each walk the tree (`walkAST`, a fifth of the time) and the parser; no single place stands out.
   1.7 s (6.6), 400 blocks in chains of 20 bases in 0.5 s (4.9), 4000 TYPEs in 0.6 s (3.5); time now grows with the size. The parser skips chevrotain's grammar checks (0.1 s a start); `grammar-validation.test.ts` runs them.
   Left: a chain of about 1000 METHODs each calling the next overflows the stack (`callEffects`); an import takes 1 s, half of it chevrotain's own start.
   Tests: `value-widths-e2e.test.ts`. On Windows a compiled test program may end with 2304 after printing the right values: the `timeout` wrapper
