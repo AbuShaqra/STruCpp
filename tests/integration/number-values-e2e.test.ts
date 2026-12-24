@@ -137,6 +137,7 @@ ${names.map((n) => `  show(strucpp::iec_unwrap(p.${n.toUpperCase()}));`).join("\
       ["DINT", "MAX(U1 - U3, 5)", "5"],
       ["LREAL", "EXPT(W1, 2)", "1.2100000381469727"],
       ["TIME", "T#5s + LTIME#5s", "10000"],
+      ["LTIME", "TC * 2", "2000000000"],
       ["INT", "-INT#-5", "5"],
       ["REAL", "-REAL#-1.5", "1.5"],
       ["DINT", "TRUNC(IC)", "5"],

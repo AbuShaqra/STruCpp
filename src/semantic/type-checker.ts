@@ -5011,7 +5011,11 @@ export class TypeChecker {
       ];
     if (
       source === undefined ||
-      isTemporalOrText(source) !== isTemporalOrText(target)
+      isTemporalOrText(source) !== isTemporalOrText(target) ||
+      // TIME into LTIME and the like: converted by their own check, but LTIME into TIME
+      (isTemporalOrText(target) &&
+        source !== target &&
+        !(source.name === "LTIME" && target.name === "TIME"))
     ) {
       return;
     }
