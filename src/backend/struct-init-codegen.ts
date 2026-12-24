@@ -55,6 +55,9 @@ export interface StructInitContext {
 export interface StructInitEmitter {
   /** Emit C++ for a value that is neither a structure initializer nor an array literal; `stTypeName` is its target's ST type, when known. */
   emitValue(value: Expression, stTypeName?: string): string;
+
+  /** `code` of an ARRAY element `value`, read through where a call returns a REFERENCE TO. */
+  emitListElement?(value: Expression, code: string): string;
   /**
    * C++ member name for `fieldName` on structure/FB type `ownerTypeName`,
    * including the `_` collision mangle generated members may carry.
@@ -232,7 +235,7 @@ export function generateInitializerValue(
         const wrapped = emitter.emitArrayInterface?.(element, elementCppType);
         if (wrapped !== undefined) return wrapped;
       }
-      return generateInitializerValue(
+      const code = generateInitializerValue(
         element,
         elementCppType,
         elementStType,
@@ -240,6 +243,7 @@ export function generateInitializerValue(
         depth,
         context,
       );
+      return emitter.emitListElement?.(element, code) ?? code;
     });
     // One value for every element (an ARRAY of a type with a default)
     if (value.fill === true && elements.length === 1) {

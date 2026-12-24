@@ -1983,6 +1983,27 @@ inline IEC_LWORD TO_LWORD(const IECWStringVar<N>& s) noexcept {
     return TO_LWORD(s.get());
 }
 
+// A string literal arrives as a C string: read as the STRING or WSTRING it is
+#define strucpp_literal_conversion(Target) \
+    inline IEC_##Target TO_##Target(const char* s) noexcept { return TO_##Target(IECString<254>(s)); } \
+    inline IEC_##Target TO_##Target(const char16_t* s) noexcept { return TO_##Target(IECWString<254>(s)); }
+strucpp_literal_conversion(BOOL)
+strucpp_literal_conversion(SINT)
+strucpp_literal_conversion(INT)
+strucpp_literal_conversion(DINT)
+strucpp_literal_conversion(LINT)
+strucpp_literal_conversion(USINT)
+strucpp_literal_conversion(UINT)
+strucpp_literal_conversion(UDINT)
+strucpp_literal_conversion(ULINT)
+strucpp_literal_conversion(REAL)
+strucpp_literal_conversion(LREAL)
+strucpp_literal_conversion(BYTE)
+strucpp_literal_conversion(WORD)
+strucpp_literal_conversion(DWORD)
+strucpp_literal_conversion(LWORD)
+#undef strucpp_literal_conversion
+
 // =============================================================================
 // Time Utilities
 // =============================================================================

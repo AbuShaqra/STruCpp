@@ -368,7 +368,8 @@ function collectReferencedNames(
             call.globalDot !== undefined ||
             (!locals.reads.has(root) && !locals.instances.has(root))
           ) {
-            out.variables.add(listedGlobalName(root, call));
+            // A qualified-only list's variable is declared by its long name
+            out.variables.add(root).add(listedGlobalName(root, call));
           }
         } else if (
           call.globalDot !== undefined ||
@@ -409,7 +410,7 @@ function collectReferencedNames(
             const owner = enumMembers.ownerOf.get(upper);
             if (owner !== undefined) out.types.add(owner);
           } else {
-            out.variables.add(listedGlobalName(upper, ve));
+            out.variables.add(upper).add(listedGlobalName(upper, ve));
           }
           // `EA#LA` or `EA.LA`: the enumeration's chunk declares the value
           const steps =

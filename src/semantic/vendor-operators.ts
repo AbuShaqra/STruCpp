@@ -97,6 +97,10 @@ export function vendorOperatorCpp(
     return `static_cast<IEC_BOOL>(strucpp::${helper}(${[queryInstance ? `strucpp::query_source(${source})` : source, ...rest].join(", ")}))`;
   }
   const arg = args[0] ?? "";
+  // The size is the type's: a pointer on the way may be NULL (no lambda in a C++17 decltype)
+  if (op === "XSIZEOF" && arg.includes("iec_deref(") && !arg.includes("[")) {
+    return `static_cast<IEC_ULINT>(strucpp::iec_size_of_type<std::decay_t<decltype(${arg})>>::value)`;
+  }
   return op === "XSIZEOF"
     ? `static_cast<IEC_ULINT>(IEC_SIZEOF(${arg}))`
     : `(!(${arg}).is_null())`;

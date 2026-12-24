@@ -200,6 +200,40 @@ END_PROGRAM
     "6 7",
   ],
   [
+    "VAR_INST instances with FB_init, of METHODs, a PROPERTY and an inherited METHOD",
+    `FUNCTION_BLOCK FB_I VAR v : INT; END_VAR METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; k : INT; END_VAR v := k; END_METHOD METHOD G : INT v := v + 1; G := v; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_S VAR c : INT := 20; END_VAR METHOD M : INT VAR_INST i : FB_I(k := c); j : ARRAY[0..1] OF FB_I[(k := 3), (k := 5)]; END_VAR M := i.G() * 100 + j[0].G() * 10 + j[1].G(); END_METHOD PROPERTY Q : INT GET VAR_INST i : FB_I(k := 1); END_VAR Q := i.G(); END_GET END_PROPERTY END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_K EXTENDS FB_S METHOD N : INT VAR_INST i : FB_I(k := 7); END_VAR N := i.G(); END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main
+VAR r : ARRAY[0..6] OF DINT; a, b : FB_K; END_VAR METHOD PM : INT VAR_INST i : FB_I(k := 40); END_VAR PM := i.G(); END_METHOD
+r[0] := a.M(); r[1] := a.M(); r[2] := b.M(); r[3] := a.Q; r[4] := a.Q; r[5] := a.N(); PM(); r[6] := PM();
+END_PROGRAM
+`,
+    "2146 2257 2146 2 3 8 42",
+  ],
+  [
+    "TYPE defaults naming a global constant that a variable of the POU hides",
+    `VAR_GLOBAL CONSTANT K : INT := 3; KR : REAL := 5; END_VAR TYPE TA : ARRAY[0..1] OF INT := [K, K + 1]; TI : INT := K; TR : REAL := KR / 2; END_TYPE
+FUNCTION F : INT VAR_INPUT K : INT; KR : INT; END_VAR VAR a : TA; i : TI; x : TR; END_VAR F := a[1] * 100 + i * 10 + TO_INT(x * 2); END_FUNCTION
+PROGRAM Main
+VAR r : ARRAY[0..1] OF DINT; END_VAR VAR CONSTANT K : INT := 9; END_VAR VAR a : TA; END_VAR
+r[0] := F(12, 13); r[1] := a[0];
+END_PROGRAM
+`,
+    "435 3",
+  ],
+  [
+    "a bit store behind a PROPERTY: one GET",
+    `TYPE SB : STRUCT w : WORD; END_STRUCT END_TYPE VAR_GLOBAL cnt : INT; END_VAR
+FUNCTION_BLOCK FP VAR t : SB; END_VAR PROPERTY Q : REFERENCE TO SB GET cnt := cnt + 1; Q REF= t; END_GET END_PROPERTY PROPERTY W : REFERENCE TO WORD GET cnt := cnt + 1; W REF= t.w; END_GET END_PROPERTY END_FUNCTION_BLOCK
+PROGRAM Main
+VAR r : ARRAY[0..2] OF DINT; o : FP; END_VAR
+o.Q.w.3 := TRUE; r[0] := cnt; o.W.4 := TRUE; r[1] := cnt; r[2] := o.Q.w;
+END_PROGRAM
+`,
+    "1 2 24",
+  ],
+  [
     "NOT of a bit string and TRUNC in a bound",
     `PROGRAM Main
 VAR CONSTANT KB : BYTE := 16#F0; KR : REAL := 3.9; END_VAR
@@ -250,26 +284,25 @@ END_PROGRAM
 /** Title, program, its one error. */
 const REFUSED: Array<[string, string, string]> = [
   [
-    "a VAR_INST with FB_init",
-    `FUNCTION_BLOCK FB_I VAR v : INT := 3; END_VAR METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR v := 9; END_METHOD METHOD G : INT v := v + 1; G := v; END_METHOD END_FUNCTION_BLOCK
-FUNCTION_BLOCK FB_S METHOD M : INT VAR_INST i : FB_I; END_VAR M := i.G(); END_METHOD END_FUNCTION_BLOCK
+    "a VAR_INST reading a constant of its METHOD",
+    `FUNCTION_BLOCK FB_I VAR v : INT := 3; END_VAR METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; k : INT; END_VAR v := k; END_METHOD METHOD G : INT v := v + 1; G := v; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_S METHOD M : INT VAR CONSTANT z : INT := 7; END_VAR VAR_INST i : FB_I(k := z); END_VAR M := i.G(); END_METHOD END_FUNCTION_BLOCK
 PROGRAM Main
 VAR r : ARRAY[0..0] OF DINT; a : FB_S; END_VAR
 r[0] := a.M();
 END_PROGRAM
 `,
-    "FB_init of 'i' is not supported yet: it is a VAR_INST of METHOD 'M'",
+    "The initial value of VAR_INST variable 'i' reads 'z', a local variable of METHOD 'M': it is set when the instance starts, not at a call",
   ],
   [
-    "a VAR_INST of a PROPERTY with FB_init",
-    `FUNCTION_BLOCK FB_I VAR v : INT := 3; END_VAR METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR v := 9; END_METHOD METHOD G : INT v := v + 1; G := v; END_METHOD END_FUNCTION_BLOCK
-FUNCTION_BLOCK FB_S PROPERTY M : INT GET VAR_INST i : FB_I; END_VAR M := i.G(); END_GET END_PROPERTY END_FUNCTION_BLOCK
+    "a VAR_INST reading a variable of its PROPERTY",
+    `FUNCTION_BLOCK FB_S PROPERTY M : INT GET VAR z : INT := 7; END_VAR VAR_INST i : INT := z; END_VAR M := i; END_GET END_PROPERTY END_FUNCTION_BLOCK
 PROGRAM Main
 VAR r : ARRAY[0..0] OF DINT; a : FB_S; END_VAR
 r[0] := a.M;
 END_PROGRAM
 `,
-    "FB_init of 'i' is not supported yet: it is a VAR_INST of a PROPERTY",
+    "The initial value of VAR_INST variable 'i' reads 'z', a local variable of the PROPERTY: it is set when the instance starts, not at a call",
   ],
   [
     "an input hiding the global constant in a label's call",

@@ -44,6 +44,7 @@ const EXPECTED_FEATURES = [
   "generic_inputs",
   "global_scope_operator",
   "inline_array_result",
+  "inline_enum_elements",
   "inline_subranges",
   "integer_into_pointer",
   "interface_zero",

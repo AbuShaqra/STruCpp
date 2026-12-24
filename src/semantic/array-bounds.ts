@@ -14,7 +14,9 @@
  */
 
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import { getTypeBits } from "./type-utils.js";
 import type {
+  AccessStep,
   CompilationUnit,
   EnumDefinition,
   Expression,
@@ -1328,8 +1330,8 @@ class BoundResolver {
         const conv = this.conversionCall(expr);
         if (conv === undefined) return this.truncated(expr);
         const value =
-          this.exact(conv.arg, depth + 1) ??
-          this.rounded(conv.arg, conv.target);
+          this.heldInReal(conv.arg, this.exact(conv.arg, depth + 1)) ??
+          this.rounded(conv.arg, conv.target, conv.lreal || undefined);
         return value === undefined
           ? undefined
           : this.convertExact(value, conv.target);
@@ -1472,7 +1474,7 @@ class BoundResolver {
     ) {
       return undefined;
     }
-    return value;
+    return this.heldInType(decl.type.name, value);
   }
 
   /** Set the POU whose methods may shadow a standard conversion name. */
@@ -1572,7 +1574,25 @@ class BoundResolver {
       return undefined;
     }
     const at = constantPathInitializer(path, root, this.elementLookup());
-    if (at === undefined || this.evaluating.has(at.value)) return undefined;
+    if (at === undefined) {
+      const copied = copiedPath(path, root, (index) => {
+        const value = this.exact(index);
+        return value === undefined ? undefined : exactLiteral(index, value);
+      });
+      if (copied === undefined || this.evaluating.has(copied.of)) {
+        return undefined;
+      }
+      this.evaluating.add(copied.of);
+      const outer = this.locals;
+      this.locals = levels;
+      try {
+        return this.readElement(copied.path, read, of);
+      } finally {
+        this.locals = outer;
+        this.evaluating.delete(copied.of);
+      }
+    }
+    if (this.evaluating.has(at.value)) return undefined;
     const base = baseTypeName(this.ast, at.type.name);
     if (of === "BOOL" ? base !== "BOOL" : /^(BOOL|L?REAL)$/.test(base)) {
       return undefined;
@@ -1880,6 +1900,24 @@ class BoundResolver {
           "BOOL",
         );
         if (element !== undefined) return element;
+        const bit = expr.fieldAccess[expr.fieldAccess.length - 1];
+        if (bit !== undefined && /^\d+$/.test(bit)) {
+          // `W.3` of an integer or bit-string constant
+          const { accessChain, ...rest } = expr;
+          const owner: VariableExpression = {
+            ...rest,
+            fieldAccess: expr.fieldAccess.slice(0, -1),
+            ...(accessChain !== undefined && accessChain.length > 1
+              ? { accessChain: accessChain.slice(0, -1) }
+              : {}),
+          };
+          const width = getTypeBits(this.writtenType(owner) ?? "");
+          if (width !== undefined && Number(bit) >= width) return undefined;
+          const word = this.exact(owner);
+          return word === undefined
+            ? undefined
+            : (BigInt.asUintN(64, word) >> BigInt(bit)) & 1n;
+        }
         const found = this.constantRoot(expr);
         if (found === undefined) return undefined;
         const { root, levels, path } = found;
@@ -1981,7 +2019,9 @@ class BoundResolver {
       }
     | undefined {
     const name = expr.functionName.toUpperCase();
-    const arg = (i: number): Expression => expr.arguments[i]!.value;
+    const written = argumentsInOrder(name, expr.arguments);
+    if (written === undefined) return undefined;
+    const arg = (i: number): Expression => written[i]!;
     const standard =
       INTEGER_FUNCTIONS.get(name) ??
       (["SHL", "SHR", "ROL", "ROR"].includes(name)
@@ -2007,7 +2047,7 @@ class BoundResolver {
       expr.libraryFunction !== undefined ||
       expr.arguments.length < standard.min ||
       expr.arguments.length > standard.max ||
-      expr.arguments.some((a) => a.isOutput || a.name !== undefined) ||
+      expr.arguments.some((a) => a.isOutput) ||
       this.libraryFunctions.has(name) ||
       this.ast.functions.some((f) => f.name.toUpperCase() === name) ||
       (this.owner !== undefined && this.ownerHasMember(this.owner, name))
@@ -2016,14 +2056,14 @@ class BoundResolver {
     }
     return {
       // SEL's BOOL is read by `truth`
-      args: expr.arguments.slice(name === "SEL" ? 1 : 0).map((a) => a.value),
+      args: written.slice(name === "SEL" ? 1 : 0),
       fold: standard.fold,
     };
   }
 
   private conversionCall(
     expr: FunctionCallExpression,
-  ): { target: string; arg: Expression } | undefined {
+  ): { target: string; arg: Expression; lreal: boolean } | undefined {
     if (expr.instance !== undefined || expr.libraryFunction !== undefined) {
       return undefined;
     }
@@ -2045,7 +2085,8 @@ class BoundResolver {
       if (
         (INTEGER_CONVERSION_TYPES.has(from) ||
           (/^L?REAL$/.test(from) &&
-            this.rounded(args[0]!.value) !== undefined)) &&
+            this.rounded(args[0]!.value, undefined, from === "LREAL") !==
+              undefined)) &&
         INTEGER_CONVERSION_TYPES.has(to)
       ) {
         target = to;
@@ -2056,7 +2097,13 @@ class BoundResolver {
     ) {
       target = name.slice(3);
     }
-    return target === undefined ? undefined : { target, arg: args[0]!.value };
+    return target === undefined
+      ? undefined
+      : {
+          target,
+          arg: args[0]!.value,
+          lreal: name.startsWith("LREAL_TO_"),
+        };
   }
 
   /** `NOT` of `value`, which `operand` has: a bit string keeps its width (`NOT BYTE#16#F0` is 15). */
@@ -2067,12 +2114,16 @@ class BoundResolver {
   }
 
   /**
-   * The integer nearest a REAL literal, `TO_INT(4.0)`; undefined halfway
-   * between two, past 2^31 and outside `target`, where the run time clamps.
+   * The integer nearest a REAL value, a half away from zero; undefined where
+   * REAL and LREAL differ, past 2^31 and outside `target`, where the run time clamps.
    */
-  private rounded(expr: Expression, target?: string): bigint | undefined {
+  private rounded(
+    expr: Expression,
+    target?: string,
+    lreal = this.isLreal(expr),
+  ): bigint | undefined {
     if (target !== undefined) {
-      const value = this.rounded(expr);
+      const value = this.rounded(expr, undefined, lreal);
       const range = valueRange(baseTypeName(this.ast, target));
       return value !== undefined &&
         range !== undefined &&
@@ -2083,11 +2134,16 @@ class BoundResolver {
     }
     const value = this.realValue(expr);
     if (value === undefined) return undefined;
-    const nearest = Math.round(value);
-    return Math.abs(value - Math.trunc(value)) === 0.5 ||
-      !(Math.abs(nearest) < 2 ** 31)
+    // The sum `v + 0.5` would round 0.49999999999999994 up to 1
+    const nearest = (v: number): number => {
+      const whole = Math.floor(Math.abs(v));
+      return Math.sign(v) * (Math.abs(v) - whole >= 0.5 ? whole + 1 : whole);
+    };
+    const result = nearest(value);
+    return (!lreal && result !== nearest(Math.fround(value))) ||
+      !(Math.abs(result) < 2 ** 31)
       ? undefined
-      : BigInt(nearest);
+      : BigInt(result);
   }
 
   /** `TRUNC(3.9)` of the standard function; undefined for any other call and past 2^31. */
@@ -2106,12 +2162,57 @@ class BoundResolver {
       return undefined;
     }
     const value = this.realValue(arg.value);
-    return value !== undefined && Math.abs(value) < 2 ** 31
+    return value !== undefined &&
+      Math.abs(value) < 2 ** 31 &&
+      (this.isLreal(arg.value) ||
+        Math.trunc(value) === Math.trunc(Math.fround(value)))
       ? BigInt(Math.trunc(value))
       : undefined;
   }
 
-  /** The value of a REAL literal or of a constant that is one, a sign before it included. */
+  /** The integer `value` as the REAL or LREAL constant `expr` holds it; of any other type as it is. */
+  private heldInReal(
+    expr: Expression,
+    value: bigint | undefined,
+  ): bigint | undefined {
+    if (value === undefined) return undefined;
+    if (expr.kind === "ParenthesizedExpression") {
+      return this.heldInReal(expr.expression, value);
+    }
+    const type =
+      expr.kind === "VariableExpression"
+        ? this.constantRoot(expr)?.root.type.name
+        : undefined;
+    return type === undefined ? value : this.heldInType(type, value);
+  }
+
+  /** The integer `value` as a constant of `type` holds it: rounded by REAL and LREAL. */
+  private heldInType(type: string, value: bigint): bigint {
+    const base = baseTypeName(this.ast, type);
+    if (base === "REAL") return BigInt(Math.fround(Number(value)));
+    return base === "LREAL" ? BigInt(Number(value)) : value;
+  }
+
+  /** Whether `expr` is an LREAL constant or literal: the run time holds its value unrounded. */
+  private isLreal(expr: Expression): boolean {
+    if (expr.kind === "ParenthesizedExpression") {
+      return this.isLreal(expr.expression);
+    }
+    if (expr.kind === "UnaryExpression") return this.isLreal(expr.operand);
+    const type =
+      expr.kind === "LiteralExpression"
+        ? expr.typePrefix
+        : expr.kind === "VariableExpression"
+          ? this.constantRoot(expr)?.root.type.name
+          : undefined;
+    return type !== undefined && this.isLrealType(type);
+  }
+
+  private isLrealType(name: string): boolean {
+    return baseTypeName(this.ast, name) === "LREAL";
+  }
+
+  /** The value of a REAL literal or of a constant that is or copies one, a sign before it included. */
   private realValue(expr: Expression): number | undefined {
     if (expr.kind === "ParenthesizedExpression") {
       return this.realValue(expr.expression);
@@ -2123,17 +2224,34 @@ class BoundResolver {
     if (expr.kind === "VariableExpression") {
       const found = this.constantRoot(expr);
       const initial = found?.root.initialValue;
-      return found !== undefined &&
-        found.path.fieldAccess.length + found.path.subscripts.length === 0 &&
-        /^L?REAL$/.test(baseTypeName(this.ast, found.root.type.name)) &&
-        initial !== undefined &&
-        initial.kind !== "VariableExpression"
-        ? this.realValue(initial)
-        : undefined;
+      if (
+        found === undefined ||
+        found.path.fieldAccess.length + found.path.subscripts.length > 0 ||
+        !/^L?REAL$/.test(baseTypeName(this.ast, found.root.type.name)) ||
+        initial === undefined ||
+        this.evaluating.has(initial)
+      ) {
+        return undefined;
+      }
+      this.evaluating.add(initial);
+      const outer = this.locals;
+      this.locals = found.levels;
+      try {
+        const value = this.realValue(initial);
+        return value === undefined || this.isLrealType(found.root.type.name)
+          ? value
+          : Math.fround(value);
+      } finally {
+        this.locals = outer;
+        this.evaluating.delete(initial);
+      }
     }
-    return expr.kind === "LiteralExpression" && expr.literalType === "REAL"
-      ? Number(expr.value)
-      : undefined;
+    if (expr.kind !== "LiteralExpression" || expr.literalType !== "REAL") {
+      return undefined;
+    }
+    return expr.typePrefix !== undefined && !this.isLrealType(expr.typePrefix)
+      ? Math.fround(Number(expr.value))
+      : Number(expr.value);
   }
 
   /** `value` converted to integer type `target`, truncating to its width. */
@@ -2193,7 +2311,8 @@ class BoundResolver {
         }
         const arg = this.evaluate(conv.arg);
         const exactArg =
-          this.exact(conv.arg) ?? this.rounded(conv.arg, conv.target);
+          this.heldInReal(conv.arg, this.exact(conv.arg)) ??
+          this.rounded(conv.arg, conv.target, conv.lreal || undefined);
         if (exactArg !== undefined) {
           const converted = this.convertExact(exactArg, conv.target);
           if (
@@ -2410,6 +2529,84 @@ const INTEGER_CONVERSION_TYPES = new Set([
   "DWORD",
   "LWORD",
 ]);
+
+/** `path` of a constant whose value is another constant (`KB := KA`) as a path of that one. */
+function copiedPath(
+  path: VariableExpression,
+  root: VarDeclaration,
+  /** An index of `path` as a number, read where `path` is written. */
+  index: (e: Expression) => Expression | undefined,
+): { path: VariableExpression; of: Expression } | undefined {
+  let of = root.initialValue;
+  while (of?.kind === "ParenthesizedExpression") of = of.expression;
+  if (of?.kind !== "VariableExpression" || of.isDereference) return undefined;
+  const steps = (e: VariableExpression): AccessStep[] | undefined =>
+    e.accessChain ??
+    (e.subscripts.length === 0
+      ? e.fieldAccess.map((name) => ({ kind: "field", name }))
+      : e.fieldAccess.length === 0
+        ? [{ kind: "subscript", indices: e.subscripts }]
+        : undefined);
+  const before = steps(of);
+  const after: AccessStep[] = [];
+  const subscripts: Expression[] = [];
+  for (const step of steps(path) ?? []) {
+    if (step.kind !== "subscript") {
+      after.push(step);
+      continue;
+    }
+    const indices = step.indices.map(index);
+    if (!indices.every((i): i is Expression => i !== undefined)) {
+      return undefined;
+    }
+    subscripts.push(...indices);
+    after.push({ ...step, indices });
+  }
+  if (before === undefined || after.length === 0) return undefined;
+  return {
+    of,
+    path: {
+      ...of,
+      subscripts: [...of.subscripts, ...subscripts],
+      fieldAccess: [...of.fieldAccess, ...path.fieldAccess],
+      accessChain: [...before, ...after],
+    },
+  };
+}
+
+/** The parameters of the standard functions of integers that take no IN1, IN2, ... */
+const PARAMETERS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["SEL", ["G", "IN0", "IN1"]],
+  ["LIMIT", ["MN", "IN", "MX"]],
+  ["ABS", ["IN"]],
+  ...["SHL", "SHR", "ROL", "ROR"].map((f): [string, string[]] => [
+    f,
+    ["IN", "N"],
+  ]),
+]);
+
+/**
+ * The arguments of a call of the standard function `name` in its parameters'
+ * order; undefined where some are named and do not fill the first ones once.
+ */
+function argumentsInOrder(
+  name: string,
+  args: FunctionCallExpression["arguments"],
+): Expression[] | undefined {
+  if (args.every((a) => a.name === undefined)) return args.map((a) => a.value);
+  const names =
+    PARAMETERS.get(name) ??
+    (name === "MUX"
+      ? args.map((_, i) => (i === 0 ? "K" : `IN${i - 1}`))
+      : args.map((_, i) => `IN${i + 1}`));
+  const ordered = names.map(
+    (n) => args.find((a) => a.name?.toUpperCase() === n)?.value,
+  );
+  return ordered.length === args.length &&
+    ordered.every((v): v is Expression => v !== undefined)
+    ? ordered
+    : undefined;
+}
 
 /**
  * Whether `value` is what a variable of the type `typeName` holds: false when

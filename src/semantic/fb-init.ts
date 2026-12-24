@@ -75,6 +75,15 @@ export const INSTANCE_BLOCKS: ReadonlySet<string> = new Set([
   "VAR_OUTPUT",
 ]);
 
+/** The VAR_INST variables of `method`, stored in the instance of its block or PROGRAM. */
+export function varInstDeclarations(
+  method: MethodDeclaration,
+): VarDeclaration[] {
+  return method.varBlocks
+    .filter((b) => b.blockType === "VAR_INST")
+    .flatMap((b) => b.declarations);
+}
+
 /** The FB_init a FUNCTION_BLOCK declares itself. */
 export function ownFbInit(
   fb: FunctionBlockDeclaration,
@@ -1182,7 +1191,7 @@ export class FbInitPlan {
   /** True when `fb`'s own member list holds an instance that needs work (a library FB: its archive says so). */
   needsMembers(fb: FunctionBlockDeclaration): boolean {
     if (LIBRARY_MEMBERS.has(fb)) return true;
-    return this.memberDeclarations(fb).some((d) => {
+    return this.storedDeclarations(fb).some((d) => {
       const s = this.storedInstance(d.type);
       return s !== undefined && this.needs(s.name);
     });
@@ -1223,6 +1232,14 @@ export class FbInitPlan {
       .flatMap((b) => b.declarations);
   }
 
+  /** {@link memberDeclarations} and the VAR_INST variables of `fb`'s METHODs. */
+  private storedDeclarations(fb: FunctionBlockDeclaration): VarDeclaration[] {
+    return [
+      ...this.memberDeclarations(fb),
+      ...fb.methods.flatMap((m) => varInstDeclarations(m)),
+    ];
+  }
+
   /** The definition of STRUCT `name`, of the unit or a library. */
   structDefinition(name: string): StructDefinition | undefined {
     const def = typeDefinition(this.ast, name.toUpperCase(), this.libraryTypes);
@@ -1257,7 +1274,7 @@ export class FbInitPlan {
     const held = [
       ...(this.structDefinition(upper)?.fields ?? []),
       ...fbChain(this.chainFbs, upper).flatMap((fb) => [
-        ...this.memberDeclarations(fb),
+        ...this.storedDeclarations(fb),
       ]),
     ];
     return (
@@ -1352,15 +1369,8 @@ export function fbInitLoweringErrors(
       if (!plan.needs(upper)) continue;
       if (localTo !== undefined) {
         // An output is the caller's instance
-        if (
-          block.blockType === "VAR_OUTPUT" ||
-          block.blockType === "VAR_INST"
-        ) {
-          // An accessor's VAR_INST is kept in a METHOD made for it
-          const of = /^METHOD '__[GS]ET_/.test(localTo)
-            ? "a PROPERTY"
-            : localTo;
-          refuse(decl, `it is a ${block.blockType} of ${of}`);
+        if (block.blockType === "VAR_OUTPUT") {
+          refuse(decl, `it is a VAR_OUTPUT of ${localTo}`);
         }
         continue;
       }

@@ -1095,8 +1095,10 @@ export class GlobalListResolver {
     member: string,
     span: SourceSpan,
     scope: GlobalListScope,
+    /** No access as written: it needs no feature. */
+    implied = false,
   ): string | undefined {
-    if (!this.enabled) {
+    if (!this.enabled && !implied) {
       this.report({
         access: `${list.name}.${member}`,
         span,
@@ -1173,6 +1175,7 @@ export class GlobalListResolver {
     span: SourceSpan,
     scope: GlobalListScope,
     call: boolean,
+    implied = false,
   ):
     | {
         list?: string;
@@ -1190,7 +1193,7 @@ export class GlobalListResolver {
       if (!scope.hidesGlobal(upper)) return { name: head, tookMember: false };
       for (const list of this.lists.lists.values()) {
         if (list.variables.get(upper)?.toUpperCase() !== upper) continue;
-        const name = this.target(list, head, span, scope);
+        const name = this.target(list, head, span, scope, implied);
         return name === undefined
           ? undefined
           : { list: list.name, name, tookMember: false };
@@ -1272,6 +1275,7 @@ export class GlobalListResolver {
         expr.sourceSpan,
         scope,
         false,
+        expr.impliedDot === true,
       );
       if (at === undefined) {
         this.refused.add(expr);
@@ -1335,7 +1339,14 @@ export class GlobalListResolver {
     const member = parts[1];
     if (expr.globalDot !== undefined) {
       if (expr.instance !== undefined) return;
-      const at = this.dotTarget(head, member, expr.sourceSpan, scope, true);
+      const at = this.dotTarget(
+        head,
+        member,
+        expr.sourceSpan,
+        scope,
+        true,
+        expr.impliedDot === true,
+      );
       if (at === undefined) {
         this.refused.add(expr);
         return;

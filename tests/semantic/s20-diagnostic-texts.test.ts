@@ -118,10 +118,8 @@ VAR h : H; i : INT; END_VAR
 i := h.b.M();
 END_PROGRAM`;
 
-  it("names the other instance from a derived block", () => {
-    expect(errors(source)).toContain(
-      "Cannot call PROTECTED method 'M' of 'B' on another instance from 'D'; a derived block calls it on itself only",
-    );
+  it("accepts another instance from a derived block", () => {
+    expect(errors(source).filter((e) => e.includes("'D'"))).toEqual([]);
   });
 
   it("keeps the plain text from a block not derived from it", () => {

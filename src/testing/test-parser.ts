@@ -11,7 +11,10 @@
 import { parseTestSource } from "../frontend/parser.js";
 import { toCompileErrors } from "../frontend/parse-errors.js";
 import { buildTestAST } from "../frontend/ast-builder.js";
-import { lowerTestInlineTypes } from "../frontend/lower-inline-types.js";
+import {
+  inlineElementRefusal,
+  lowerTestInlineTypes,
+} from "../frontend/lower-inline-types.js";
 import { lowerTestInlineArrayElements } from "../frontend/lower-inline-array-elements.js";
 import { lowerTestPlatformTypes } from "../semantic/platform-types.js";
 import {
@@ -142,7 +145,9 @@ export function parseTestFile(
   // Build TestFile AST from CST
   try {
     const testFile = buildTestAST(parseResult.cst, fileName);
-    errors.push(...lowerTestInlineTypes(testFile));
+    errors.push(
+      ...lowerTestInlineTypes(testFile, inlineElementRefusal(dialect.features)),
+    );
     errors.push(
       ...lowerTestInlineArrayElements(
         testFile,

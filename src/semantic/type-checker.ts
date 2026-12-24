@@ -6225,7 +6225,14 @@ export class TypeChecker {
     };
     const hasMember = (type: EnumType, member: string): boolean =>
       type.values.some((v) => v.toUpperCase() === member.toUpperCase());
-    if (symbol.kind === "type") {
+    // A bare name of the sources' enumeration value that a library's TYPE or POU has too
+    const valueNamedAsType =
+      (symbol.kind === "type" ||
+        symbol.kind === "functionBlock" ||
+        symbol.kind === "function") &&
+      expr.fieldAccess.length === 0 &&
+      this.symbolTables.globalScope.definedByLibrary(expr.name);
+    if (symbol.kind === "type" && !valueNamedAsType) {
       const type = enumNamed(symbol.name);
       return type !== undefined &&
         expr.fieldAccess.length === 1 &&
@@ -6233,7 +6240,10 @@ export class TypeChecker {
         ? type
         : undefined;
     }
-    if (symbol.kind !== "enumValue" || expr.fieldAccess.length > 0) {
+    if (
+      (symbol.kind !== "enumValue" && !valueNamedAsType) ||
+      expr.fieldAccess.length > 0
+    ) {
       return undefined;
     }
     // Inside a property, its own name is the value it returns or receives.
@@ -7714,7 +7724,11 @@ export class TypeChecker {
     if (this.refuseTemporalOperands(expr, scope)) return undefined;
     if (this.refuseTable35Operands(expr, scope)) return undefined;
     this.checkTemporalComparison(expr, scope);
+    const compared = this.errors.length;
     this.requireStructCompare(expr, leftType, rightType, scope);
+    if (this.errors.length > compared && this.oneStructCompared.has(expr)) {
+      return undefined;
+    }
 
     if (leftType === undefined || rightType === undefined) {
       // `p^ = 'b'`: a dereferenced CHAR or WCHAR takes a one-character literal
@@ -7863,7 +7877,7 @@ export class TypeChecker {
     // Comparison operators always return BOOL
     if (["=", "<>", "<", ">", "<=", ">="].includes(expr.operator)) {
       this.refuseMixedStringComparison(expr, leftType, rightType);
-      this.checkInterfaceComparison(expr, leftType, rightType);
+      this.checkInterfaceComparison(expr, leftType, rightType, scope);
       type = ELEMENTARY_TYPES["BOOL"];
     }
     // Logical operators return BOOL
@@ -14282,6 +14296,18 @@ export class TypeChecker {
     }
   }
 
+  /** The block or INTERFACE a TYPE `name` stands for; any other name as it is. */
+  private blockThroughAliases(name: string | undefined): string | undefined {
+    if (name === undefined) return undefined;
+    const base = this.aliasBase(name);
+    return base !== name.toUpperCase() &&
+      (blockNamed(this.ast, base) !== undefined ||
+        this.interfaceNamed(base) !== undefined ||
+        this.symbolTables.lookupFunctionBlock(base) !== undefined)
+      ? base
+      : name;
+  }
+
   /** The method `inst.M` names, declared here or in a library block (or a base of one). */
   private dottedMethodAnywhere(
     functionName: string,
@@ -14309,7 +14335,9 @@ export class TypeChecker {
     }
     const sym = scope.lookup(parts[0]!);
     if (sym?.kind !== "variable") return undefined;
-    const typeName = (sym.declaration as VarDeclaration | undefined)?.type.name;
+    const typeName = this.blockThroughAliases(
+      (sym.declaration as VarDeclaration | undefined)?.type.name,
+    );
     return (
       this.libraryMethod(typeName, parts[1]!) ??
       (typeName === undefined
@@ -15138,6 +15166,22 @@ export class TypeChecker {
     owner: AccessType | undefined,
   ): MethodDeclaration | undefined {
     if (!owner || !this.ast) return undefined;
+    // A TYPE naming a block or INTERFACE is that block or INTERFACE
+    if (
+      (owner.referenceKind === "none" ||
+        owner.referenceKind === "reference_to") &&
+      owner.arrayDimensions === undefined
+    ) {
+      const base = this.aliasBase(owner.name);
+      if (
+        (base !== owner.name.toUpperCase() &&
+          blockNamed(this.ast, base) !== undefined) ||
+        this.interfaceNamed(base) !== undefined ||
+        this.symbolTables.lookupFunctionBlock(base) !== undefined
+      ) {
+        owner = { ...owner, name: base };
+      }
+    }
     const report = !this.checkedChainCalls.has(expr);
     this.checkedChainCalls.add(expr);
     const error = (message: string, span: SourceSpan): void => {
@@ -15294,9 +15338,8 @@ export class TypeChecker {
 
   /**
    * A PRIVATE or PROTECTED method reached through a member chain is called on
-   * another instance, which only the declaring function block may do (a
-   * derived block may not; the C++ would not build). Same messages as `inst.M()`,
-   * but a PROTECTED one called from a derived block names the other instance.
+   * another instance: a PRIVATE one only the declaring function block may,
+   * a PROTECTED one a derived block too. Same messages as `inst.M()`.
    */
   private checkChainMethodAccess(
     method: MethodDeclaration,
@@ -15323,16 +15366,18 @@ export class TypeChecker {
     if (this.currentFBName?.toUpperCase() === declaring.name.toUpperCase()) {
       return;
     }
-    // A derived block may call it on itself, not on another instance
+    // C++ gives a derived class no protected member of its base's instances
     const derived =
       this.currentFBName !== undefined &&
       this.fbLineage(this.currentFBName).has(declaring.name.toUpperCase());
+    if (derived && method.visibility === "PROTECTED") {
+      method.calledOnAnother = true;
+      return;
+    }
     error(
       method.visibility === "PRIVATE"
         ? `Cannot call PRIVATE method '${method.name}' of '${declaring.name}' from outside '${declaring.name}'.`
-        : derived
-          ? `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' on another instance from '${this.currentFBName!}'; a derived block calls it on itself only`
-          : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'.`,
+        : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'.`,
       span,
     );
   }
@@ -15366,7 +15411,15 @@ export class TypeChecker {
           if (method.visibility === "PUBLIC") return;
           const owner = library.name;
           const ownerUpper = owner.toUpperCase();
-          if (this.currentFBName?.toUpperCase() === ownerUpper) return;
+          const self = this.currentFBName?.toUpperCase();
+          if (self === ownerUpper) return;
+          // An object of the caller's own type
+          if (
+            method.visibility === "PROTECTED" &&
+            self === typeName.toUpperCase()
+          ) {
+            return;
+          }
           // A derived block may call it on itself, not on another instance
           const derived =
             this.currentFBName !== undefined &&
@@ -22361,8 +22414,21 @@ export class TypeChecker {
       case "CaseStatement": {
         this.checkStrictTerminator(stmt);
         const selectorType = this.resolveExprType(stmt.selector, scope);
+        const { pointerish, signature } = this.pointerOperandInfo(
+          stmt.selector,
+          scope,
+        );
         // An address selector is refused once, not also as a non-integer.
-        if (!this.refuseAddressSelector(stmt.selector) && selectorType) {
+        if (this.refuseAddressSelector(stmt.selector)) {
+          // Reported
+        } else if (pointerish || isNullLiteral(stmt.selector)) {
+          this.addError(
+            `CASE selector must be an integer, bit, or enum type, got ${signature ?? "a pointer"}`,
+            stmt.selector.sourceSpan.startLine,
+            stmt.selector.sourceSpan.startCol,
+            stmt.selector.sourceSpan.file,
+          );
+        } else if (selectorType) {
           this.validateCaseSelector(selectorType, stmt.selector);
         }
         // `CASE p^ OF`: a dereference has no expression type; its declared one counts
@@ -25575,6 +25641,7 @@ export class TypeChecker {
     expr: BinaryExpression,
     leftType: IECType,
     rightType: IECType,
+    scope: Scope,
   ): void {
     if (expr.operator !== "=" && expr.operator !== "<>") return;
     const leftItf = this.interfaceTypeOf(leftType);
@@ -25584,7 +25651,28 @@ export class TypeChecker {
       leftItf !== undefined
         ? [leftItf, expr.right, rightType]
         : [rightItf!, expr.left, leftType];
-    if (isUntypedZero(other) || otherType.typeKind === "reference") return;
+    // `ritf = REF(f)` of a REF_TO an interface compares two references
+    const own = leftItf !== undefined ? expr.left : expr.right;
+    if (this.isPointerValued(own, scope)) return;
+    if (isUntypedZero(other) || isNullLiteral(unparenthesized(other))) return;
+    const pointer = this.isPointerValued(other, scope);
+    if (pointer || otherType.typeKind === "reference") {
+      // `itf = p`: the pointer holds an address, `p^` is the instance
+      if (
+        !pointer &&
+        (otherType as ReferenceType).isImplicitDeref &&
+        !this.isReferenceItself(unparenthesized(other), scope)
+      ) {
+        return;
+      }
+      this.addError(
+        `Cannot compare ${target} with a pointer or an address; compare it with the instance`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return;
+    }
     const source = typeNameUtil(otherType);
     const mismatch = this.interfaceMismatch(target, source);
     if (mismatch !== undefined) {
@@ -25806,6 +25894,9 @@ export class TypeChecker {
     return INTEGER_STORAGE[base] !== undefined;
   }
 
+  /** Comparisons refused as a STRUCT beside another value. */
+  private oneStructCompared = new WeakSet<BinaryExpression>();
+
   /** `=` or `<>` of two STRUCT values (compared field by field) needs the feature struct_compare. */
   private requireStructCompare(
     expr: BinaryExpression,
@@ -25814,20 +25905,56 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (expr.operator !== "=" && expr.operator !== "<>") return;
-    // A POINTER TO or REF_TO itself compares the reference, not the STRUCT.
-    if (
-      this.isReferenceItself(unparenthesized(expr.left), scope) ||
-      this.isReferenceItself(unparenthesized(expr.right), scope)
-    ) {
-      return;
-    }
+    // A POINTER TO or REF_TO itself, a call's result too, compares the reference, not the STRUCT.
+    const isAddress = (operand: Expression): boolean => {
+      const value = unparenthesized(operand);
+      if (
+        value.kind !== "FunctionCallExpression" &&
+        value.kind !== "MethodCallExpression"
+      ) {
+        return this.isReferenceItself(value, scope);
+      }
+      const outer = this.callResultReferenceShape(value, scope)?.chain[0];
+      return outer === "pointer_to" || outer === "ref_to";
+    };
+    if (isAddress(expr.left) || isAddress(expr.right)) return;
     const leftName = this.structOperandName(expr.left, left, scope);
-    if (
-      leftName === undefined ||
-      this.structOperandName(expr.right, right, scope) === undefined
-    ) {
+    const rightName = this.structOperandName(expr.right, right, scope);
+    if ((leftName === undefined) !== (rightName === undefined)) {
+      // `n = s`: one value beside a STRUCT has no comparison in any dialect
+      const [value, type, struct] =
+        leftName === undefined
+          ? [expr.left, left, unparenthesized(expr.right)]
+          : [expr.right, right, unparenthesized(expr.left)];
+      // An enumeration value hides a library's global of its name here
+      if (
+        struct.kind === "VariableExpression" &&
+        struct.fieldAccess.length === 0 &&
+        this.isEnumValueName(struct.name)
+      ) {
+        return;
+      }
+      const other =
+        type !== undefined && this.isEnumValueType(type)
+          ? typeNameUtil(type)
+          : this.operandElementaryName(value, scope);
+      if (
+        other === undefined ||
+        (this.elementaryTypes[other] === undefined &&
+          !this.isEnumValueType(type))
+      ) {
+        return;
+      }
+      this.oneStructCompared.add(expr);
+      this.addError(
+        `${expr.operator} cannot compare ${(leftName ?? other).toUpperCase()} with ${(rightName ?? other).toUpperCase()}; compare a member of the STRUCT`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
       return;
     }
+    if (leftName === undefined) return;
     const isUnion = this.isUnionStorageType(leftName);
     if (hasFeature(this.features, FEATURES.struct_compare)) {
       const why = isUnion
@@ -30395,7 +30522,8 @@ export class TypeChecker {
     if (
       this.isEnumerationTypeName(name) ||
       this.isStructType(name) ||
-      this.isLibraryStructType(name)
+      this.isLibraryStructType(name) ||
+      this.symbolTables.lookupFunctionBlock(name) !== undefined
     ) {
       return true;
     }
@@ -36724,8 +36852,8 @@ export class TypeChecker {
   }
 
   /**
-   * A CASE label of another type than an enumeration selector, or an
-   * enumeration label of an integer selector: never equal in the C++.
+   * A CASE label of another type than an enumeration selector, an enumeration
+   * label of an integer selector, or a label that is no integer or bit string.
    */
   private validateCaseLabelType(
     selectorType: IECType | undefined,
@@ -36735,7 +36863,24 @@ export class TypeChecker {
     if (selectorType === undefined || labelType === undefined) return;
     const selectorEnum = selectorType.typeKind === "enum";
     const labelEnum = labelType.typeKind === "enum";
-    if (!selectorEnum && !labelEnum) return;
+    if (!selectorEnum && !labelEnum) {
+      const base =
+        labelType.typeKind === "elementary"
+          ? (this.elementaryTypes[
+              this.ordinalBase((labelType as ElementaryType).name)
+            ] ?? labelType)
+          : labelType;
+      const refused =
+        base.typeKind === "array" ||
+        base.typeKind === "struct" ||
+        (base.typeKind === "elementary" &&
+          !_isTypeInCategory(base, "ANY_INT") &&
+          !_isTypeInCategory(base, "ANY_BIT") &&
+          !this.selectsIntegerConstants(label));
+      if (refused) this.reportCaseLabelType(selectorType, labelType, label);
+      else this.refuseZeroDivisionLabel(label);
+      return;
+    }
     if (
       selectorEnum &&
       labelEnum &&
@@ -36753,6 +36898,32 @@ export class TypeChecker {
     }
     const other = selectorEnum ? labelType : selectorType;
     if (other.typeKind !== "enum" && other.typeKind !== "elementary") return;
+    this.reportCaseLabelType(selectorType, labelType, label);
+  }
+
+  /** `CASE i OF 1 / 0:`: a constant without a value. */
+  private refuseZeroDivisionLabel(label: Expression): void {
+    walkAST(label, (node) => {
+      if (
+        node.kind === "BinaryExpression" &&
+        (node as BinaryExpression).operator === "/" &&
+        exactIntegerValue((node as BinaryExpression).right) === 0n
+      ) {
+        this.addError(
+          "CASE label divides by zero",
+          node.sourceSpan.startLine,
+          node.sourceSpan.startCol,
+          node.sourceSpan.file,
+        );
+      }
+    });
+  }
+
+  private reportCaseLabelType(
+    selectorType: IECType,
+    labelType: IECType,
+    label: Expression,
+  ): void {
     this.addError(
       `CASE label of type ${typeNameUtil(labelType)} does not match the selector of type ${typeNameUtil(selectorType)}`,
       label.sourceSpan.startLine,
@@ -40442,7 +40613,9 @@ export class TypeChecker {
         sym?.kind === "program"
           ? sym.name
           : sym?.kind === "variable"
-            ? (sym.declaration as VarDeclaration | undefined)?.type.name
+            ? this.blockThroughAliases(
+                (sym.declaration as VarDeclaration | undefined)?.type.name,
+              )
             : undefined;
     }
     const method = parts[1]!.toUpperCase();

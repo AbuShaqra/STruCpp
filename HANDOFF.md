@@ -44,7 +44,7 @@ This file is the summary; that file is the detail.
 - **User decisions (2026-12-22), TwinCAT mode only, one PR each before batch 7:** (6a) an integer stored in a POINTER TO is a
   warning, not an error (elsewhere it stays an error): done, see `integer_into_pointer`; (6b) errors in the body of a block no PROGRAM reaches are warnings, as
   TwinCAT does not compile such a block: done, see `unused_declarations`.
-- **`unused_declarations` (2026-12-22, `feature/twincat-unused-declarations`, merged; TwinCAT profile only):** TwinCAT compiles only
+- **`unused_declarations` (2026-12-22, merged; TwinCAT profile only):** TwinCAT compiles only
   what a task's PROGRAM reaches, and any mention reaches (a POINTER TO, SIZEOF, a base, a local of an uncalled METHOD).
   `unusedDeclarations` (`src/semantic/unused-declarations.ts`) finds the FUNCTIONs, FUNCTION_BLOCKs, INTERFACEs, TYPEs and whole
   global lists no PROGRAM reaches, by the words written in them, so a shared name counts as a use. When a compile has errors in
@@ -52,25 +52,21 @@ This file is the summary; that file is the detail.
   declaration without errors is compiled as before. Not done: syntax errors stay errors and `linkalways` is not looked at (TwinCAT
   skips the first and compiles the second). A library compile checks everything; in a test build the `--test` files' names count as uses
   (`usedNames`). Tests: `unused-declarations.test.ts`, `cli-unused-declarations.test.ts`.
-- **`integer_into_pointer` (2026-12-22, `feature/twincat-integer-into-pointer`, merged; TwinCAT profile only):** follows XAE
+- **`integer_into_pointer` (2026-12-22, merged; TwinCAT profile only):** follows XAE
   4026.22, asked for 73 forms: 8- and 16-bit integers and integer constants of any width are taken (`integerMayPoint`,
   `type-checker.ts`), with a warning by the user's ruling (TwinCAT warns, C0195, only for signed ones); 64-bit ones without one, now
   also as inputs; 32-bit variables (DINT, UDINT, DWORD) and address differences stay errors, as TwinCAT gives C0032 for them.
   Every accepted integer is marked (`integerAddress`) and emitted through `selected_address`. Tests: `integer-into-pointer-e2e.test.ts`.
-- **Open batches, one PR each (planned 2026-12-22 from the user's reports).** (1) is the own-names entry below. (2) is (a) above. (3) leading dot, `;;`, and a parameter given twice as a warning, TwinCAT
-  only; (4) done, see the next entry;
-  (5) done, see "Identical declarations of several libraries";
-  (5b) done, see "Library STRUCTs and INTERFACEs"; (6) done, see "Library group compile time"; (7) re-pin the toolkit compiler, turn
-  `qualified_only_attribute` on in its profile, recompile the local-only samples. Not reproduced, source needed: a `UINT128`
-  UNION and a BIT-field STRUCT initialiser that fail g++.
-- **Library group compile time (2026-12-22, `fix/library-group-compile-time`, merged):** 76 real libraries (1.5 M characters)
+- **Open in the toolkit, not here:** re-pin its compiler, turn `qualified_only_attribute` on in its profile and recompile the local-only samples.
+  Not reproduced, source needed: a `UINT128` UNION and a BIT-field STRUCT initialiser that fail g++.
+- **Library group compile time (2026-12-22, merged):** 76 real libraries (1.5 M characters)
   compile in 4.7 s, before 40.5 s, with byte-identical archives. A unit's TYPE or FUNCTION_BLOCK is looked up with `typeNamed` /
   `blockNamed` (`frontend/declaration-index.ts`), not `ast.types.find`: code that renames one in place must call
   `declarationsRenamed()` (`pou-naming.ts` and `library-shared-declarations.ts` do). A scope over the globals is a `nestedScope`,
   not a copy of them. `--check --compile-libs <manifest>` (`checkLibraries`) analyses a group without C++ or archives, 3.2 s for
   the same libraries. Kept on purpose: the second full compile when a name collides with the runtime's (`runtimeCollidingNames`);
   analysis is two thirds of a compile, so replacing the first one saves little.
-- **Identical declarations of several libraries (2026-12-22, `feature/shared-library-declarations`, merged):** TYPEs and
+- **Identical declarations of several libraries (2026-12-22, merged):** TYPEs and
   INTERFACEs written alike in several libraries are one type, as TwinCAT treats its system types (XAE 4026.22: assignment, FB
   input, ADR and REF= between two libraries' copies). `library-merged-declarations.ts` finds them (`identicalDeclarations` for a
   group, `mergeWithDependencies` for `--compile-lib` against archives with sources); the copy is left out of the C++ and
@@ -86,7 +82,7 @@ This file is the summary; that file is the detail.
   function before a sibling (`namedElsewhere`, `index.ts`). An owner that declares it differently now is an error naming the
   library to recompile (`staleReexports`). A METHOD override takes the spelling a library base's archive records. Tests:
   `merged-library-declarations-e2e.test.ts`, `merged-library-names-e2e.test.ts`.
-- **Accepted ST that gave invalid C++ (2026-12-22, `fix/accepted-st-invalid-cpp`, merged):** a call of a constant, variable
+- **Accepted ST that gave invalid C++ (2026-12-22, merged):** a call of a constant, variable
   or type in a TYPE's or STRUCT field's default is refused (`refuseCallee`, `analyzer.ts`), a call of a type everywhere; a UNION
   takes aliases of STRING and WSTRING, alone or as ARRAY elements (`union_alias_string_traits`, `iec_union.hpp`); an INTERFACE
   listed twice in one IMPLEMENTS or EXTENDS is one base (`distinctNames`, `codegen.ts`; reached by two routes it already built);
@@ -119,7 +115,7 @@ This file is the summary; that file is the detail.
 - **Work order (user, 2026-12-22):** go through the open batches without waiting for input, one PR each, squash-merged into
   `development`, then the next. New findings go to the end of the list and are done after the original batches.
 - **Open, low:** (F16) a dot before a CONFIGURATION global is refused even with a VAR_EXTERNAL (no such globals in TwinCAT).
-- **Library STRUCTs and INTERFACEs (batch 5b, branch `fix/library-union-bit-interface`, merged).** A library exports a STRUCT
+- **Library STRUCTs and INTERFACEs (batch 5b, PR #583).** A library exports a STRUCT
   with BIT members (`fields[].bit`; `bitStructDefinition` and `bitInitStruct` read library STRUCTs too). A UNION stores a library
   STRUCT: the unit declaring the UNION emits its helpers (`libraryUnionHelperLines`, `union-codegen.ts`, each member typed by
   `decltype`, one include guard per STRUCT because several archives may carry them, the declaring library's own included).
@@ -132,7 +128,7 @@ This file is the summary; that file is the detail.
   from a library's block counts for an INTERFACE it implements (`emitInheritedInterfaceOverrides`, `validateImplementedProperties`); a
   library METHOD's parameters are not compared with the interface's; (F38) F21 also stops passing a library's TYPE of a runtime name to its
   own FUNCTION; (F43, done) see "Test files" below.
-- **Fixed ahead of batch 7 (branch `fix/findings-wrong-values`, merged):** a library alias's structured default is recorded as
+- **Fixed ahead of batch 7 (PR #587):** a library alias's structured default is recorded as
   ST text (`structuredDefaultText`, `library-compiler.ts`); a call's effects count PROPERTY accessors, `FB_init` and members' initial
   values (`creationEffects`, `codegen.ts`); a pointer result is judged as a pointer variable (`checkPointerValueStore`), an error for
   a REAL, TIME or STRING target, which C++ cannot convert to; every VAR_OUTPUT of a FUNCTION or METHOD starts each call at its initial
@@ -150,7 +146,7 @@ This file is the summary; that file is the detail.
   in `strucpp::legacy`, called only by the code of older archives (`withLegacyCalls`).
 - **Rule (user, 2026-12-23, #578):** every TwinCAT behaviour that differs from IEC 61131-3 gets its own feature switch (`CLAUDE.md`,
   "Dialect feature registry").
-- **TwinCAT type rules (branch `fix/findings-twincat-types`, merged):** `ADR()` of a constant needs the new feature
+- **TwinCAT type rules (PR #592):** `ADR()` of a constant needs the new feature
   `constant_addresses` (TwinCAT profile only, not under `--strict`). With `enum_conversions` an in/out takes a variable of another
   enumeration of its base type, by copy (`inOutEnum`). An integer stored in an enumeration warns as a store into its base type does
   (`warnIntegerIntoEnum`). A REAL or BOOL in a POINTER TO is refused in every dialect, also beside an address in SEL and MUX
@@ -159,31 +155,31 @@ This file is the summary; that file is the detail.
 - **Kept different from TwinCAT, which refuses them (C0032, C0216, C0066):** a narrowing store, a literal too wide for its target and two
   equal CASE labels are warnings here in every dialect; an enumeration without a base type becomes DINT when a value needs it; a
   pointer compares with a DINT; `p := KI + 70000` with an INT constant is taken with the warning.
-- **Targets of outputs and in/outs (branch `fix/findings-outputs-and-instances`, merged):** `F(o => fb.GetP()^)`, `F(fb.GetS()^.a)`
+- **Targets of outputs and in/outs (PR #591):** `F(o => fb.GetP()^)`, `F(fb.GetS()^.a)`
   bind the variable a returned pointer points to (`bindResultTarget`, `type-checker.ts`), with `call_result_access`; one of another
   type, a bit or a UNION member there is refused. The index of a UNION member given to an in/out is evaluated once, and a
   UNION's STRING(8) takes a STRING(3) output. FB_init runs for instances declared through an alias of an ARRAY (`storedInstance`);
   `FB_X.M()` on a block's type is refused in every dialect (`checkBlockTypeCall`). Tests:
   `output-and-inout-targets-e2e.test.ts`.
-- **Pointer values in expressions (branch `fix/findings-pointers`, merged):** SEL and MUX take a METHOD's or PROPERTY's pointer
+- **Pointer values in expressions (PR #588):** SEL and MUX take a METHOD's or PROPERTY's pointer
   (`selectionAccessType`), and with `integer_into_pointer` an integer beside a POINTER TO, by the width rule of a store
   (`selectsAsAddress`; `mux_address` in `iec_std_lib.hpp`). A pointer is compared with an integer variable as a 64-bit value on either
   side (`markAddressComparison`), with a constant by `IEC_Ptr`'s operators. A pointer declared through any number of aliases counts in
   comparisons and conversions (`isPointerResult`). Tests: `pointer-values-in-expressions-e2e.test.ts`.
-- **UNIONs (branch `fix/findings-pointers`, merged):** an initial value may name several members, stored in the order written, so
+- **UNIONs (PR #588):** an initial value may name several members, stored in the order written, so
   the last one wins; TwinCAT does the same (XAE 4026.22: the boot file of a build-only probe stores both constants at one address in
   that order). RETAIN of a UNION is saved as the bytes of its storage, BYTE entries of the retain table (`addUnionBytes`,
   `debug-table-gen.ts`; `union_byte` in `iec_union.hpp` asserts the size); one holding a POINTER TO or REF_TO is refused. A default below a
   UNION member finds BIT members (`bitInitStruct`), and a REFERENCE TO named by an alias is refused in a UNION as an inline one is.
   Tests: `retained-union-e2e.test.ts`, `union-init-e2e.test.ts`.
-- **Differing signatures (F23, F24, F55; branch `feature/twincat-differing-signatures`, merged):** by the feature `differing_signatures`
+- **Differing signatures (F23, F24, F55; PR #598):** by the feature `differing_signatures`
   (TwinCAT profile only) a PROPERTY's type and an inherited METHOD's inputs may differ from the INTERFACE's where values convert
   (`mayDiffer`, `checkRedeclaredResults`, `analyzer.ts`). C++: a class `<block>__<interface>` between the two overrides the interface's member
   and converts (`signature-adapters.ts`, `emitSignatureAdapters`); a name with more than one result type gets a defaulted `own_type<T>`
   parameter, in the emitted copy of a library's classes too (`withOwnTypes`). OVERRIDE is compared through aliases with `differing_signatures`, not under `iec-3`. Left: an
   inherited METHOD with another number of parameters or other outputs, which TwinCAT accepts, stays refused; a member redeclared with
   another result type hides the base's instead of overriding it, with a warning. Tests: `differing-signatures-e2e.test.ts`.
-- **Library defaults and pointer results (F63 to F72, branch `fix/findings-library-values`, merged):** a library TYPE's default is
+- **Library defaults and pointer results (F63 to F72, PR #594):** a library TYPE's default is
   written to the manifest with its constants' values, each by its declared type (`KA[1]`, `KS.a`, `LA.K * 2`, `KR / 2` of a REAL;
   `src/library/constant-values.ts`), `NOT 16#0F` as its value in the element's type; one that cannot be written gives a warning, where it
   read 0 without a message. A FINAL method or block is recorded in the archive (`isFinal`) and checked by the analyzer with or without
@@ -191,13 +187,13 @@ This file is the summary; that file is the detail.
   this keeps `final` in its C++, and such a forward still fails g++. A call in a STRUCT value or an FB_init argument declares the variables of
   its omitted outputs itself (`withOwnOutputTemps`, `fbInitCallLines`). A library's alias, subrange or enumeration is the target type of a
   pointer store (`storeTargetTypeName`). Tests: `library-default-values-e2e.test.ts`.
-- **Names (branch `fix/findings-names`, merged):** `.FN()`, `.A1` and `.E_A.A1` reach past a local of the name, an enumeration value
+- **Names (PR #593):** `.FN()`, `.A1` and `.E_A.A1` reach past a local of the name, an enumeration value
   as its typed literal (`dotTarget`, `global-lists.ts`), and `STRING(.K)` is read, all with `global_scope_operator`; a dot before a value of two
   enumerations or a FUNCTION hidden by a block instance stays an error. A member given twice in an initial value keeps the last value
   (`dropRepeatedElement`, `repeated_named_args`), except where an earlier one calls something. A TYPE, FUNCTION_BLOCK or INTERFACE named as an
   elementary type or as another one is an error in every dialect (`checkTypeNames`, `project-model.ts`), not asked after a syntax
   error. `enumInBody` qualifies an enumeration a variable hides in C++. Tests: `names-and-elements-e2e.test.ts`.
-- **A library's values in a program (branch `fix/findings-accepted-forms`, merged):** a global whose initial value calls a library
+- **A library's values in a program (PR #589):** a global whose initial value calls a library
   FUNCTION is set after the library's code is declared (`usesLateLibraryCode`, `codegen.ts`); such a call in a STRUCT field's default is
   refused as the program's own is; `=` and `<>` compare library STRUCTs field by field (`comparedFieldsOf`); a UNION member goes to a
   library FUNCTION's in-out or output by copy. Tests: `library-values-in-programs-e2e.test.ts`.
@@ -206,19 +202,19 @@ This file is the summary; that file is the detail.
   initial value of a POINTER TO (`startsAtInteger`) also in a STRUCT or global, and of a pointer input of FB_init; named constants stay
   refused, as in TwinCAT. Tests: `enum-output-captures-e2e.test.ts`.
 - **New findings from TwinCAT, after batch 7:** (F11)
-  is done on branch `feature/twincat-bit-variables` (not merged): `BIT` as a FUNCTION_BLOCK's VAR, VAR_INPUT, VAR_OUTPUT and as a METHOD's or
+  is done on PR #597: `BIT` as a FUNCTION_BLOCK's VAR, VAR_INPUT, VAR_OUTPUT and as a METHOD's or
   PROPERTY's result, by the feature `bit_variables` (TwinCAT profile only; `lowerBitType`, `bit-type.ts`; tests `bit-variables-e2e.test.ts`),
   stored as a BOOL. TwinCAT refuses it in a GVL, a PROGRAM or a FUNCTION (C0203), VAR_IN_OUT, VAR_TEMP, VAR_STAT (C0204), as ARRAY element
   (C0206), POINTER (C0205) or REFERENCE target (C0272). For F5
   (`{attribute 'strict'}`): storing an integer or another enumeration in it is C0358, arithmetic C0359; reading it is fine, and so
   are the literals 0 and 1 where they are values of it, comparisons and CASE labels.
-- **Enumerations as in TwinCAT (branch `feature/twincat-strict-enumerations`, merged):** two features, on in `dialects/twincat3.json` only.
+- **Enumerations as in TwinCAT (PR #595):** two features, on in `dialects/twincat3.json` only.
   `strict_enumerations` (`{attribute 'strict'}`: `refuseStrictEnumStore`, `refuseStrictEnumArithmetic`, `type-checker.ts`) and
   `enum_as_number` (integer CASE labels of an enumeration and the reverse, an enumeration as FOR control variable, stored in a REAL, and
   in the numeric standard functions, whose arguments are wrapped in `TO_<base>`: `enumArgumentsAsNumbers`). Checked against 137 statements
   of a TwinCAT probe; still accepted here and refused there: `e := DINT#5`, `e := ES#S1`, `by := e` (an INT enumeration into a BYTE) and
   `x : INT := S1 + 1` of a strict one. Tests: `enumeration-numbers-e2e.test.ts`.
-- **In/outs and names after the second review (branch `fix/findings-review`, merged):** an in/out passed by copy, and a called instance
+- **In/outs and names after the second review (PR #596):** an in/out passed by copy, and a called instance
   `fi[Nx()](...)`, read their index once (`changingIndices`, `holdIndices`, `copiedInOut`, `codegen.ts`). The in/outs of an instance in an
   array or behind a pointer and of `SUPER^.M(...)` are checked and copied as a plain instance's (`callInputs`). A returned pointer's target
   is bound to a library callee's in/out too, and to a parameter that differs only by an alias (`differOnlyInAliases`); a BIT there is refused
@@ -229,7 +225,7 @@ This file is the summary; that file is the detail.
   A TYPE named CHAR or WCHAR is renamed in C++ (`wrapperNameIsTaken`). Tests: `copied-in-outs-e2e.test.ts`.
 - **Left by that review, refused on purpose (2026-12-23):** (F73) `.FU()` in a block that has a METHOD `FU`; TwinCAT calls the FUNCTION.
   About 20 lookups by name would have to tell the two apart, and renaming one of them avoids it.
-- **After the third review (branch `fix/findings-review-2`, merged):** the right operand of AND_THEN and OR_ELSE no longer runs when the
+- **After the third review (PR #603):** the right operand of AND_THEN and OR_ELSE no longer runs when the
   left one decides and both touch the same variable (`sequencedBinaries`), and an in/out passed by copy there, or beside a call changing its
   index, is copied where it is called (`globalInOutCallWraps`). A FOR over an enumeration takes any integer start, counts in a FUNCTION's own
   result, and ends when it counts down in an unsigned base. Names of enumerations renamed in C++ are renamed in FOR and in in/out copies
@@ -241,7 +237,7 @@ This file is the summary; that file is the detail.
   `result-members-named-as-types`, `arrays-named-as-element-type`, `own-enumeration-result-loop`, `override-library-method` (`-e2e.test.ts`).
 - **Left by the third review:** a returned STRUCT's member as VAR_IN_OUT of a FUNCTION is refused here and by XAE (C0041, Probe81). F87 (duplicate CASE labels through enumeration values not reported) is closed: XAE
   reports no duplicate CASE label at all.
-- **After the fourth review (branch `fix/findings-review-3`, merged):** a call that changes a VAR_STAT counts as changing a global, so
+- **After the fourth review (PR #606):** a call that changes a VAR_STAT counts as changing a global, so
   `F(Nx(), Nx())` runs in the order written (`walkBodyEffects`, `codegen.ts`); the initial value of a VAR_STAT may name the block's own and
   inherited VAR CONSTANTs and later VAR_STAT CONSTANTs (`valuesAfterTheirReads`, `initial-value-order.ts`), and `THIS`, an inherited
   variable or `ADR()` of one of an instance is refused; the debug table ends at a VAR_STAT of the block's own type, and a RETAIN instance
@@ -252,7 +248,7 @@ This file is the summary; that file is the detail.
   binding a reference to an inherited variable of an alias failed g++ (`declaredStoreType` now looks inherited members up). A METHOD
   returning an alias of BOOL is a condition. A TEST body reaches a PROPERTY through an INTERFACE variable (`initFromAST`). Tests: `static-variable-values.test.ts`; `static-variable-effects`, `bit-results`,
   `interface-adapters-inherited`, `pointers-behind-properties` (`-e2e.test.ts`); `cli-test-interface-properties.test.ts`.
-- **After the fifth review (branch `fix/findings-review-4`, merged):** an initial value reading a later variable is built in the
+- **After the fifth review (PR #607):** an initial value reading a later variable is built in the
   variable itself (`emitLateInitialValues`, `codegen.ts`), so an instance keeps its pointers into itself and a constant works; it counts
   what it reads through `f.M()`, `p^`, a REFERENCE TO, `ADR(y)` in a call and the block's own METHODs (`namesRead`, `readsOf`,
   `initial-value-order.ts`), and the variables of a cycle start at their TYPE's default. A PROGRAM dropped pointer initial values other
@@ -262,7 +258,7 @@ This file is the summary; that file is the detail.
   Enumeration values are numbers in a library TYPE's default in parentheses, SEL, MUX, MAX, MIN, LIMIT and ABS, in ARRAY defaults, and as
   initial values of integer aliases and subranges. A member hides an enumeration value or global of its name in a structured initial value.
   Tests: `initial-value-forms.test.ts`; `initial-values-in-place`, `pointer-initial-value-forms` (`-e2e.test.ts`).
-- **Widths of values (branch `fix/findings-values-2`, merged), as TwinCAT's machine code computes them (probes 44 and 48):** (F95) a STRUCT
+- **Widths of values (PR #612), as TwinCAT's machine code computes them (probes 44 and 48):** (F95) a STRUCT
   default `KD + KD` into a LINT wraps at 32 bits as in a body (a folded constant keeps its type, `untypedIntegerConstant`); (F97) `LIMIT` of
   integers has a type, so `LIMIT(0, k, 200) + m` is computed in 32 bits; (F98) enumeration arithmetic is cut to its base type only where it is
   stored in it (`enumWide`, `keepEnumArithmeticWide`); (F96) an array access whose indices change each other's variables computes them from left to
@@ -279,7 +275,7 @@ This file is the summary; that file is the detail.
   lines takes 13 s: `nodeToSourceSpan` is 11% and `walkAST`/`getChildren` another 11% of it; for after the findings.
   Tests: `value-widths-e2e.test.ts`. On Windows a compiled test program may end with 2304 after printing the right values: the `timeout` wrapper
   under load (`test-helpers.ts`), another program each time; rerun it alone.
-- **Values of calculations (branch `fix/findings-values-3`, merged), measured in Probe55, 56, 59, 64, 66, 68, 69, 72 and 73:** (F145) a calculation inside a conversion
+- **Values of calculations (PR #616), measured in Probe55, 56, 59, 64, 66, 68, 69, 72 and 73:** (F145) a calculation inside a conversion
   is cut first: `X_TO_Y` to X, `TO_Y` to the operands' own type, for integer, bit string and TIME targets, not for BOOL, REAL and STRING
   (`calculationType`, `codegen.ts`, with `calculation-type.ts`: a literal takes the other operand's type when it fits; every mode, no switch: the argument of `INT_TO_DINT` is an INT in the standard too). (F146) a signed and an
   unsigned value of 32 or 64 bits are compared in that width: new switch `same_width_comparison`, TwinCAT only; the default compares by value,
@@ -300,7 +296,7 @@ This file is the summary; that file is the detail.
   POINTER TO is stored without a message, as in TwinCAT (Probe81). (F180, done) see "Test files" below. (F181, left on purpose) TwinCAT evaluates
   a computed step (`BY F()`) three times per iteration (Probe72), here twice; it matters only for a step with side effects.
   Tests: `loop-variables-and-pointer-arguments-e2e`, `calculation-values-e2e`, `mixed-sign-loops-e2e`, `struct-default-constants-e2e`.
-- **Forms of a third project (branch `fix/findings-remaining`, merged), each checked in a TwinCAT probe build:** INTERNAL METHODs and
+- **Forms of a third project (PR #608), each checked in a TwinCAT probe build:** INTERNAL METHODs and
   PROPERTYs are PUBLIC in the project and not reachable for a library's consumer (`internal`, `ast-builder.ts`; `manifestVisibility`,
   `library-compiler.ts`); accessors declare VAR_INST (`var_inst`), VAR_INPUT and VAR_OUTPUT, the last two as locals (new switch
   `accessor_parameters`, TwinCAT only, `lower-accessor-locals.ts`); init arguments without names, `FB(1, 2)` (`fb_init`, `namePositionalInitArguments`, `fb-init.ts`);
@@ -311,12 +307,12 @@ This file is the summary; that file is the detail.
   assumption: a build cannot show it and its documentation does not say); `P.M()` through the block's own REFERENCE TO PROPERTY `P`, also one
   with the name of its block type (`ownPropertyReceiver`); a METHOD input with the name of an INTERFACE METHOD failed g++. Tests:
   `twincat-project-forms.test.ts`, `twincat-project-forms-e2e.test.ts`.
-- **Declaration keywords as names (branch `fix/findings-forms-4`, merged):** PROGRAM, CONFIGURATION, RESOURCE, TYPE, INTERFACE, METHOD,
+- **Declaration keywords as names (PR #609):** PROGRAM, CONFIGURATION, RESOURCE, TYPE, INTERFACE, METHOD,
   PROPERTY and NON_RETAIN are names where no declaration can start (`keywordsAsNames`, `keyword-names.ts`, a pass over the tokens before the
   parser; `nameByPosition`, `keywords.ts`), gated by `contextual_keyword_names`. A bare NULL is the null reference
   except in a POU that declares a variable NULL; the header undefines the C++ macro where a name needs it. Tests: `declaration-keyword-names.test.ts`,
   `keyword-names-e2e.test.ts`.
-- **Review of the third project's forms (F119 to F121, branch `fix/findings-forms-5`, merged):** (F119) a library TYPE under its bare and its
+- **Review of the third project's forms (F119 to F121, PR #610):** (F119) a library TYPE under its bare and its
   qualified name is one type in METHOD signatures and results (`signatureKey`, `libraryTypeKey`, `analyzer.ts`), and a member stored in a
   METHOD's library STRUCT result is typed (`resultVariableType`). (F120) `Cfg(i := 4)`, `THIS^.Cfg(...)` and `a.b[1].Cfg(...)` call the block a
   PROPERTY of type REFERENCE TO refers to: a VAR_TEMP is bound to it first (`lower-property-calls.ts`); the instance may be in a global list, a PROGRAM,
@@ -338,16 +334,16 @@ This file is the summary; that file is the detail.
   `names-and-null-e2e`, `null-and-init-refusals`, `standard-library-namespace`.
 - **Open from that review, each with an error and none with a wrong value unless said:** (F122, F124) see "Names declared twice" below. (F123) is fixed, see "References of calls and NULL". (F125) is fixed, see below.
 - **From the second review of those forms:** (F128 to F130) see "References of calls and NULL", (F126) "Declarations" below.
-  (F133, done, branch `fix/findings-iec-words`, merged) `iec-3` refuses every keyword of Ed. 3 as a name (6.1.3, Annex A; `KEYWORDS_READ_AS_NAMES`,
+  (F133, done, PR #613) `iec-3` refuses every keyword of Ed. 3 as a name (6.1.3, Annex A; `KEYWORDS_READ_AS_NAMES`,
   `iec3-rules.ts`), the elementary type names too; other profiles take them as before. Standard function, block and input names are no keywords.
-- **Stores into a PROPERTY of type REFERENCE TO (F127, F132, branch `fix/findings-forms-6`, merged):** a value stored in it goes to the variable
+- **Stores into a PROPERTY of type REFERENCE TO (F127, F132, PR #611):** a value stored in it goes to the variable
   GET refers to, with or without a SET, and `P REF= x` hands SET the reference (`propertyRebind`); before, REF= bound a temporary and SET got a copy.
   Probed (Probe40, compile only): `P := x` without GET is C0143 and `P REF= x` without SET is C0018; that SET never runs for `:=` is inferred from
   that. An access without its accessor is refused, through an INTERFACE, a returned block, a bare name and in test files too (`refuseMissingAccessor`). No switch: `iec-3` has no PROPERTY.
 - **Same branch:** (F125) a variable of a 32-bit enumeration stored in a POINTER TO is refused (C0032), a value or constant of it, MOVE or MAX of values, `E_W.wb + 1` and a variable of
   another width only warn (C0195); without `integer_into_pointer` every enumeration is refused, before g++. (F134) `r REF= 0` (an integer 0 written with literals: `-0`, `INT#5 - 5`; not `BOOL#0`, a named constant or an enumeration value) unbinds a
   REFERENCE TO: new switch `reference_zero`, TwinCAT only (`RefAssignStatement.unbinds`). `REF= NULL`, `REF= 1` and `REF= k + 1` are errors in TwinCAT too.
-- **References of calls and NULL (F123, F128 to F130, F135 to F138, F141 to F144, F148, branch `fix/findings-pointers-3`, merged):**
+- **References of calls and NULL (F123, F128 to F130, F135 to F138, F141 to F144, F148, PR #614):**
   `r REF= f.GetRef()`, `r REF= FR()` and `r REF= (k)` bind (`isCallSourceAhead`, `checkRefAssignCall`); a block behind two properties or in a STRUCT
   a PROPERTY refers to is called with one GET (`lower-property-calls.ts`; several with an index or `^` after it, F166), a copy behind a PROPERTY is refused. SET runs for a PROPERTY of an instance
   in another PROGRAM, of the FUNCTION's or METHOD's own result, of a returned block or INTERFACE (`detectPropertyWrite`, `programVariableAccess`),
@@ -378,7 +374,7 @@ This file is the summary; that file is the detail.
   through two namespaces also work in EXTENDS, IMPLEMENTS, calls and values (`outerNamespaceCount`). `SIZEOF(STRING)` is the dialect's length + 1 (81 in TwinCAT, was 255).
   (F158, closed) `T#0` without a unit is C0007 in TwinCAT too (Probe61): a stub must write `T#0ms`. (F160, closed) a bare name in two lists, one
   qualified_only, is the other list's; not reproduced, also not across files. Tests: `library-stub-forms-e2e`.
-- **Test files (F43, F128 and F137 in tests, F180, branch `fix/findings-test-files`, merged):** the bodies of TEST, SETUP and TEARDOWN are
+- **Test files (F43, F128 and F137 in tests, F180, PR #618):** the bodies of TEST, SETUP and TEARDOWN are
   type-checked as a PROGRAM's (`checkTestBody`, `type-checker.ts`; `checkTestBodies`, `analyzer.ts`, only with the sources' AST and when the other
   checks found no error); PRIVATE and PROTECTED methods stay callable. An assertion is checked as its comparison (`checkAssertion`,
   `AssertCall.comparison`) and computed with the operator's own C++ on both values, read left to right (`emitAssertedOperands`,
@@ -392,13 +388,10 @@ This file is the summary; that file is the detail.
   forms a POU already has. In PROGRAMs too: EXIT outside a loop and too many arguments of a FUNCTION are errors, SEL and MUX of TRUE and FALSE are
   BOOL, a loop over a POINTER TO with an LWORD end builds. Open, all low: (F182) a bare value that an inline enumeration of the test and a TYPE both
   have is the inline one's (a PROGRAM takes the target's); (F183) a CASE label that repeats a value is not warned about in a test, codegen's
-  warnings are not shown there; (F184) `TO_INT('12')` of a STRING literal, an INTERFACE compared with a POINTER TO and an INT with a STRUCT
-  reach g++ in PROGRAMs and tests; (F185) messages name an inline enumeration or subrange `__INLINE_...`;
-  (F186) a mocked result outside the FUNCTION's subrange is not refused; (F187) g++ errors in PROGRAMs too: a variable named like an enumeration that
-  has a standard function's name (`Max`), `UNTIL F(x) > 8` with an omitted output of F, `FOR l := ADR(a) TO ADR(a[2])` with an LWORD `l`, `F() = s` of a
-  returned REFERENCE TO a STRUCT, a library block named like a standard function called as a library global.
+  warnings are not shown there; 
+  (F186) a mocked result outside the FUNCTION's subrange is not refused.
   Tests: `test-bodies-as-programs-e2e`, `test-body-refusals`.
-- **Names declared twice (F21, F22, F28, F29, F30, F122, F124, branch `fix/findings-libraries`, merged):** one C++ name for each of two
+- **Names declared twice (F21, F22, F28, F29, F30, F122, F124, PR #619):** one C++ name for each of two
   declarations of one ST name. In a program the library's is renamed, `X__NS`, when the sources declare X too, when an earlier library emits the
   same C++ name (`MID__L`), or when the program needs it through what the library declares (`renameClashingDeclarations`, `clash-renames.ts`;
   `addHiddenLibraryTypes`, `renameNeededClashes`, `index.ts`). A library being compiled gives its own the name `X__LIB` when its sources write a
@@ -415,12 +408,10 @@ This file is the summary; that file is the detail.
   Tables of library types are keyed by the declared name and by the C++ name, the first library's entry winning (`typeKeys`, `index.ts`; `registerLibraryTypes`, `codegen.ts`;
   `type-sizes.ts`). A test build emits a library declaration the program hides when its C++ name differs; a test file may name `LB.X` only when the program's C++ holds it (`renameBeside`,
   `library-namespaces.ts`; `SymbolTables.clashRenames`).
-  Left, all older than this work: (F193) an enumeration value of the program named like a library's TYPE (`TYPE Mode : (Off, EE := 4) INT`, the library declares a TYPE EE) used as an index or
-  in arithmetic (`m[EE]`, `EE + 1`) reaches g++ ("no match for 'operator+'"); (F194) `k := [Rx(), 2]` as an FB_init argument, Rx returning REFERENCE TO, reaches g++; a PROPERTY given to a
-  REFERENCE TO input of two blocks' FB_init runs its GET twice (by value: once); (F195) a bare `TON` takes the bundled block when `LB.TON` is also written; (F196) messages about a test file show the C++ name
-  (`SH__LB`) of a renamed type; (F197) a PRIVATE METHOD called through an alias of the block, and a PROTECTED one on another instance, reach g++.
+  Left, all older than this work: (F194) a PROPERTY given to a
+  REFERENCE TO input of two blocks' FB_init runs its GET twice (by value: once).
   Tests: `library-names-declared-twice-e2e`, `library-names-in-manifests-e2e`.
-- **Declarations, objects and names (F25, F52, F59, F86, F126, F149, F162, F165 to F178, branch `fix/findings-declarations-2`, merged):**
+- **Declarations, objects and names (F25, F52, F59, F86, F126, F149, F162, F165 to F178, PR #617):**
   New switches `string_length_expressions` (`STRING(GVL.n + 1)`, `STRING(SIZEOF(T))`; Ed. 3 takes only a number) and `signed_negation` (`-ud` of 32
   or 64 bits is signed, Probe69), both in `twincat3.json`, off in `iec-3` and by default. No switch, Ed. 3 allows them: MAX, MIN, LIMIT, ABS, ADD, SUB,
   MUL and DIV of integers in constant expressions (`INTEGER_FUNCTIONS`, `array-bounds.ts`), and AND_THEN, OR_ELSE and PROPERTY as names.
@@ -441,27 +432,39 @@ This file is the summary; that file is the detail.
   member (Probe78, Probe79; `signatureKey`, `alignSignatureAliases`); DT and DATE_AND_TIME, and two equal subranges, are one type in every dialect.
   Tests: `reference-properties-and-abstract-members-e2e`, `alias-members-and-array-elements-e2e`, `start-up-of-new-objects-and-signs-e2e`,
   `global-and-enumeration-names-e2e`, `initial-values-of-new-objects-e2e`, `declaration-refusals`, `alias-signatures`.
-  Open, low, each refused with a message unless said: an enumeration as an ARRAY's
-  element (`ARRAY[0..1] OF (a, b)`, TwinCAT accepts it, Ed. 3 does not: needs a switch, and its values belong to the POU); `SIZEOF` of a block in a bound (the size of the
+  Open, low, each refused with a message unless said: `SIZEOF` of a block in a bound (the size of the
   C++ class is not known to the compiler); elements of a library's constant ARRAY or STRUCT in a bound (archives record none); POINTER and VAR_STAT as names in `iec-3`, where they are no keywords. Accepted here but
   not in TwinCAT: comparing two STRUCTs (`struct_compare`, C0066), `INT(4..1)`, `__NEW` of a type without `enable_dynamic_creation` (C0263). `STRING(K)` with a
   constant's name is accepted in `iec-3`, where Ed. 3 takes a number. `STRING(K + 1)` and `ARRAY[0..K]` take the global constant K where a variable of the POU hides it.
   A library's variable
   named as its enumeration's value reads as the value when written bare in the program.
-- **Constants, local instances and ABSTRACT across libraries (branch `fix/findings-last-forms`, merged):** elements and members of constants, SEL, MUX,
+- **Constants, local instances and ABSTRACT across libraries (branch `fix/findings-last-forms`):** elements and members of constants, SEL, MUX,
   shifts and `TO_INT(4.0)` are folded in bounds, lengths and enumeration values (`readElement`, `standardCall`, `shifted`, `array-bounds.ts`; a shift needs its operand's type, `writtenType`: refused for a sum of USINT or UINT, which the run time holds in 32 bits, and beside a number the type does not hold; NOT of a bit string keeps its width; `TRUNC(3.9)` folds; a REAL outside the conversion's type is refused, the run time clamps it;
   the path is read by `constantPathInitializer`, `constant-values.ts`), in every dialect: Ed. 3 takes any constant expression, and TwinCAT takes them all as bounds
   (Probe81). XAE refuses an expression as a CASE label (`(K + 1):`, `MAX(K, 8):`, `K AND 16#F:`), which Ed. 3 allows, so it stays accepted everywhere; XAE takes `KA[1]:`, `KS.m:` and
   METHOD calls on a returned REFERENCE TO (Probe82, Probe83). A CASE label is not folded: one with a constant or a standard call is compared at run time (`markCaseLabelConstant`, `caseCompare`), one of another sign than the selector as `=`, `>=` and `<=` compare the two (`checkMixedSignLabel`; an error in `iec-3`). A variable as a range's bound is refused as a single label is (TwinCAT too, Probe88). A label may be a call or start with `(` (`isCaseLabelStart`). A METHOD may be called on a returned REFERENCE TO (`returnsReference`, `codegen.ts`). Local, VAR_TEMP and VAR_STAT instances run FB_init
-  (`declareLocal`, `emitTempResets`, `emitStartedOnce`); one as a VAR_OUTPUT of a FUNCTION, in VAR_INST, or a VAR_STAT whose type stores the block itself is refused. Manifests record ABSTRACT blocks, METHODs and PROPERTYs and
+  (`declareLocal`, `emitTempResets`, `emitStartedOnce`); one as a VAR_OUTPUT of a FUNCTION, or a VAR_STAT whose type stores the block itself is refused. Manifests record ABSTRACT blocks, METHODs and PROPERTYs and
   FINAL PROPERTYs, so a program's block must provide what a library's block leaves open (`baseBlocks`, `analyzer.ts`); an older archive records none and is not checked.
-  Left: (F188) VAR_INST instances with FB_init, which XAE accepts (Probe83); (F189) an ARRAY type's default naming a global constant that a constant of the POU hides (`TYPE TA : ARRAY[0..1] OF INT := [K, K+1]`)
-  takes the POU's value at run time, also before this work; (F190) in bounds: named arguments of standard functions, a constant that is a copy of another ARRAY or STRUCT constant, `SEL` chosen
-  by a bit or a library's BOOL constant; (F191) a bit store behind a PROPERTY (`o.S.w.3 := TRUE`) runs GET twice; (F192) an omitted METHOD input of a block type does not run FB_init;
-  (F199) VAR_TEMP starts in the order written, so `VAR_TEMP a : INT := k; k : INT := 5;` reads the last call's `k` (older; a FUNCTION starts at 5); (F200) in bounds: `TO_INT(2.5)`, a REAL constant that is a copy of another,
-  an enumeration element of a constant ARRAY without a written value; (F201) `iec-3` takes `ARRAY[0..SHL(K, 2)]` with an INT K, where `w := SHL(K, 2)` is refused; (F202) `CASE i OF KA[2]:` outside the ARRAY faults at run time,
-  as `y := KA[2]` does.
+  Left: (F190) `SEL` chosen by a library's BOOL constant in bounds (manifests record no BOOL value); (F200) in bounds: an element of a constant ARRAY of an enumeration without a written value (`KE[1]`), refused; (F201) `iec-3` takes `ARRAY[0..SHL(K, 2)]` with an INT K, where `w := SHL(K, 2)` is refused; (F202) `CASE i OF KA[2]:` outside the ARRAY and a constant zero divisor fault at run time, as `y := KA[2]` does. A CASE label must be an integer or bit string (`validateCaseLabelType`), a selector no pointer. VAR_TEMP starts after what its values name (`declarationsNamedIn`), an INTERFACE variable takes a returned REFERENCE TO a block (`IEC_ITF`). On purpose (F192): an omitted METHOD input of a block type does not run FB_init; TwinCAT refuses the omission (C0040, Probe86).
   Tests: `constant-elements-and-local-instances-e2e`, `constant-labels-and-returned-references-e2e`.
+- **VAR_INST instances and hidden constants (F188, F189, F191, branch `fix/findings-var-inst`):** a VAR_INST instance runs its FB_init when the block or PROGRAM starts
+  (`emitVarInstFbInit`, `codegen.ts`; `varInstDeclarations`, `fb-init.ts`). Its value or init arguments naming a local or constant of the METHOD are refused, as XAE does (C0536, Probe84); another
+  VAR_INST variable, which XAE refuses too, stays accepted. A TYPE's default naming a constant that a POU's own name hides is folded in place (`foldHiddenTypeDefaults`, `struct-defaults.ts`).
+  A bit store behind a PROPERTY returning a reference runs GET once (`bitStore`). Same branch: METHODs are called through an alias of a block behind an element, member, pointer or reference
+  (`checkMemberChainCall`; refused before) and their access is checked through it (F197); a derived block may call a PROTECTED METHOD on another instance (Ed. 3 does not exclude it, TwinCAT accepts it, Probe86;
+  emitted public, `calledOnAnother`; still refused for a library's block, whose C++ is compiled); a returned REFERENCE TO in a list is read (`listElement`, F194); an enumeration value named like a library's
+  TYPE is a number (`enumValueType`, F193); bounds take named arguments, a constant's bit and copies of constants (`argumentsInOrder`, `copiedPath`, F190); a string literal converts
+  (`STRING_TO_INT('12')` failed in g++ and `TO_BOOL('FALSE')` was TRUE; `iec_std_lib.hpp`). An INTERFACE compared with a pointer and a STRUCT compared with one value are errors (C0066 in TwinCAT, Probe85), `UNTIL F(x)` with an
+  omitted output, a loop of an LWORD over addresses and `F() = s` of a returned STRUCT reference build (F184, F187), messages show an inline enumeration by its variable and a renamed library type as `LB.X` (F185, F195, F196).
+  An enumeration as an ARRAY's element (`ARRAY[0..1] OF (ea, eb)`, F198) is declared as a TYPE beside the variable, STRUCT member or TYPE holding it (`lowerDeclaration`, `lowerElementOf`, `lower-inline-types.ts`) behind its own
+  switch `inline_enum_elements` (TwinCAT accepts it, Probe86; Ed. 3 wants a type name); a FUNCTION, METHOD or PROPERTY returning such an ARRAY gets a TYPE for the whole ARRAY, named by its text (`buildArrayResultType`), so an INTERFACE and its block agree.
+  A program's inline enumeration whose name a loaded library's has gets `__OWN` after it (`lowerInlineTypes`). What does not fold of a hidden TYPE default is named as `.K` names it (`globalDot`).
+  `SIZEOF(p^)` reads the type and no longer faults on a NULL `p`. A branch of a `switch` stands in braces only when it declares variables for omitted outputs (`generateCaseBranch`).
+  Left: (F203) a REFERENCE TO an INTERFACE holds the block, not the INTERFACE variable, so it does not follow a later assignment, and comparing it with a block fails in g++; (F204) `TRUNC(2.9999999999)` and `TO_INT(2.4999999999)` of a bare literal are refused in a bound, as REAL and LREAL give different values.
+  Found by the recheck, all older than this branch unless said, not fixed: (F205) in an array list, a selector of a returned REFERENCE TO (`[FS().m, 1]`), a METHOD or PROPERTY called through one (`[FF().MR(), 1]`) and the block's own reference PROPERTY (`[PR, 1]`) fail in g++; resolving the elements in `resolveExprType` and reading them in `readThroughCall` did not help, as lists are typed elsewhere;
+  (F206) a library's TYPE with a default `ADR(K)` gives a program NULL, and as a list is refused at a place in no file; a library's `TB : INT := GVL.z` of a plain list whose block hides `z` is refused at a program's variable of it; (F207) an override or an INTERFACE implementation in a program of a library's METHOD returning an ARRAY of an inline enumeration does not match it (new, a warning or an error);
+  (F208) TYPE defaults beside a TEST or SETUP variable of a global's name take the variable, silently; `ADR(5)` in a TEST declaration fails in g++; (F209) `CASE s[0] OF 98:` of a STRING is refused, `IF s[0] = 98` is accepted; (F210) a value of two enumerations that is also a library's name fails in g++.
+  On purpose: a BOOL constant is a label of an integer selector, as `i = KB` is accepted. Tests: `constant-labels-and-returned-references-e2e`, `block-aliases-and-returned-values-e2e`, `type-defaults-and-alias-access-e2e`.
 - **Audit of `iec-3` (2026-12-23, asked for by the user):** every program of the unit and end-to-end tests (and a corpus of 6602) compiled as plain
   `iec-3` by the compiler before this work (`2536610`) and by the current one. It found two forms
   accepted without a switch, both now behind one: the keywords `ACTION`, `CONTINUE`, `ABSTRACT`, `FINAL`, `AND`, `OR`, `XOR`, `NOT` and `MOD` as names
@@ -469,11 +472,11 @@ This file is the summary; that file is the detail.
   (`differing_signatures`, `signatureKey`). What else `iec-3` accepts newly is a corrected error of the compiler. The audit compares errors, not
   values, and leaves out what only a run shows. `declaration-keyword-names.test.ts` goes through the whole keyword table. Every id of
   `FEATURES` is in `dialects/twincat3.json` but `conditional_return` (CODESYS only).
-- **Init arguments for each array element (branch `fix/findings-forms-4`, merged):** `ARRAY[0..1] OF FB[(1, 2), (3, 4)]`, row by row, with
+- **Init arguments for each array element (PR #609):** `ARRAY[0..1] OF FB[(1, 2), (3, 4)]`, row by row, with
   `fb_init`; each argument has its `initElement`, the declaration its `fbInitLists` (`initArgumentLists`, `fb-init.ts`; `fbInitInstanceLines`,
   `codegen.ts`). TwinCAT refuses another number of lists (C0395) and accepts one list on a single instance. Tests:
   `twincat-project-forms.test.ts`, `init-argument-lists-e2e.test.ts`.
-- **More forms of the third project and its library (F113 to F118, branch `fix/findings-remaining`, merged):** (F113) a library TYPE with a
+- **More forms of the third project and its library (F113 to F118, PR #608):** (F113) a library TYPE with a
   `cppName` was two types, one per name: every value of it was an "Ambiguous enum member" and a STRUCT of it did not fit its own library's
   inputs. Both names now give the type named as emitted (`library-loader.ts`, `emittedLibraryTypeName`, `type-checker.ts`), and the values
   of an enumeration whose name an earlier library has are reached through the namespace only (`declaredName`, `firstLibraryValues`). (F114) `NS.Value` names an enumeration
@@ -487,11 +490,11 @@ This file is the summary; that file is the detail.
   refers to a copy that is never freed (new switch `literal_references`, TwinCAT only, branch `fix/findings-forms-4`, `literal-references-e2e.test.ts`).
   Tests: `interface-properties`, `library-type-names`, `string-reference-lengths` (`-e2e.test.ts`).
   With its real library sources the project's library has no compiler gap left; what remains comes from declarations its stub packs lack.
-- **What initial values read (F102 to F105, branch `fix/findings-remaining`, merged):** a METHOD's own input or local is no longer taken
+- **What initial values read (F102 to F105, PR #608):** a METHOD's own input or local is no longer taken
   for the block's variable of its name (a regression of `fix/findings-review-4`), a REFERENCE TO bound to `a[i]` waits for a later `i`,
   accessors with variables are looked into, and `pp^^` counts what each pointer points to (`initial-value-order.ts`). Test:
   `initial-value-reads-e2e.test.ts`.
-- **The sixth review (F101, F106 to F112, branch `fix/findings-remaining`, merged):** `.gx` in a library's code where a local or PROPERTY has
+- **The sixth review (F101, F106 to F112, PR #608):** `.gx` in a library's code where a local or PROPERTY has
   that name is a dependency of its chunk (`listedGlobalName`, `library-chunks.ts`); an alias of another library's enumeration keeps its
   default (`enumAliasDefault`) and types a library's global (`settleLibraryAliases`); a METHOD input default `ADR(K)` of a block's constant
   points to a static copy (`lower-input-defaults.ts`), and one reaching `a[i]` or `s.k` of a base block from a library names the member
@@ -499,15 +502,15 @@ This file is the summary; that file is the detail.
   `VI(f.GI())`, `ABS(f.GI())` (`readReturnedReferences`); `q : POINTER TO INT := G()` and `q3 : PA := q` with PA an alias of POINTER TO ARRAY.
   Test: `library-and-default-values-e2e.test.ts`. `NOT 1` as a BOOL field's default was TRUE (`notToCpp`, `type-codegen.ts`, fixed in
   `fix/findings-review-2`).
-- **VAR_INST initial values (F99, F100, branch `fix/findings-remaining`, merged):** a METHOD's VAR_INST initial value reads the
+- **VAR_INST initial values (F99, F100, PR #608):** a METHOD's VAR_INST initial value reads the
   VAR_INST names of that METHOD, a later one too: the members are declared in the order they read each other
   (`collectVarInstMembers`, `nameVarInst`, `codegen.ts`). Before, the C++ named the bare variable and failed in g++. Test:
   `var-inst-initial-values-e2e.test.ts`.
-- **Indices and in/outs named once (F80, F92, branch `fix/findings-remaining`, merged):** `b[Nx()] S= v`, `R=` and
+- **Indices and in/outs named once (F80, F92, PR #608):** `b[Nx()] S= v`, `R=` and
   `a := b[Nx()] := v` compute the index once (`computedOnce`, `shareIndices`, `ast-builder.ts`; `generateOnceComputed`, `codegen.ts`), and
   two in/outs of a call bound to one variable by copy share the copy (`sharesInOutCopy`). Not covered: one of them bound by reference.
   Test: `targets-evaluated-once-e2e.test.ts`.
-- **Results and names of libraries (F74, F78, F85, F88 to F91, branch `fix/findings-library-names-2`, merged):** a call returning
+- **Results and names of libraries (F74, F78, F85, F88 to F91, PR #605):** a call returning
   REFERENCE TO is a variable itself: `f.GI() := 9` (with `call_result_access`; `wholeCallResult`, `ast.ts`) and `FIO(f.GI())`; an archive
   records it for a FUNCTION too (`returnReferenceKind`). The value of a member given twice that is not kept is still checked
   (`overridden`). `REF(A1)` and `ADR((A1))` of an enumeration value have a message. An ARRAY bound may be `LA.E.V0`
@@ -516,29 +519,29 @@ This file is the summary; that file is the detail.
   program that only calls a METHOD of a library's global pulls that global in (`src/index.ts`). Tests:
   `findings-names-and-results.test.ts`; `returned-reference-stores`, `returned-pointer-differences`, `properties-named-as-enum-values`,
   `repeated-structure-members`, `library-enum-alias-across-libraries`, `library-global-method-call` (`-e2e.test.ts`).
-- **Initial values of pointers (F83, F84, branch `fix/findings-pointer-values`, merged):** a POINTER TO's initial value is checked as
+- **Initial values of pointers (F83, F84, PR #604):** a POINTER TO's initial value is checked as
   `p := value` is (`checkPointerInitialValue`, `type-checker.ts`): another pointer, `ADR(x) + 2`, a call, a PVOID, also array elements and
   globals; a named constant's stays refused. `l : LWORD := p` works too. A member behind a returned REFERENCE TO is bound to an in/out as a
   variable (`reachesResultTarget`). An initial value naming an enumeration value took a variable of that name declared later, since
   `fix/findings-initial-values` (`enumeratorAmong`, `codegen.ts`). An output the callee never writes gives the caller its default, 0, not
   the caller's old value: `s16-missing-checks-e2e` expected the old value.
-- **Returned pointers (F76, F77, branch `fix/findings-returned-pointers`, merged):** pointer and reference members behind a returned
+- **Returned pointers (F76, F77, PR #600):** pointer and reference members behind a returned
   pointer (`f.GS()^.p := ADR(i)`, `f.GS()^.ps^.k`, `f.GS()^.pa^[1]`) are typed and stored as on a pointer variable (`inferCallResultAccessType`,
   `storeType` on the node); a METHOD returning POINTER TO a subrange no longer range-checks the address, and a store through it is checked.
   Still refused with a message, assign the pointer to a variable first: `f.GS()^.ps[1]` and a character of a STRING there. Tests:
   `returned-pointer-members-e2e.test.ts`.
-- **Initial values naming other variables (F75, F79, branch `fix/findings-initial-values`, merged):** a value naming a variable declared
+- **Initial values naming other variables (F75, F79, PR #602):** a value naming a variable declared
   later uses that variable's initial value, in a FUNCTION as before and now in a FUNCTION_BLOCK or PROGRAM too, where it read uninitialized
   memory (`initial-value-order.ts`, stored in the constructor's body); variables naming each other in a cycle start at the type's default.
   TwinCAT accepts all of these (probe of 2026-12-23); the values it gives at run time are not known. Tests: `initial-value-order-e2e.test.ts`.
-- **A missing or extra `^` (F82, branch `fix/findings-carets`, merged):** `pn.k` with `pn : POINTER TO S` and `i^`, `s.txt^`, `q^.pp^^^` are
+- **A missing or extra `^` (F82, PR #601):** `pn.k` with `pn : POINTER TO S` and `i^`, `s.txt^`, `q^.pp^^^` are
   errors in every dialect (`refuseMismatchedCaret`, `type-checker.ts`); they had no message and failed in g++. `s.pp^^ := v` checks the value.
   Tests: `caret-mismatch.test.ts`.
-- **VAR_STAT (F81, branch `feature/twincat-var-stat`, merged):** new feature `var_stat` (TwinCAT profile only). A `VAR` block marked
+- **VAR_STAT (F81, PR #599):** new feature `var_stat` (TwinCAT profile only). A `VAR` block marked
   `isStatic` (`ast.ts`), a `static` local of the C++ function or a `static` class member (`emitStaticMembers`, `codegen.ts`); rules in
   `static-variables.ts`, taken from a TwinCAT probe (C0172, C0175, C0549). A FUNCTION with one counts as having effects (`STATIC`,
   `call-reads.ts`). Not supported: an instance with FB_init. Tests: `static-variables-e2e.test.ts`.
-- **Pointer results (branch `fix/findings-pointers-and-names`, merged):** `GetA()^` takes a result declared by an alias of a pointer
+- **Pointer results (PR #590):** `GetA()^` takes a result declared by an alias of a pointer
   (with `call_result_access`); a comparison with a returned pointer to a STRUCT compares the pointer (`comparesReferences`); a POINTER TO
   stores one to any other type without a warning, as in TwinCAT; SEL and MUX of pointers to different types need the new feature
   `mixed_pointer_selection` (TwinCAT profile only). `EQ(f.P, 0)` stays refused: TwinCAT has no `EQ()` in ST (C0189). Tests:

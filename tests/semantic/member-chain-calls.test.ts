@@ -259,7 +259,7 @@ describe("member-chain method calls report errors at the right place", () => {
       ]);
     });
 
-    it(`PRIVATE and PROTECTED methods on another instance are refused (${mode.name})`, () => {
+    it(`PRIVATE and PROTECTED methods on another instance are refused outside derived blocks (${mode.name})`, () => {
       const src = `FUNCTION_BLOCK FB_Secret
 METHOD PRIVATE Hidden : INT
   Hidden := 1;
@@ -282,7 +282,6 @@ VAR box : FB_Box; x : INT; END_VAR
 END_PROGRAM
 `;
       expect(messages(src, mode.options).sort()).toEqual([
-        "14:8 Cannot call PROTECTED method 'Guarded' of 'FB_Secret' on another instance from 'FB_Kid'; a derived block calls it on itself only",
         "18:8 Cannot call PRIVATE method 'Hidden' of 'FB_Secret' from outside 'FB_Secret'.",
         "19:8 Cannot call PROTECTED method 'Guarded' of 'FB_Secret' from 'PROGRAM'.",
       ]);

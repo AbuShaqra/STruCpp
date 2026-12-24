@@ -264,6 +264,8 @@ export type Visibility = "PUBLIC" | "PRIVATE" | "PROTECTED";
  * METHOD declaration within a Function Block
  */
 export interface MethodDeclaration extends ASTNode {
+  /** A derived block calls this PROTECTED method on another instance (set by the analyzer). */
+  calledOnAnother?: boolean;
   kind: "MethodDeclaration";
   name: string;
   visibility: Visibility;
@@ -671,6 +673,11 @@ export interface TypeReference extends ASTNode {
    * `name` at that, so it behaves exactly like the declared equivalent.
    */
   inlineDefinition?: EnumDefinition | SubrangeDefinition;
+  /**
+   * The element of an inline array written as an enumeration (feature
+   * inline_enum_elements), until `lowerInlineTypes` declares it as a TYPE.
+   */
+  elementEnum?: EnumDefinition;
   maxLength?: number | string; // For STRING(n) / WSTRING(n) parameterized length; string for constant names
   /**
    * The length written as an expression, `STRING(GVL.n + 1)` (feature
@@ -1103,6 +1110,8 @@ export interface FunctionCallExpression extends TypedNode {
   ownList?: string;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
+  /** `globalDot` was not written: a TYPE's default names a global past a POU's own name. */
+  impliedDot?: true;
   /** Set by the type checker: the library whose FUNCTION of a standard function's name is called. */
   libraryFunction?: string;
   /** Set when written qualified by a library namespace (`NS.F()`), which was removed: that library's name. */
@@ -1301,6 +1310,8 @@ export interface VariableExpression extends TypedNode {
   enumValueOfTarget?: true;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
+  /** `globalDot` was not written: a TYPE's default names a global past a POU's own name. */
+  impliedDot?: true;
   /** Set by the type checker when the storage reached lies in a UNION's storage (feature union). */
   unionMember?: true;
   /**

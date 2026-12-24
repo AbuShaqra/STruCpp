@@ -37,6 +37,8 @@ import type {
   VariableExpression,
 } from "./ast.js";
 import type { CompileError } from "../types.js";
+import { featureRefusalMessage, hasFeature } from "../dialect/gates.js";
+import { FEATURES } from "../dialect/features.js";
 import {
   resolveArrayElementType,
   resolveFieldDeclaration,
@@ -56,13 +58,40 @@ interface QualifyContext {
   resolved?: WeakSet<VariableExpression>;
 }
 
+/** The refusal of an enumeration as an ARRAY's element; undefined where `features` allow it. */
+export function inlineElementRefusal(
+  features: ReadonlySet<string> | undefined,
+): string | undefined {
+  return hasFeature(features, FEATURES.inline_enum_elements)
+    ? undefined
+    : featureRefusalMessage(
+        FEATURES.inline_enum_elements,
+        "An enumeration as the element of an ARRAY",
+      );
+}
+
+/** The element enumeration of each hoisted type made for one: refused where the feature is off. */
+const elementTypes = new WeakSet<TypeDeclaration>();
+
+/** An error for each of `hoisted` written as an ARRAY's element, with `refusal` as its message. */
+function refuseElements(
+  hoisted: readonly TypeDeclaration[],
+  refusal: string | undefined,
+): CompileError[] {
+  if (refusal === undefined) return [];
+  return hoisted
+    .filter((t) => elementTypes.has(t))
+    .map((t) => error(refusal, t.sourceSpan));
+}
+
 function lowerDeclaration(
   decl: VarDeclaration,
   container: string,
   owner: string | undefined,
   hoisted: TypeDeclaration[],
 ): void {
-  const definition = decl.type.inlineDefinition;
+  const element = decl.type.elementEnum;
+  const definition = element ?? decl.type.inlineDefinition;
   if (!definition) return;
   const kind =
     definition.kind === "EnumDefinition" ? "INLINE_ENUM" : "INLINE_SUBRANGE";
@@ -78,9 +107,53 @@ function lowerDeclaration(
         ? { variable, container }
         : { variable, container, owner },
   });
-  decl.type.name = name;
-  delete decl.type.inlineDefinition;
-  hoistedFor.set(hoisted[hoisted.length - 1]!, decl.type);
+  if (element !== undefined) {
+    renameElement(decl.type, name);
+    delete decl.type.elementEnum;
+  } else {
+    decl.type.name = name;
+    delete decl.type.inlineDefinition;
+  }
+  const made = hoisted[hoisted.length - 1]!;
+  hoistedFor.set(made, decl.type);
+  if (element !== undefined) elementTypes.add(made);
+}
+
+/** Give the inline array `type` the element type `name`. */
+function renameElement(type: TypeReference, name: string): void {
+  const prefix = /^(__INLINE_ARRAY_|__VLA_\d+D_)/.exec(type.name)?.[0] ?? "";
+  type.name = prefix + name;
+  if (type.elementTypeName !== undefined) type.elementTypeName = name;
+}
+
+/** `TYPE T : ARRAY[0..1] OF (A, B)`: its element is declared as a TYPE beside it. */
+function lowerElementOf(
+  container: string,
+  element: TypeReference,
+  hoisted: TypeDeclaration[],
+): void {
+  const { elementEnum } = element;
+  const definition = elementEnum ?? element.inlineDefinition;
+  if (definition?.kind !== "EnumDefinition") return;
+  const name = `__INLINE_ENUM_${container}`.toUpperCase();
+  const made: TypeDeclaration = {
+    kind: "TypeDeclaration",
+    sourceSpan: definition.sourceSpan,
+    name,
+    definition,
+    inline: { variable: "element", container },
+  };
+  hoisted.push(made);
+  hoistedFor.set(made, element);
+  if (elementEnum !== undefined) {
+    // `TYPE T : POINTER TO ARRAY[0..1] OF (A, B)`
+    renameElement(element, name);
+    delete element.elementEnum;
+  } else {
+    element.name = name;
+    delete element.inlineDefinition;
+  }
+  elementTypes.add(made);
 }
 
 /** The type reference each hoisted type was made for, renamed with it on a collision. */
@@ -109,6 +182,30 @@ export function describeInlineType(type: TypeDeclaration): string {
   return `inline ${what} of '${where}'`;
 }
 
+/** Each message's inline enumerations and subranges of `types` shown by their variable. */
+export function displayInlineTypes(
+  diagnostics: readonly CompileError[],
+  types: readonly TypeDeclaration[],
+): void {
+  const named = diagnostics.filter((d) =>
+    /__INLINE_(?:ENUM|SUBRANGE)_/i.test(d.message),
+  );
+  if (named.length === 0) return;
+  const inline = new Map(
+    types
+      .filter((t) => t.inline !== undefined)
+      .map((t) => [t.name.toUpperCase(), `the ${describeInlineType(t)}`]),
+  );
+  for (const d of named) {
+    // A taken name is what `type name '...'` reports: kept
+    d.message = d.message.replace(
+      /(?<!type name )(['"`]?)(__INLINE_(?:ENUM|SUBRANGE)_\w+)\1/gi,
+      (whole: string, _quote: string, name: string) =>
+        inline.get(name.toUpperCase()) ?? whole,
+    );
+  }
+}
+
 function error(
   message: string,
   span: { startLine: number; startCol: number; file?: string },
@@ -120,6 +217,15 @@ function error(
     severity: "error",
     ...(span.file !== undefined ? { file: span.file } : {}),
   };
+}
+
+/** Name `type` and the reference it was made for `name`. */
+function renameHoisted(type: TypeDeclaration, name: string): void {
+  type.name = name;
+  const ref = hoistedFor.get(type);
+  if (ref === undefined) return;
+  if (elementTypes.has(type)) renameElement(ref, name);
+  else ref.name = name;
 }
 
 /**
@@ -155,8 +261,7 @@ function rejectNameCollisions(
     let n = 2;
     while (taken.has(`${type.name}__${n}`)) n++;
     type.name = `${type.name}__${n}`;
-    const ref = hoistedFor.get(type);
-    if (ref !== undefined) ref.name = type.name;
+    renameHoisted(type, type.name);
     taken.set(type.name, type);
     kept.push(type);
   }
@@ -730,7 +835,13 @@ function qualifyBody(
  * point its declaration at it. Mutates `unit`; a unit with none is untouched.
  * Returns the name collisions and ambiguous members it found.
  */
-export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
+export function lowerInlineTypes(
+  unit: CompilationUnit,
+  /** The refusal of an enumeration as an ARRAY's element, where its feature is off. */
+  elementRefusal?: string,
+  /** The upper-case names of the loaded libraries' types: a hoisted type takes none of them. */
+  libraryTypes: ReadonlySet<string> = new Set(),
+): CompileError[] {
   const hoisted: TypeDeclaration[] = [];
 
   for (const program of unit.programs) {
@@ -777,11 +888,29 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
       for (const field of type.definition.fields) {
         lowerDeclaration(field, type.name, undefined, hoisted);
       }
+    } else if (type.definition.kind === "ArrayDefinition") {
+      lowerElementOf(type.name, type.definition.elementType, hoisted);
+    } else if (type.definition.kind === "TypeReference") {
+      lowerElementOf(type.name, type.definition, hoisted);
+    }
+  }
+  // A PROPERTY of type REFERENCE TO ARRAY[..] OF (A, B)
+  for (const owner of [...unit.functionBlocks, ...unit.interfaces]) {
+    for (const { name, type } of owner.properties) {
+      lowerElementOf(`${owner.name}_${name}`, type, hoisted);
     }
   }
   if (hoisted.length === 0) return [];
 
-  const errors: CompileError[] = [];
+  const errors: CompileError[] = refuseElements(hoisted, elementRefusal);
+  for (const type of hoisted) {
+    if (!libraryTypes.has(type.name)) continue;
+    let name = `${type.name}__OWN`;
+    while (libraryTypes.has(name) || hoisted.some((t) => t.name === name)) {
+      name += "_";
+    }
+    renameHoisted(type, name);
+  }
   const kept = rejectNameCollisions(hoisted, unit.types, errors);
   unit.types.push(...kept);
 
@@ -929,7 +1058,10 @@ export function testCaseContainer(fileName: string, index: number): string {
  * Lower the inline enumerations and subranges of a test file's SETUP and
  * TEST blocks into `testFile.inlineTypes`, and qualify their bare members.
  */
-export function lowerTestInlineTypes(testFile: TestFile): CompileError[] {
+export function lowerTestInlineTypes(
+  testFile: TestFile,
+  elementRefusal?: string,
+): CompileError[] {
   const setupContainer = testSetupContainer(testFile.fileName);
   const testContainer = (i: number): string =>
     testCaseContainer(testFile.fileName, i);
@@ -941,7 +1073,7 @@ export function lowerTestInlineTypes(testFile: TestFile): CompileError[] {
   });
   if (hoisted.length === 0) return [];
 
-  const errors: CompileError[] = [];
+  const errors = refuseElements(hoisted, elementRefusal);
   const kept = rejectNameCollisions(hoisted, [], errors);
   for (const type of kept) {
     if (type.inline !== undefined && type.inlineScope === undefined) {
