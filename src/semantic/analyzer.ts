@@ -4971,9 +4971,10 @@ export class SemanticAnalyzer {
   /**
    * Recursively check an array literal against the dimensions it initialises.
    *
-   * `depth` counts nesting levels already consumed. Returns true once something
-   * has been reported, so one mistaken declaration yields one diagnostic rather
-   * than one per row.
+   * `depth` counts nesting levels already consumed; `whole` tells a list that
+   * gives a whole ARRAY, the declaration's or an element's, which may be flat.
+   * Returns true once something has been reported, so one mistaken declaration
+   * yields one diagnostic rather than one per row.
    */
   private checkArrayLiteralShape(
     literal: ArrayLiteralExpression,
@@ -4981,6 +4982,7 @@ export class SemanticAnalyzer {
     declName: string,
     ast: CompilationUnit,
     depth: number,
+    whole = depth === 0,
   ): boolean {
     const span = literal.sourceSpan;
     const where = depth === 0 ? "" : ` at nesting level ${depth + 1}`;
@@ -5037,11 +5039,11 @@ export class SemanticAnalyzer {
     }
 
     if (nestedCount === 0) {
-      // A flat list at the outermost level fills the whole array row-major,
-      // which IEC allows for any rank. Once nesting has started, though, each
+      // A flat list for a whole array, an element that is one included, fills it
+      // row-major, which IEC allows for any rank. Once nesting has started, though, each
       // level descends exactly one dimension — a flat list part-way down leaves
       // dimensions unaccounted for and no container constructor matches it.
-      if (depth > 0 && shape.dims.length > 1) {
+      if (!whole && shape.dims.length > 1) {
         this.addError(
           `Initializer for '${declName}' stops nesting at level ${depth + 1}, ` +
             `but ${shape.dims.length} dimensions remain. Nest one level per ` +
@@ -5139,6 +5141,7 @@ export class SemanticAnalyzer {
           declName,
           ast,
           depth + 1,
+          whole && shape.dims.length === 1,
         )
       ) {
         return true;

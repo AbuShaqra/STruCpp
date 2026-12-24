@@ -59,6 +59,13 @@ const INTEGER_TYPE_BITS: Readonly<Record<string, number>> = {
   ULINT: 64,
 };
 
+const BIT_STRING_BITS: Readonly<Record<string, number>> = {
+  BYTE: 8,
+  WORD: 16,
+  DWORD: 32,
+  LWORD: 64,
+};
+
 /**
  * Inclusive value range of an IEC integer type (`SINT` → [-128, 127]), or
  * undefined when `typeName` is not one.
@@ -203,6 +210,50 @@ export function exactIntegerValue(expr: Expression): bigint | undefined {
   if (range === undefined || bits === undefined || range.min >= 0n)
     return value;
   return value > range.max ? value - (1n << BigInt(bits)) : value;
+}
+
+/**
+ * How a CASE label or range bound of the exact `value` compares with a selector
+ * of `type`: a value of the type, the bit pattern of one (`16#FFFFFFFF` and a
+ * DINT, or any constant of its width with `sameWidth`), or neither.
+ */
+export function labelInSelectorType(
+  label: Expression,
+  value: bigint,
+  type: string,
+  sameWidth: boolean,
+): "value" | "pattern" | "outside" | undefined {
+  const bits = INTEGER_TYPE_BITS[type] ?? BIT_STRING_BITS[type];
+  if (bits === undefined) return undefined;
+  const range = integerTypeRange(type) ?? {
+    min: 0n,
+    max: (1n << BigInt(bits)) - 1n,
+  };
+  if (value >= range.min && value <= range.max) return "value";
+  let inner = label;
+  while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+  // `-UINT#5` converts to the selector's type
+  if (
+    inner.kind === "UnaryExpression" &&
+    inner.operand.kind === "LiteralExpression" &&
+    (inner.operand.typePrefix ?? "") !== ""
+  ) {
+    return "pattern";
+  }
+  // C++ and TwinCAT compare narrower types in 32 bits, by value
+  if (
+    bits < 32 ||
+    value >= 1n << BigInt(bits) ||
+    value < -(1n << BigInt(bits - 1))
+  ) {
+    return "outside";
+  }
+  const based =
+    inner.kind === "LiteralExpression" &&
+    /^([A-Z_]+#)?(2|8|16)#/i.test(inner.rawValue);
+  return based || sameWidth || BIT_STRING_BITS[type] !== undefined
+    ? "pattern"
+    : "outside";
 }
 
 /**
