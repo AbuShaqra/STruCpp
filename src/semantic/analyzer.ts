@@ -673,6 +673,17 @@ const TEMPORAL_FRACTION_DIGITS: Readonly<
   LDATE_AND_TIME: ["LDT", 9, "a nanosecond"],
 };
 
+/** `diagnostics` without a message repeated at one place (`[100(-1)]`: each copy of the value has its own). */
+function oncePerPlace(diagnostics: readonly CompileError[]): CompileError[] {
+  const seen = new Set<string>();
+  return diagnostics.filter((d) => {
+    const key = `${d.file ?? ""}:${d.line}:${d.column}:${d.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /**
  * The start of the diagnostic for a TOD, DT, LTOD or LDT literal with a
  * non-zero digit below its type's resolution (`TOD#12:00:00.1234`,
@@ -969,7 +980,7 @@ export class SemanticAnalyzer {
     const typeResult = this.typeChecker.check(ast);
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);
-    this.warnings.push(...typeResult.warnings);
+    this.warnings.push(...oncePerPlace(typeResult.warnings));
   }
 
   /**
