@@ -1042,7 +1042,7 @@ const LONG_TEMPORAL_OF: Readonly<Record<string, string>> = {
   DT: "LDT",
 };
 
-/** Standard functions taking one ANY_REAL that pass an integer as an LREAL by default. */
+/** Standard functions of ANY_REAL inputs that pass an integer as an LREAL by default. */
 const REAL_OF_INTEGER = new Set([
   "SQRT",
   "LN",
@@ -1054,6 +1054,7 @@ const REAL_OF_INTEGER = new Set([
   "ASIN",
   "ACOS",
   "ATAN",
+  "ATAN2",
   "ROUND",
   "TRUNC",
 ]);
@@ -17576,6 +17577,7 @@ export class TypeChecker {
       return undefined;
     }
     const args = stripEnEno(expr.arguments);
+    if (nameUpper === "ATAN2") return this.realArgumentsOfAtan2(expr, args);
     const arg = args[0];
     if (args.length !== 1 || arg === undefined || arg.isOutput) {
       return undefined;
@@ -17604,6 +17606,36 @@ export class TypeChecker {
       ];
     }
     return ELEMENTARY_TYPES["LREAL"];
+  }
+
+  /** ATAN2: both arguments are passed in the widest real type among them, an LREAL when they are integers. */
+  private realArgumentsOfAtan2(
+    expr: FunctionCallExpression,
+    args: readonly Argument[],
+  ): IECType | undefined {
+    delete expr.argumentsAsReal;
+    if (args.length !== 2 || args.some((a) => a.isOutput)) return undefined;
+    let real: "REAL" | "LREAL" | undefined;
+    let integers = 0;
+    for (const { value } of args) {
+      const type = value.resolvedType;
+      if (type === undefined) return undefined;
+      if (this.integerBaseOf(type) !== undefined) {
+        integers++;
+      } else if (!this.isRealTarget(type)) {
+        return undefined;
+      } else if (
+        real !== "LREAL" &&
+        !this.isUntypedNumericLiteral(withoutSign(unparenthesized(value)))
+      ) {
+        const name = this.aliasBase(typeNameUtil(type)).toUpperCase();
+        real = name === "LREAL" ? "LREAL" : "REAL";
+      }
+    }
+    // Two REAL constants are one C++ type already
+    if (real === undefined && integers === 0) return undefined;
+    expr.argumentsAsReal = real ?? "LREAL";
+    return ELEMENTARY_TYPES[expr.argumentsAsReal];
   }
 
   /**

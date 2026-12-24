@@ -210,4 +210,21 @@ END_PROGRAM`;
       expect(run(source, names, IEC3)).toBe(values);
     },
   );
+
+  it.skipIf(!hasGpp)("ATAN2 of integers, and of mixed types", () => {
+    // Without a library's ATAN2: compile() loads none by itself
+    expect(
+      run(
+        `TYPE SR : INT (0..5); END_TYPE
+PROGRAM Main
+VAR a, b, c, d, e, f, g : REAL; i : INT := 1; s : SR := 1; u : UDINT := 1; li : LINT := 1;
+  x : REAL := 1.0; l : LREAL := 1.0; END_VAR
+a := LREAL_TO_REAL(ATAN2(i, i)); b := LREAL_TO_REAL(ATAN2(1, 1)); c := ATAN2(li, x);
+d := LREAL_TO_REAL(ATAN2(u, 1.0)); e := LREAL_TO_REAL(ATAN2(x + l, i + 1));
+f := LREAL_TO_REAL(ATAN2(s, u)); g := ATAN2(x, 0.5);
+END_PROGRAM`,
+        ["a", "b", "c", "d", "e", "f", "g"],
+      ),
+    ).toBe("0.785398 0.785398 0.785398 0.785398 0.785398 0.785398 1.10715");
+  });
 });

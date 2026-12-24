@@ -25066,6 +25066,13 @@ export class CodeGenerator {
           const i = expr.arguments.findIndex((a) => !isEnEnoArgument(a));
           if (i >= 0) args[i] = `::strucpp::TO_LREAL(${args[i]})`;
         }
+        const real = expr.argumentsAsReal;
+        if (real !== undefined) {
+          expr.arguments.forEach((a, i) => {
+            if (!isEnEnoArgument(a))
+              args[i] = `::strucpp::TO_${real}(${args[i]})`;
+          });
+        }
         // TRUNC's C++ result type follows the C++ argument type, but codegen
         // emits REAL literals/expressions containing one as double.  Pass the
         // argument at its checked ST type so DINT (REAL) / LINT (LREAL) match.
