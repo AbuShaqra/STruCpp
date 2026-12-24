@@ -180,6 +180,8 @@ export function planSharedDeclarationNames(
   metadata: LibraryGroupCompileMetadata,
   merged: MergedDeclarations = new Map(),
   elsewhere: NamedElsewhere = () => false,
+  /** Names to give a C++ name of their own although one library declares them, by upper-cased library. */
+  hidden: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): SharedDeclarationPlan {
   const canonical = new Map<string, LibraryGroupLibrary>();
   for (const library of metadata.libraries) {
@@ -241,7 +243,9 @@ export function planSharedDeclarationNames(
     for (const [upper, declaration] of libraryDeclarations) {
       const all = declarationsByUpper.get(upper) ?? [];
       const libraries = new Set(all.map((d) => d.library.toUpperCase()));
-      if (libraries.size < 2) continue;
+      if (libraries.size < 2 && hidden.get(libUpper)?.has(upper) !== true) {
+        continue;
+      }
       const base = `${upper}__${segment}`;
       const hasTypes = [...declaration.kinds].some((k) => TYPE_KINDS.has(k));
       const hasGlobals = declaration.kinds.has("global");
@@ -407,6 +411,8 @@ export function separateFromDependencies(
   name: string,
   sources: ReadonlyMap<string, string>,
   dependencies: readonly StlibArchive[],
+  /** As planSharedDeclarationNames takes them. */
+  hidden: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): SharedDeclarationPlan | undefined {
   const metadata: LibraryGroupCompileMetadata = {
     libraries: [
@@ -447,7 +453,7 @@ export function separateFromDependencies(
       theirs.push(foreignDeclaration(upper, manifest.name));
     }
   }
-  if (theirs.length === 0) return undefined;
+  if (theirs.length === 0 && hidden.size === 0) return undefined;
   const { ownership, errors } = assignLibraryGroupOwnership(ast, metadata);
   if (errors.length > 0) return undefined;
   const plan = planSharedDeclarationNames(
@@ -456,9 +462,14 @@ export function separateFromDependencies(
       ...theirs,
     ]),
     metadata,
+    undefined,
+    undefined,
+    hidden,
   );
   if (plan.renames.length === 0) return undefined;
-  applySharedDeclarationNames(ast, metadata, plan, dependencies);
+  applySharedDeclarationNames(ast, metadata, plan, dependencies, {
+    namespaces: true,
+  });
   return plan;
 }
 

@@ -39,6 +39,7 @@ import type {
 import type { CompileError } from "../types.js";
 import type { LibraryGroupOwnership } from "./library-ownership.js";
 import { withYieldedFunctions } from "./yield-library.js";
+import { clashRenamedName } from "./clash-renames.js";
 import { declarationNamed } from "../frontend/declaration-index.js";
 
 type ChunkKind = LibraryChunk["kind"];
@@ -1033,12 +1034,20 @@ function computeChunkDeps(
   // user-defined names that don't exist in any library (an error the
   // semantic phase already caught).
   const deps: LibraryChunkDep[] = [];
+  let written: ReadonlySet<string> | undefined;
+  const writtenInCpp = (): ReadonlySet<string> =>
+    (written ??= new Set(
+      [...code.matchAll(/\b[A-Za-z_]\w*__\w+/g)].map(([n]) => n.toUpperCase()),
+    ));
   const add = (
     library: string | undefined,
-    depName: string,
+    declared: string,
     kind?: LibraryChunk["kind"],
   ): void => {
     if (library === undefined) return;
+    // The C++ names it `X__LIB` where another use of it needs a name of its own
+    const beside = clashRenamedName(declared, library);
+    const depName = writtenInCpp().has(beside) ? beside : declared;
     if (
       !deps.some(
         (d) =>

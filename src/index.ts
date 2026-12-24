@@ -177,6 +177,7 @@ import {
 import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
 import {
   buildSiblingLibraryNamespaces,
+  declarationsHiddenByVariables,
   hiddenDeclarationRenames,
   lowerLibraryNamespaces,
   lowerTestFileLibraryNamespaces,
@@ -3349,6 +3350,19 @@ function runPipeline(
       namedElsewhere = (upper, kind): boolean =>
         outsideOfGroup(archives, 0).resolve("", upper) !== undefined ||
         (kind === "function" && isStandardFunctionName(upper));
+      const hidden = hasFeature(dialect.features, FEATURES.library_namespaces)
+        ? declarationsHiddenByVariables(ast, archives, {
+            siblings: buildSiblingLibraryNamespaces(ast, groupMetadata),
+            sourceOwners: groupOwnership.sourceOwners,
+            globalLists: {
+              enabled: hasFeature(
+                dialect.features,
+                FEATURES.named_global_lists,
+              ),
+              featureMessage: () => "",
+            },
+          })
+        : undefined;
       groupSharedPlan = planSharedDeclarationNames(
         hasFeature(dialect.features, FEATURES.library_namespaces)
           ? besideLoadedLibraries(groupOwnership, archives)
@@ -3360,6 +3374,7 @@ function runPipeline(
           outsideOfGroup(mergedOptions.libraries ?? [], stringDefaultLength),
         ),
         namedElsewhere,
+        hidden,
       );
       libraryReexports = groupSharedPlan.renames.flatMap((r) =>
         r.mergedInto === undefined
@@ -3560,6 +3575,18 @@ function runPipeline(
         mergedOptions.libraryName,
         sourcesByFile,
         mergedOptions.libraries ?? [],
+        ownNamespace !== undefined
+          ? declarationsHiddenByVariables(ast, mergedOptions.libraries ?? [], {
+              own: ownNamespace,
+              globalLists: {
+                enabled: hasFeature(
+                  dialect.features,
+                  FEATURES.named_global_lists,
+                ),
+                featureMessage: () => "",
+              },
+            })
+          : undefined,
       );
       const emitted = plannedEmittedNames(groupSharedPlan)?.get(
         mergedOptions.libraryName.toUpperCase(),

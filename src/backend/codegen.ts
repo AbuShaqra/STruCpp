@@ -31750,6 +31750,7 @@ export class CodeGenerator {
       !globalIsRenamed(upper) ||
       (this.currentScopeVarTypes.has(upper) &&
         !this.scopeExternalNames.has(upper)) ||
+      this.isInheritedMember(upper) ||
       !this.isNamespaceGlobal(upper)
     ) {
       return name;
@@ -31797,6 +31798,17 @@ export class CodeGenerator {
     if (!this.classMemberFunctionNames().has(upper)) return false;
     if (this.inheritedMemberTypeName(upper) !== undefined) return false;
     return this.isNamespaceGlobal(upper);
+  }
+
+  /** Whether `upper` is a base's variable here, which hides a global of the name. */
+  private isInheritedMember(upper: string): boolean {
+    return (
+      this.currentFBExtends !== undefined &&
+      !this.scopeExternalNames.has(upper) &&
+      !this.stackExternalNames.has(upper) &&
+      (this.inheritsOwnMember(upper) ||
+        this.inheritedMemberTypeName(upper) !== undefined)
+    );
   }
 
   /** The global of an FB's VAR_EXTERNAL whose name a base's member, PRIVATE there, has too. */
