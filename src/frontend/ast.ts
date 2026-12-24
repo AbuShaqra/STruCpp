@@ -1144,6 +1144,8 @@ export interface FunctionCallExpression extends TypedNode {
   comparisonOperator?: BinaryExpression;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */
   durationOperator?: "*" | "/" | "+" | "-";
+  /** Set by the type checker: the names of a runtime function's inputs in its C++ order (CONCAT_DATE_TOD). */
+  inputOrder?: readonly string[];
   /** Set by the type checker: the conversion applied to IN1 first (a long Table 35 name given two short arguments). */
   temporalWidenLeft?: string;
   /** Set by the type checker: the 64-bit type an untyped constant SHL/SHR is stored into; IN is shifted as an LWORD. */

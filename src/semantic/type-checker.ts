@@ -22,9 +22,11 @@ import {
   interfaceNamed,
 } from "../frontend/declaration-index.js";
 import {
+  CONCAT_DATE_TOD_INPUTS,
   TABLE35_FUNCTIONS,
   TABLE35_LONG,
   TABLE35_OVERLOADED_ROWS,
+  TABLE35_SCALING,
   table35ResultKind,
 } from "./table35-functions.js";
 import { spellingsOf } from "./declared-spellings.js";
@@ -869,6 +871,22 @@ const TABLE35_NUMBERS: ReadonlySet<string> = new Set([
   "DWORD",
   "LWORD",
 ]);
+
+/** The two inputs of a call of exactly two, positional or by name; neither when it is another. */
+function twoInputs(
+  args: readonly Argument[],
+  first: string,
+  second: string,
+): readonly [Argument, Argument] | readonly [undefined, undefined] {
+  const none = [undefined, undefined] as const;
+  if (args.length !== 2 || args.some((a) => a.isOutput)) return none;
+  const named = (n: string): Argument | undefined =>
+    args.find((a) => a.name?.toUpperCase() === n);
+  const [a, b] = args.every((arg) => arg.name === undefined)
+    ? [args[0], args[1]]
+    : [named(first), named(second)];
+  return a === undefined || b === undefined ? none : [a, b];
+}
 
 /** The forms of date and time arithmetic IEC 61131-3 Table 35 allows. */
 const TABLE35_FORMS =
@@ -8500,41 +8518,221 @@ export class TypeChecker {
   }
 
   /**
-   * ADD or SUB of a date or time, and the typed names of IEC 61131-3 Table 35
-   * with no runtime helper (`ADD_TOD_TIME`, `SUB_LDT_LDT`, ...): a call of a
+   * The canonical elementary type of a date and time function's argument:
+   * "unknown" when nothing gives its type, undefined when it is no elementary one.
+   */
+  private temporalArgumentName(
+    arg: Argument | undefined,
+    scope: Scope,
+  ): string | undefined {
+    if (arg === undefined) return undefined;
+    const accessed =
+      arg.value.resolvedType === undefined
+        ? this.accessedElementaryType(arg.value, scope)
+        : undefined;
+    return (
+      this.operandElementaryName(arg.value, scope) ??
+      (accessed?.typeKind === "elementary"
+        ? canonicalElementaryName(
+            this.aliasBase((accessed as ElementaryType).name),
+          )
+        : arg.value.resolvedType === undefined
+          ? "unknown"
+          : undefined)
+    );
+  }
+
+  /** Whether a call by this name reaches the standard function: no user or library FUNCTION, no METHOD. */
+  private callsStandardName(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+  ): boolean {
+    if (expr.instance || this.findUserFunction(nameUpper)) return false;
+    const declared = this.symbolTables.lookupFunction(nameUpper);
+    return (
+      (declared === undefined ||
+        declared.libraryName === STD_FUNCTIONS_LIBRARY) &&
+      !this.ownMethod(nameUpper)
+    );
+  }
+
+  /** Report what a Table 35 or 36 name takes, once per call. */
+  private refuseTable35Call(
+    expr: FunctionCallExpression,
+    wrong: readonly { message: string; at: Expression }[],
+  ): undefined {
+    if (this.table35Refused.has(expr)) return undefined;
+    this.table35Refused.add(expr);
+    for (const { message, at } of wrong) {
+      this.addError(
+        message,
+        at.sourceSpan.startLine,
+        at.sourceSpan.startCol,
+        at.sourceSpan.file,
+      );
+    }
+    return undefined;
+  }
+
+  /** `Argument 'IN1' of 'ADD_TIME' expects TIME, got INT`. */
+  private wrongTable35Argument(
+    nameUpper: string,
+    param: string,
+    expected: string,
+    value: Expression,
+  ): { message: string; at: Expression } {
+    const t = value.resolvedType;
+    return {
+      message: `Argument '${param}' of '${nameUpper}' expects ${expected}, got ${t === undefined ? "a value of no known type" : typeNameUtil(t)}`,
+      at: value,
+    };
+  }
+
+  /**
+   * MUL_TIME, DIV_TIME, MUL_LTIME and DIV_LTIME (IEC 61131-3 Table 35, rows
+   * 10 and 11): a duration by a number, built as `*` or `/`. DIV of two
+   * durations of one type is their quotient, as `/`.
+   */
+  private durationScalingCall(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): IECType | undefined {
+    const typed = TABLE35_SCALING.get(nameUpper);
+    if (typed === undefined || !this.callsStandardName(expr, nameUpper)) {
+      return undefined;
+    }
+    const duration = typed.long ? "LTIME" : "TIME";
+    const args = stripEnEno(expr.arguments);
+    const [in1, in2] = twoInputs(args, "IN1", "IN2");
+    if (in1 === undefined || in2 === undefined) {
+      return this.refuseTable35Call(expr, [
+        {
+          message: `'${nameUpper}' takes two inputs, IN1 : ${duration} and IN2 : a number (IEC 61131-3 Table 35)`,
+          at: expr,
+        },
+      ]);
+    }
+    const n1 = this.temporalArgumentName(in1, scope);
+    const n2 = this.temporalArgumentName(in2, scope);
+    const quotient = typed.operator === "/" && n1 === n2 && n1 === duration;
+    if (!quotient && n2 !== undefined && TEMPORAL_ANY_NAMES.has(n2)) {
+      return this.refuseTable35Call(expr, [
+        {
+          message: `${nameUpper} takes a duration and a number: got ${n1 === undefined || n1 === "unknown" ? "an operand" : n1} and ${n2}`,
+          at: expr,
+        },
+      ]);
+    }
+    const wrong: { message: string; at: Expression }[] = [];
+    if (n1 !== duration && n1 !== "unknown" && !(typed.long && n1 === "TIME")) {
+      wrong.push(
+        this.wrongTable35Argument(nameUpper, "IN1", duration, in1.value),
+      );
+    }
+    if (
+      !quotient &&
+      n2 !== "unknown" &&
+      (n2 === undefined || !TABLE35_NUMBERS.has(n2))
+    ) {
+      wrong.push(
+        this.wrongTable35Argument(nameUpper, "IN2", "ANY_NUM", in2.value),
+      );
+    }
+    if (wrong.length > 0) return this.refuseTable35Call(expr, wrong);
+    expr.durationOperator = typed.operator;
+    if (typed.long && n1 === "TIME") expr.temporalWidenLeft = "TIME_TO_LTIME";
+    this.checkStrictDurationFactor(expr, n2 ?? "", in2.value);
+    return n1 === duration && in1.value.resolvedType?.typeKind === "elementary"
+      ? in1.value.resolvedType
+      : this.elementaryTypes[duration];
+  }
+
+  /** --strict: a bit-string factor or divisor of a duration is refused, as in `t * w`. */
+  private checkStrictDurationFactor(
+    expr: FunctionCallExpression,
+    factor: string,
+    at: Expression,
+  ): void {
+    if (
+      !this.strict ||
+      !STRICT_BIT_STRINGS.has(factor) ||
+      this.strictDurationRefused.has(expr)
+    ) {
+      return;
+    }
+    this.strictDurationRefused.add(expr);
+    this.addStrictError(
+      `Arithmetic on ${factor} is not allowed; convert it to an integer type first`,
+      at,
+    );
+  }
+
+  /** CONCAT_DATE_TOD (IEC 61131-3 Table 36): a DATE and a TOD give a DT. */
+  private concatDateTodCall(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): IECType | undefined {
+    delete expr.inputOrder;
+    if (
+      nameUpper !== "CONCAT_DATE_TOD" ||
+      !this.callsStandardName(expr, nameUpper)
+    ) {
+      return undefined;
+    }
+    const args = stripEnEno(expr.arguments);
+    const names =
+      CONCAT_DATE_TOD_INPUTS.find(([d]) =>
+        args.some((a) => a.name?.toUpperCase() === d),
+      ) ?? CONCAT_DATE_TOD_INPUTS[0]!;
+    const [date, tod] = twoInputs(args, names[0], names[1]);
+    if (date === undefined || tod === undefined) {
+      return this.refuseTable35Call(expr, [
+        {
+          message: `'${nameUpper}' takes two inputs, ${names[0]} : DATE and ${names[1]} : TOD (IEC 61131-3 Table 36)`,
+          at: expr,
+        },
+      ]);
+    }
+    const wrong = (
+      [
+        [date, "DATE", names[0]],
+        [tod, "TOD", names[1]],
+      ] as const
+    )
+      .filter(([a, kind]) => {
+        const n = this.temporalArgumentName(a, scope);
+        return n !== kind && n !== "unknown";
+      })
+      .map(([a, kind, param]) =>
+        this.wrongTable35Argument(nameUpper, param, kind, a.value),
+      );
+    if (wrong.length > 0) return this.refuseTable35Call(expr, wrong);
+    expr.inputOrder = names;
+    return this.elementaryTypes["DT"];
+  }
+
+  /**
+   * ADD or SUB of a date or time, and their typed names of IEC 61131-3
+   * Table 35 (`ADD_TIME`, `ADD_TOD_TIME`, `SUB_LDT_LDT`, ...): a call of a
    * row is built as `+` / `-` and has the operator's type. The result type
    * when the call is one; a typed name given other arguments is refused.
    */
   private temporalArithmeticCall(
     expr: FunctionCallExpression,
     nameUpper: string,
+    scope: Scope,
   ): IECType | undefined {
     delete expr.temporalWidenLeft;
     const typed = TABLE35_FUNCTIONS.get(nameUpper);
     if (typed === undefined && nameUpper !== "ADD" && nameUpper !== "SUB") {
       return undefined;
     }
-    if (expr.instance || this.findUserFunction(nameUpper)) return undefined;
-    // A library FUNCTION of the name is that FUNCTION
-    const declared = this.symbolTables.lookupFunction(nameUpper);
-    if (
-      declared !== undefined &&
-      declared.libraryName !== STD_FUNCTIONS_LIBRARY
-    ) {
-      return undefined;
-    }
-    if (this.ownMethod(nameUpper)) return undefined;
+    if (!this.callsStandardName(expr, nameUpper)) return undefined;
     const args = stripEnEno(expr.arguments);
-    const named = (n: string): Argument | undefined =>
-      args.find((a) => a.name?.toUpperCase() === n);
-    const [in1, in2] = args.every((a) => a.name === undefined)
-      ? [args[0], args[1]]
-      : [named("IN1"), named("IN2")];
-    const shape =
-      args.length === 2 &&
-      !args.some((a) => a.isOutput) &&
-      in1 !== undefined &&
-      in2 !== undefined;
+    const [in1, in2] = twoInputs(args, "IN1", "IN2");
+    const shape = in1 !== undefined && in2 !== undefined;
     const nameOf = (a: Argument | undefined): string | undefined => {
       const t = a?.value.resolvedType;
       return t?.typeKind === "elementary"
@@ -8593,47 +8791,47 @@ export class TypeChecker {
       return this.elementaryTypes[long ? TABLE35_LONG[kind]! : kind];
     }
     // A typed name: each argument is its row's type (a long name also takes the short form)
-    const accepts = (n: string | undefined, kind: string): boolean =>
-      n === kind || (typed.long && n === TABLE35_LONG[kind]);
     const expected = (kind: string): string =>
       typed.long ? TABLE35_LONG[kind]! : kind;
     if (!shape) {
-      if (!this.table35Refused.has(expr)) {
-        this.table35Refused.add(expr);
-        this.addError(
-          `'${nameUpper}' takes two inputs, IN1 : ${expected(typed.in1)} and IN2 : ${expected(typed.in2)} (IEC 61131-3 Table 35)`,
-          expr.sourceSpan.startLine,
-          expr.sourceSpan.startCol,
-          expr.sourceSpan.file,
-        );
-      }
-      return undefined;
+      return this.refuseTable35Call(expr, [
+        {
+          message: `'${nameUpper}' takes two inputs, IN1 : ${expected(typed.in1)} and IN2 : ${expected(typed.in2)} (IEC 61131-3 Table 35)`,
+          at: expr,
+        },
+      ]);
     }
+    // An argument nothing gives a type (a pointer in a STRUCT) is taken as the row's
+    const typedName = (a: Argument, kind: string): string | undefined => {
+      const n = this.temporalArgumentName(a, scope);
+      return n === "unknown" ? expected(kind) : n;
+    };
+    const t1 = typedName(in1, typed.in1);
+    const t2 = typedName(in2, typed.in2);
     const wrong = [
-      { arg: in1, n: n1, kind: typed.in1, param: "IN1" },
-      { arg: in2, n: n2, kind: typed.in2, param: "IN2" },
-    ].filter((a) => !accepts(a.n, a.kind));
+      { arg: in1, n: t1, kind: typed.in1, param: "IN1" },
+      { arg: in2, n: t2, kind: typed.in2, param: "IN2" },
+    ].filter(
+      ({ n, kind }) => n !== kind && !(typed.long && n === TABLE35_LONG[kind]),
+    );
     if (wrong.length > 0) {
-      if (!this.table35Refused.has(expr)) {
-        this.table35Refused.add(expr);
-        for (const w of wrong) {
-          const t = w.arg.value.resolvedType;
-          const at = w.arg.value.sourceSpan;
-          this.addError(
-            `Argument '${w.param}' of '${nameUpper}' expects ${expected(w.kind)}, got ${t === undefined ? "a value of no known type" : typeNameUtil(t)}`,
-            at.startLine,
-            at.startCol,
-            at.file,
-          );
-        }
-      }
-      return undefined;
+      return this.refuseTable35Call(
+        expr,
+        wrong.map((w) =>
+          this.wrongTable35Argument(
+            nameUpper,
+            w.param,
+            expected(w.kind),
+            w.arg.value,
+          ),
+        ),
+      );
     }
     const kind = table35ResultKind(typed);
     expr.durationOperator = typed.operator;
     // Both arguments short under a long name: IN1 is converted first
-    if (typed.long && !LONG_TYPES.has(n1!) && !LONG_TYPES.has(n2!)) {
-      expr.temporalWidenLeft = `${n1}_TO_${TABLE35_LONG[n1!]}`;
+    if (typed.long && !LONG_TYPES.has(t1!) && !LONG_TYPES.has(t2!)) {
+      expr.temporalWidenLeft = `${t1}_TO_${TABLE35_LONG[t1!]}`;
     }
     return this.elementaryTypes[typed.long ? TABLE35_LONG[kind]! : kind];
   }
@@ -8647,7 +8845,6 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     nameUpper: string,
   ): IECType | undefined {
-    delete expr.durationOperator;
     if (nameUpper !== "MUL" && nameUpper !== "DIV") return undefined;
     if (expr.instance || this.findUserFunction(nameUpper)) return undefined;
     if (this.ownMethod(nameUpper)) return undefined;
@@ -8699,18 +8896,7 @@ export class TypeChecker {
       return t1;
     }
     expr.durationOperator = nameUpper === "MUL" ? "*" : "/";
-    // --strict: a bit-string factor is refused, as in `t * w`
-    if (
-      this.strict &&
-      STRICT_BIT_STRINGS.has(base(t2)) &&
-      !this.strictDurationRefused.has(expr)
-    ) {
-      this.strictDurationRefused.add(expr);
-      this.addStrictError(
-        `Arithmetic on ${base(t2)} is not allowed; convert it to an integer type first`,
-        in2!.value,
-      );
-    }
+    this.checkStrictDurationFactor(expr, base(t2), in2!.value);
     return t1;
   }
 
@@ -12780,45 +12966,6 @@ export class TypeChecker {
   }
 
   /**
-   * DIV_TIME and MUL_TIME take a duration and a number: a date or time as the
-   * second argument is refused, as `/` and `*` refuse it (DIV_TIME of two
-   * values of the same type is their quotient, as `/`).
-   */
-  private refuseTemporalTimeFunction(
-    expr: FunctionCallExpression,
-    scope: Scope,
-  ): boolean {
-    const name = expr.functionName.toUpperCase();
-    if (
-      (name !== "DIV_TIME" && name !== "MUL_TIME") ||
-      expr.instance !== undefined ||
-      this.findUserFunction(name) ||
-      this.ownMethod(name)
-    ) {
-      return false;
-    }
-    const args = stripEnEno([...expr.arguments]);
-    if (args.length !== 2) return false;
-    const a = this.operandElementaryName(args[0]!.value, scope);
-    const b = this.operandElementaryName(args[1]!.value, scope);
-    if (
-      b === undefined ||
-      !TEMPORAL_ANY_NAMES.has(b) ||
-      (!TEMPORAL32_NAMES.has(b) && !TEMPORAL32_NAMES.has(a ?? "")) ||
-      (name === "DIV_TIME" && a === b)
-    ) {
-      return false;
-    }
-    this.addError(
-      `${name} takes a duration and a number: got ${a ?? "an operand"} and ${b}`,
-      expr.sourceSpan.startLine,
-      expr.sourceSpan.startCol,
-      expr.sourceSpan.file,
-    );
-    return true;
-  }
-
-  /**
    * Infer type of a unary expression.
    */
   private inferUnaryType(
@@ -12944,7 +13091,6 @@ export class TypeChecker {
       const sum = this.arithmeticAsOperator(expr, scope);
       if (sum !== undefined) return sum;
     }
-    if (this.refuseTemporalTimeFunction(expr, scope)) return undefined;
     if (this.checkTemporalFunction(expr, scope)) return undefined;
     const charType = this.charSelectionType(expr);
     if (charType === undefined) return type;
@@ -14309,7 +14455,11 @@ export class TypeChecker {
     }
     this.refuseRealModCall(expr, scope);
 
-    const temporal = this.temporalArithmeticCall(expr, nameUpper);
+    delete expr.durationOperator;
+    const temporal =
+      this.temporalArithmeticCall(expr, nameUpper, scope) ??
+      this.durationScalingCall(expr, nameUpper, scope) ??
+      this.concatDateTodCall(expr, nameUpper, scope);
     if (temporal !== undefined) {
       expr.resolvedType = temporal;
       return temporal;
@@ -14322,6 +14472,8 @@ export class TypeChecker {
     // A Table 35 refusal says what the name takes: no generic one besides
     if (
       (TABLE35_FUNCTIONS.has(nameUpper) ||
+        TABLE35_SCALING.has(nameUpper) ||
+        nameUpper === "CONCAT_DATE_TOD" ||
         nameUpper === "ADD" ||
         nameUpper === "SUB" ||
         nameUpper === "MUL" ||

@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * E2E: values and refusals of standard functions, and of the operators they
+ * are built as: the typed time functions of Table 35 and CONCAT_DATE_TOD.
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile, type CompileOptions } from "../../src/index.js";
+import type { DialectProfile } from "../../src/dialect.js";
+import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
+
+const TWINCAT = JSON.parse(
+  fs.readFileSync(
+    path.resolve(__dirname, "../../dialects/twincat3.json"),
+    "utf8",
+  ),
+) as DialectProfile;
+
+const SETS: readonly (readonly [string, Partial<CompileOptions>])[] = [
+  ["default", {}],
+  ["iec-3", { dialect: "iec-3" }],
+  ["twincat3", { dialect: TWINCAT }],
+];
+
+/** The messages of a body in PROGRAM Main with the variables of `vars`. */
+function messages(
+  vars: string,
+  body: string,
+  options: Partial<CompileOptions> = {},
+): { errors: string[]; warnings: string[] } {
+  const r = compile(
+    `PROGRAM Main\nVAR ${vars} END_VAR\n${body}\nEND_PROGRAM\n`,
+    options,
+  );
+  return {
+    errors: r.errors.map((e) => e.message),
+    warnings: r.warnings.map((w) => w.message),
+  };
+}
+
+let tempDir = "";
+let pchPath = "";
+beforeAll(() => {
+  if (!hasGpp) return;
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-stdvalues-"));
+  pchPath = createPCH(tempDir);
+});
+afterAll(() => {
+  if (tempDir !== "") fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+let runs = 0;
+/** Run PROGRAM Main once and give R[1..n], or the fault's text. */
+function run(
+  source: string,
+  n: number,
+  options: Partial<CompileOptions> = {},
+  flags?: string[],
+): string[] {
+  const result = compile(source, {
+    ...options,
+    headerFileName: "generated.hpp",
+  });
+  expect(result.errors).toEqual([]);
+  return compileAndRunStandalone({
+    tempDir,
+    pchPath,
+    headerCode: result.headerCode,
+    cppCode: result.cppCode,
+    testName: `stdvalues_${++runs}`,
+    ...(flags !== undefined ? { extraFlags: flags } : {}),
+    mainCode: `
+#include <iostream>
+int main() {
+    static strucpp::Program_MAIN p;
+    try {
+        p.run();
+        for (int i = 1; i <= ${n}; ++i) std::cout << strucpp::iec_unwrap(p.R[i]) << "|";
+    } catch (const std::exception& e) { std::cout << e.what() << "|"; }
+    std::cout << std::endl;
+    return 0;
+}
+`,
+  })
+    .trim()
+    .split("|")
+    .slice(0, -1);
+}
+
+const TIMES =
+  "l : LTIME := LTIME#5s; t : TIME := T#5s; i : INT := 2; b : BOOL; s : STRING; td : TOD; d : DATE; r : TIME; rl : LTIME; dtv : DT; n : DINT; x : LREAL;";
+
+describe("typed time functions — checks", () => {
+  for (const [body, error] of [
+    [
+      "r := ADD_TIME(IN1 := t, XX := t);",
+      "'ADD_TIME' takes two inputs, IN1 : TIME and IN2 : TIME (IEC 61131-3 Table 35)",
+    ],
+    [
+      "r := ADD_TIME(t);",
+      "'ADD_TIME' takes two inputs, IN1 : TIME and IN2 : TIME (IEC 61131-3 Table 35)",
+    ],
+    [
+      "rl := SUB_LTIME(l, l, l);",
+      "'SUB_LTIME' takes two inputs, IN1 : LTIME and IN2 : LTIME (IEC 61131-3 Table 35)",
+    ],
+    [
+      "r := MUL_TIME();",
+      "'MUL_TIME' takes two inputs, IN1 : TIME and IN2 : a number (IEC 61131-3 Table 35)",
+    ],
+    [
+      "r := ADD_TIME(t, i);",
+      "Argument 'IN2' of 'ADD_TIME' expects TIME, got INT",
+    ],
+    [
+      "r := ADD_TIME(td, t);",
+      "Argument 'IN1' of 'ADD_TIME' expects TIME, got TOD",
+    ],
+    [
+      "r := MUL_TIME(t, s);",
+      "Argument 'IN2' of 'MUL_TIME' expects ANY_NUM, got STRING",
+    ],
+    [
+      "r := MUL_TIME(t, b);",
+      "Argument 'IN2' of 'MUL_TIME' expects ANY_NUM, got BOOL",
+    ],
+    [
+      "r := DIV_TIME(l, 2);",
+      "Argument 'IN1' of 'DIV_TIME' expects TIME, got LTIME",
+    ],
+    [
+      "rl := MUL_LTIME(l, t);",
+      "MUL_LTIME takes a duration and a number: got LTIME and TIME",
+    ],
+    ["i := ADD_TIME(t, t);", "Cannot assign TIME to INT"],
+    ["s := ADD_TIME(t, t);", "Cannot assign TIME to STRING"],
+    ["x := ADD_LTIME(l, l);", "Cannot assign LTIME to LREAL"],
+    ["n := MUL_LTIME(l, 2);", "Cannot assign LTIME to DINT"],
+    [
+      "dtv := CONCAT_DATE_TOD(d);",
+      "'CONCAT_DATE_TOD' takes two inputs, DATE_IN : DATE and TOD_IN : TOD (IEC 61131-3 Table 36)",
+    ],
+    [
+      "dtv := CONCAT_DATE_TOD(IN1 := d, IN2 := t);",
+      "Argument 'IN2' of 'CONCAT_DATE_TOD' expects TOD, got TIME",
+    ],
+  ] as const) {
+    it(`refuses ${body}`, () => {
+      for (const [, options] of SETS) {
+        expect(messages(TIMES, body, options).errors).toEqual([error]);
+      }
+    });
+  }
+});
+
+const TIME_PROGRAM = `
+FUNCTION_BLOCK F
+METHOD PUBLIC G : TIME VAR_INPUT v : TIME; END_VAR G := SUB_TIME(IN2 := T#1s, IN1 := v); END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR
+  r : ARRAY[1..18] OF LINT; l : LTIME := LTIME#5s; t : TIME := T#5s; i : INT := 2; p : REF_TO TIME;
+  s : STRING; f : F; td : TOD := TOD#01:00:00; d : DATE := D#2020-01-02; dtv : DT; x : REAL := 2.5;
+END_VAR
+r[1] := TIME_TO_LINT(SUB_TIME(IN2 := T#2s, IN1 := T#5s));
+r[2] := LTIME_TO_LINT(ADD_LTIME(l, LTIME#1s));
+r[3] := LTIME_TO_LINT(SUB_LTIME(LTIME#1s, l));
+r[4] := LTIME_TO_LINT(ADD_LTIME(l, t));
+r[5] := LTIME_TO_LINT(ADD_LTIME(t, T#1s));
+r[6] := LTIME_TO_LINT(MUL_LTIME(t, 2));
+r[7] := LTIME_TO_LINT(DIV_LTIME(IN2 := i, IN1 := l));
+r[8] := LTIME_TO_LINT(ADD_LTIME(l, l) + t);
+IF ADD_LTIME(l, l) > t THEN r[9] := 1; END_IF;
+s := TO_STRING(ADD_TIME(t, t));
+IF s = 'T#10s' THEN r[10] := 1; END_IF;
+r[11] := TO_LINT(ADD_TIME(t, t));
+r[12] := TIME_TO_LINT(DIV_TIME(IN2 := x, IN1 := t));
+p := REF(t);
+r[13] := TIME_TO_LINT(ADD_TIME(p^, MUL_TIME(p^, i)));
+r[14] := TIME_TO_LINT(f.G(T#3s));
+dtv := CONCAT_DATE_TOD(TOD_IN := td, DATE_IN := d);
+r[15] := DT_TO_LINT(dtv);
+r[16] := LTIME_TO_LINT(DIV_LTIME(LTIME#1s, x));
+t := ADD_TIME(EN := FALSE, IN1 := t, IN2 := t);
+r[17] := TIME_TO_LINT(t);
+r[18] := LTIME_TO_LINT(DIV_LTIME(LTIME#-9223372036854775808ns, i - 3));
+END_PROGRAM
+`;
+
+describe.skipIf(!hasGpp)("typed time functions — values", () => {
+  for (const [name, options] of SETS) {
+    it(`gives the operators' values (${name})`, () => {
+      expect(run(TIME_PROGRAM, 18, options)).toEqual([
+        "3000",
+        "6000000000",
+        "-4000000000",
+        "10000000000",
+        "6000000000",
+        "10000000000",
+        "2500000000",
+        "15000000000",
+        "1",
+        "1",
+        "10000",
+        "2000",
+        "15000",
+        "2000",
+        "1577926800",
+        "400000000",
+        "5000",
+        "-9223372036854775808",
+      ]);
+    });
+  }
+
+  it("faults on a zero divisor of DIV_LTIME", () => {
+    for (const divisor of ["z", "x"]) {
+      expect(
+        run(
+          `PROGRAM Main\nVAR r : ARRAY[1..1] OF LINT; l : LTIME := LTIME#5s; z : INT; x : REAL; END_VAR\nl := DIV_LTIME(l, ${divisor});\nEND_PROGRAM\n`,
+          1,
+        ),
+      ).toEqual(["Division by zero in MAIN, line 3"]);
+    }
+  });
+});

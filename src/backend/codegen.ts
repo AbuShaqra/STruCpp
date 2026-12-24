@@ -22655,15 +22655,15 @@ export class CodeGenerator {
         };
         return `(${this.generateExpression(binary)})`;
       }
-      // DIV_TIME(t, n) of a TIME faults on a zero divisor, as `t / n` does
-      if (
-        nameUpper === "DIV_TIME" &&
-        expr.arguments.length === 2 &&
-        expr.arguments.every((a) => a.name === undefined && !a.isOutput) &&
-        !isNonZeroIntegerLiteral(expr.arguments[1]!.value) &&
-        this.isTemporal32(expr.arguments[0]!.value)
-      ) {
-        return `iec_temporal_div(${this.generateExpression(expr.arguments[0]!.value)}, ${this.generateExpression(expr.arguments[1]!.value)}, ${this.faultSite(expr)})`;
+      // CONCAT_DATE_TOD: named inputs in the runtime's order
+      if (expr.inputOrder !== undefined) {
+        const args = stripEnEno(expr.arguments);
+        const values = expr.inputOrder.map(
+          (n, i) =>
+            args.find((a) => a.name?.toUpperCase() === n)?.value ??
+            args[i]!.value,
+        );
+        return `${nameUpper}(${values.map((e) => this.generateExpression(e)).join(", ")})`;
       }
       // DIVTIME(a, b) faults when b is a zero duration
       if (
