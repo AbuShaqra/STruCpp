@@ -4,9 +4,9 @@
  * A library FUNCTION named like a standard function is called instead of the
  * standard one when the call's arguments fit its signature, as a FUNCTION of
  * the sources is. One of a library that overloads the standard functions
- * (OSCAT's `ROUND(IN, N)`), or of an older archive, is called when they fit only its signature: a call that fits
- * the standard function keeps it, unless it is qualified by the library's
- * namespace (`NS.ROUND(...)`).
+ * (OSCAT's `ROUND(IN, N)`), or of an older archive, is called when they fit
+ * only its signature: a call that fits the standard function keeps it, unless
+ * it is qualified by the library's namespace (`NS.ROUND(...)`).
  */
 import type { FunctionCallExpression } from "../frontend/ast.js";
 import { stripEnEno } from "../ast-utils.js";
