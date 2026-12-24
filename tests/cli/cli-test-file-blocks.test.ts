@@ -305,3 +305,60 @@ TEST 'a' VAR step : INT; e : (move, other); END_VAR END_TEST`,
   expect(strict.text).toContain("t.st:2:31: error: MOVE is a reserved name");
   expect((await test(...files, "--list-tests")).status).toBe(0);
 }, 120_000);
+
+describe.concurrent("a library block whose own library is not loaded", () => {
+  const LIBS = resolve(__dirname, "../../libs");
+  const SOURCE = `FUNCTION F : INT F := FA2(); END_FUNCTION`;
+
+  /** Run `tests` on `source` with library A, whose blocks need TON, and no TON. */
+  async function runWithoutTon(
+    source: string,
+    tests: string,
+  ): Promise<Outcome> {
+    const cwd = folder({
+      "l.st": `FUNCTION_BLOCK FA VAR_OUTPUT q : BOOL; END_VAR VAR f : TON; END_VAR f(IN := TRUE, PT := T#1s); q := f.Q; END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FA VAR z : INT; END_VAR z := 1; END_FUNCTION_BLOCK
+FUNCTION FA2 : INT FA2 := 4; END_FUNCTION
+FUNCTION FA3 : BOOL VAR f : TON; END_VAR FA3 := f.Q; END_FUNCTION
+VAR_GLOBAL gfa : FA; gn : INT := 3; END_VAR`,
+      "s.st": source,
+      "t.st": tests,
+    });
+    const built = await cli(cwd, [
+      ..."--compile-lib l.st -o a --lib-name A -L".split(" "),
+      LIBS,
+    ]);
+    expect(built.status).toBe(0);
+    return cli(cwd, "s.st --test t.st -L a --no-default-libs".split(" "));
+  }
+
+  it.skipIf(!hasGpp)(
+    "is left out where nobody uses it",
+    async () => {
+      const tests = `TEST 'a' ASSERT_EQ(F(), 4); ASSERT_EQ(FA2(), 4); ASSERT_EQ(gn, 3); END_TEST`;
+      expectPassed(await runWithoutTon(SOURCE, tests), 1);
+      // A TON of the sources comes after the library's classes
+      const own = `FUNCTION_BLOCK TON VAR_INPUT IN : BOOL; PT : TIME; END_VAR
+VAR_OUTPUT Q : BOOL; ET : TIME; END_VAR Q := IN; END_FUNCTION_BLOCK\n`;
+      expectPassed(await runWithoutTon(own + SOURCE, tests), 1);
+    },
+    TIMEOUT,
+  );
+
+  it.each([
+    ["a block", "VAR f : FB; END_VAR f();"],
+    ["a FUNCTION", "VAR x : BOOL; END_VAR x := FA3();"],
+    ["a global", "ASSERT_FALSE(gfa.q);"],
+  ])(
+    "is named where only the test uses it: %s",
+    async (_what, body) => {
+      const outcome = await runWithoutTon(SOURCE, `TEST 'a' ${body} END_TEST`);
+      expect(outcome.status).not.toBe(0);
+      expect(outcome.text).toContain(
+        "needs 'TON' of library 'iec-standard-fb', which is not loaded: load 'iec-standard-fb' too",
+      );
+      expect(outcome.text).not.toContain("C++ compilation failed");
+    },
+    TIMEOUT,
+  );
+});

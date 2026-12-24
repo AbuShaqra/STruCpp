@@ -422,6 +422,9 @@ function collectUsedSymbols(
     }
     // One C++ name in two libraries: the one the program needs, else the first loaded
     const left = libraryClashLosers(ast, archives, all, shadowed, blocked);
+    for (const key of chunksLackingLibrary(ast, archives, shadowed)) {
+      left.add(key);
+    }
     const excluded = {
       has: (key: string): boolean => blocked.has(key) || left.has(key),
     };
@@ -441,6 +444,53 @@ function collectUsedSymbols(
     return all;
   }
   return shakeLibraryChunks(ast, archives, shadowed, blocked, fbInit).byLibrary;
+}
+
+/**
+ * For a test build, which emits every chunk: the `<library>:<chunk>` keys of
+ * those that name a declaration of a library that is not loaded, unless one of
+ * the sources takes its place. One the program needs is reported before
+ * ({@link libraryShadowErrors}).
+ */
+function chunksLackingLibrary(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+  shadowed: ReadonlySet<string>,
+): string[] {
+  const loaded = new Set(archives.map((a) => a.manifest.name));
+  const sourceBlocks = sourceBlockNames(ast);
+  const lacking: string[] = [];
+  for (const archive of archives) {
+    for (const chunk of archive.chunks ?? []) {
+      const absent = chunk.deps
+        .filter((d) => !loaded.has(d.library))
+        .map((d) => d.name.toUpperCase());
+      if (absent.length === 0) continue;
+      // A block of the sources is declared after the library's classes
+      const incomplete = absent.filter((name) => sourceBlocks.has(name));
+      if (
+        absent.some((name) => !shadowed.has(name)) ||
+        (incomplete.length > 0 &&
+          needsCompleteBlock(
+            chunk,
+            withArrayAliases(archives, new Set(incomplete)),
+          ))
+      ) {
+        lacking.push(`${archive.manifest.name}:${chunk.name}`);
+      }
+    }
+  }
+  return lacking;
+}
+
+/** Upper-cased names of the blocks and interfaces the sources declare. */
+function sourceBlockNames(ast: CompilationUnit): Set<string> {
+  return new Set(
+    [
+      ...ast.functionBlocks,
+      ...ast.interfaces.filter((i) => i.library === undefined),
+    ].map((d) => d.name.toUpperCase()),
+  );
 }
 
 /**
@@ -617,7 +667,10 @@ function withArrayAliases(
 function testFileUses(testFile: TestFile): {
   calls: Set<string>;
   types: Set<string>;
+  /** Names read or written that neither SETUP nor the TEST declares. */
+  globals: Set<string>;
 } {
+  const globals = new Set<string>();
   const calls = new Set<string>();
   const types = new Set<string>();
   const { setup, teardown, testCases } = testFile;
@@ -638,6 +691,9 @@ function testFileUses(testFile: TestFile): {
           const call = node as FunctionCallExpression;
           const upper = call.functionName.toUpperCase();
           if (!variables.has(upper)) calls.add(upper);
+        } else if (node.kind === "VariableExpression") {
+          const upper = (node as VariableExpression).name.toUpperCase();
+          if (!variables.has(upper)) globals.add(upper);
         } else if (node.kind === "TypeReference") {
           const type = node as TypeReference;
           types.add(type.name.toUpperCase());
@@ -648,7 +704,7 @@ function testFileUses(testFile: TestFile): {
       });
     }
   }
-  return { calls, types };
+  return { calls, types, globals };
 }
 
 /**
@@ -693,12 +749,7 @@ function shakeLibraryChunks(
     string,
     readonly [library: string, at: MissingDependency]
   >();
-  const sourceBlocks = new Set(
-    [
-      ...ast.functionBlocks,
-      ...ast.interfaces.filter((i) => i.library === undefined),
-    ].map((d) => d.name.toUpperCase()),
-  );
+  const sourceBlocks = sourceBlockNames(ast);
   const loaded = new Set(archives.map((a) => a.manifest.name));
   const conflicts: ShadowConflict[] = [];
   const overrideConflicts: Array<{
@@ -987,6 +1038,7 @@ function shakeLibraryChunks(
   for (const uses of testFiles.map(testFileUses)) {
     for (const name of uses.calls) referencedNames.add(name);
     for (const name of uses.types) typeNames.add(name);
+    for (const name of uses.globals) variableNames.add(name);
   }
 
   // BFS through the chunk dep graph.
@@ -1569,9 +1621,21 @@ function libraryShadowErrors(
       column: 0,
       severity: "error" as const,
     }));
+  // What only a test file uses is needed too
+  const missing =
+    testFiles.length === 0
+      ? shake.missing
+      : shakeLibraryChunks(
+          ast,
+          archives,
+          userDeclaredNames(ast, archives),
+          blocked,
+          fbInit,
+          testFiles,
+        ).missing;
   const missingErrors = compilingLibrary
     ? []
-    : [...shake.missing].map(([library, { name, needer: by, standIn }]) => {
+    : [...missing].map(([library, { name, needer: by, standIn }]) => {
         const written = declaredBeside(name, library);
         const needs = `Library '${by}', which this program uses, needs '${written}' of library '${library}', which is not loaded: `;
         if (standIn === undefined) {
