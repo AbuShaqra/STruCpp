@@ -7798,8 +7798,11 @@ export class CodeGenerator {
     if (prog.varDeclarations.length > 0) {
       this.emitHeader("    // Local variables");
       for (const decl of prog.varDeclarations) {
+        // The runtime writes a located constant's storage: no const member
         const constQualifier =
-          decl.isConstant && decl.isInOut !== true ? "const " : "";
+          decl.isConstant && decl.isInOut !== true && decl.address === undefined
+            ? "const "
+            : "";
 
         // Use mapTypeRefToCpp so inline ARRAY types (where typeName looks
         // like __INLINE_ARRAY_<T> and the bounds live alongside on the

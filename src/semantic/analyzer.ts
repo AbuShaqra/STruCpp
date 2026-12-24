@@ -352,6 +352,9 @@ function typeKey(t: TypeReference): string {
   ]);
 }
 
+/** The highest index a located address may have: the runtime's table holds it in 16 bits. */
+const MAX_LOCATED_INDEX = 65535;
+
 /**
  * The first slot a located address names, as a linear index into its bank.
  *
@@ -426,6 +429,14 @@ function resolveLocatedShape(
   }
 
   const shape: ArrayShape | undefined = resolveArrayShape(type, ast);
+  if (
+    (type.referenceKind ?? "none") !== "none" ||
+    (type.elementReferenceChain?.length ?? 0) > 0
+  ) {
+    return {
+      reason: `a pointer or reference holds an address of this program, which has no place in the process image`,
+    };
+  }
   if (!shape) {
     // Not an array: the declaration is the slot, and its own type is what
     // has to fit the size class.
@@ -5656,6 +5667,19 @@ export class SemanticAnalyzer {
       const bank = bankKey(locVar.parsed);
       const start = firstSlot(locVar.parsed);
       const end = start + shape.slotCount - 1;
+
+      const lastIndex = locVar.parsed.size === "X" ? Math.floor(end / 8) : end;
+      if (lastIndex > MAX_LOCATED_INDEX) {
+        this.addError(
+          `Located variable '${locVar.name}' at ${locVar.address} ${
+            shape.slotCount > 1 ? `ends at index ${lastIndex}` : "is"
+          } past the last index of the process image, ${MAX_LOCATED_INDEX}`,
+          decl.sourceSpan.startLine,
+          decl.sourceSpan.startCol,
+          decl.sourceSpan.file,
+        );
+        continue;
+      }
 
       const claimsInBank = claimedSlots.get(bank) ?? [];
       const clash = claimsInBank.find((c) => start <= c.end && c.start <= end);
