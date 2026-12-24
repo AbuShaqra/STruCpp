@@ -118,8 +118,9 @@ END_PROGRAM
     expect(cpp).toContain("XOR(W, static_cast<IEC_WORD>(-1))");
     // Of 8 and 16 bits: built as `i - 40000`
     expect(cpp).not.toContain("SUB(");
+    // Compared by value: 70000 does not fit a WORD
     expect(cpp).toContain(
-      "MAX(W, static_cast<IEC_WORD>(70000), static_cast<IEC_WORD>(5))",
+      "MAX(W, static_cast<IEC_DINT>(70000), static_cast<IEC_WORD>(5))",
     );
   });
 

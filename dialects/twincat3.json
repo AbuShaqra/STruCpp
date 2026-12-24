@@ -83,6 +83,7 @@
     "sizeof_bounds",
     "string_length_expressions",
     "same_width_comparison",
+    "unsigned_abs",
     "action_override",
     "enum_as_number",
     "var_stat",

@@ -2448,6 +2448,24 @@ inline auto MAX(T first, T second, U third, Args... rest) noexcept {
     return MAX(MAX(first, second), third, rest...);
 }
 
+// First two arguments of different types: all are compared in their common type
+template<typename T, typename V, typename U, typename... Args,
+    std::enable_if_t<!std::is_same<std::decay_t<T>, std::decay_t<V>>::value, int> = 0,
+    enable_if_not_all_str<T, V, U, Args...> = 0,
+    std::enable_if_t<!detail::iec_one_enum<T, V>::value, int> = 0>
+inline auto MAX(T first, V second, U third, Args... rest) noexcept
+    -> std::common_type_t<decltype(iec_unwrap(first)), decltype(iec_unwrap(second)),
+        decltype(iec_unwrap(third)), decltype(iec_unwrap(rest))...> {
+    using CT = std::common_type_t<decltype(iec_unwrap(first)), decltype(iec_unwrap(second)),
+        decltype(iec_unwrap(third)), decltype(iec_unwrap(rest))...>;
+    CT result = static_cast<CT>(iec_unwrap(first));
+    for (CT value : {static_cast<CT>(iec_unwrap(second)), static_cast<CT>(iec_unwrap(third)),
+                     static_cast<CT>(iec_unwrap(rest))...}) {
+        if (value > result) result = value;
+    }
+    return result;
+}
+
 /**
  * MIN - Minimum (variadic)
  * Input: ANY_ELEMENTARY, Output: ANY_ELEMENTARY (same type)
@@ -2460,6 +2478,24 @@ inline auto MAX(T first, T second, U third, Args... rest) noexcept {
 template<typename T, typename U, typename... Args, enable_if_any_elementary<T> = 0>
 inline auto MIN(T first, T second, U third, Args... rest) noexcept {
     return MIN(MIN(first, second), third, rest...);
+}
+
+// First two arguments of different types: all are compared in their common type
+template<typename T, typename V, typename U, typename... Args,
+    std::enable_if_t<!std::is_same<std::decay_t<T>, std::decay_t<V>>::value, int> = 0,
+    enable_if_not_all_str<T, V, U, Args...> = 0,
+    std::enable_if_t<!detail::iec_one_enum<T, V>::value, int> = 0>
+inline auto MIN(T first, V second, U third, Args... rest) noexcept
+    -> std::common_type_t<decltype(iec_unwrap(first)), decltype(iec_unwrap(second)),
+        decltype(iec_unwrap(third)), decltype(iec_unwrap(rest))...> {
+    using CT = std::common_type_t<decltype(iec_unwrap(first)), decltype(iec_unwrap(second)),
+        decltype(iec_unwrap(third)), decltype(iec_unwrap(rest))...>;
+    CT result = static_cast<CT>(iec_unwrap(first));
+    for (CT value : {static_cast<CT>(iec_unwrap(second)), static_cast<CT>(iec_unwrap(third)),
+                     static_cast<CT>(iec_unwrap(rest))...}) {
+        if (value < result) result = value;
+    }
+    return result;
 }
 
 // Three or more STRING (or WSTRING) arguments, literals included: compared by
