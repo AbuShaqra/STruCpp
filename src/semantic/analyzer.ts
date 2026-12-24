@@ -4169,23 +4169,33 @@ export class SemanticAnalyzer {
     for (const prog of ast.programs) {
       checkPou(prog.varBlocks, [prog.body]);
       for (const method of prog.methods) {
-        checkPou([...prog.varBlocks, ...method.varBlocks], [method.body]);
+        checkPou(
+          [...prog.varBlocks, ...method.varBlocks],
+          [method.body],
+          method,
+        );
       }
     }
-    for (const func of ast.functions) checkPou(func.varBlocks, [func.body]);
+    for (const func of ast.functions) {
+      checkPou(func.varBlocks, [func.body], func);
+    }
     for (const fb of ast.functionBlocks) {
       checkPou(fb.varBlocks, [fb.body]);
       for (const method of fb.methods) {
         // A method sees its own locals plus the FB's members.
-        checkPou([...fb.varBlocks, ...method.varBlocks], [method.body]);
+        checkPou([...fb.varBlocks, ...method.varBlocks], [method.body], method);
       }
     }
   }
 
-  /** Checks the subscript counts in the bodies of a POU declaring `blocks`. */
+  /** Checks the subscript counts in the bodies of a POU declaring `blocks`, and of `pou`'s result there. */
   private subscriptCountCheck(
     ast: CompilationUnit,
-  ): (blocks: readonly VarBlock[], bodies: Statement[][]) => void {
+  ): (
+    blocks: readonly VarBlock[],
+    bodies: Statement[][],
+    pou?: FunctionDeclaration | MethodDeclaration,
+  ) => void {
     // Globals are visible to every POU, and are the fallback when a name isn't
     // one of the POU's own variables.
     const globals = new Map<string, TypeReference>();
@@ -4215,8 +4225,11 @@ export class SemanticAnalyzer {
       }
     }
 
-    return (blocks, bodies) => {
+    return (blocks, bodies, pou) => {
       const scope = nestedScope(globals);
+      if (pou?.returnType !== undefined) {
+        scope.set(pou.name.toUpperCase(), pou.returnType);
+      }
       addDecls(blocks, scope);
       for (const body of bodies) this.checkSubscriptCounts(body, scope, ast);
     };

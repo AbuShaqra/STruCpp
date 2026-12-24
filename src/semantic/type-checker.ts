@@ -6886,6 +6886,14 @@ export class TypeChecker {
     }
     const enumValueType = this.enumValueType(expr, symbol);
     if (enumValueType) return enumValueType;
+    // `F.n`, `F[i]` in the FUNCTION F: a member or element of its result
+    if (
+      symbol.kind === "function" &&
+      this.hasMemberAccess(expr) &&
+      this.resultVariableType(expr.name) !== undefined
+    ) {
+      symbol = resultVariableSymbol(symbol);
+    }
 
     // `PRG_A.x`: a member of the program's one instance (feature program_methods)
     if (
@@ -9500,11 +9508,17 @@ export class TypeChecker {
     const sym = scope.lookup(expr.name);
     const declared =
       sym?.kind === "variable" || sym?.kind === "constant"
-        ? (sym.declaration as VarDeclaration | undefined)
-        : this.selfAccessDeclaration(expr);
-    if (!declared) return undefined;
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : this.selfAccessDeclaration(expr)?.type;
+    // `F.n`, `M[i]`: a member or element of the POU's own result
+    const root =
+      declared ??
+      (this.hasMemberAccess(expr)
+        ? this.resultVariableType(expr.name)
+        : undefined);
+    if (!root) return undefined;
     const type = resolveAccessType(
-      this.bitAliasTarget(declared.type),
+      this.bitAliasTarget(root),
       expr,
       this.aliasedMemberLookup,
     );
@@ -21496,8 +21510,14 @@ export class TypeChecker {
       sym?.kind === "variable"
         ? (sym.declaration as VarDeclaration | undefined)?.type
         : undefined;
-    if (declared === undefined) return undefined;
-    return resolveAccessType(declared, target, lookup);
+    // `F.n`, `M[i]`: a member or element of the POU's own result
+    const root =
+      declared ??
+      (this.hasMemberAccess(target)
+        ? this.resultVariableType(target.name)
+        : undefined);
+    if (root === undefined) return undefined;
+    return resolveAccessType(root, target, lookup);
   }
 
   /**
@@ -26258,7 +26278,7 @@ export class TypeChecker {
       // variable named like a standard function (`lt`) is checked
       if (
         target.kind === "VariableExpression" &&
-        this.resultTargetType(target) === undefined &&
+        this.resultVariableType(target.name) === undefined &&
         this.lastResolvedScope?.lookup(target.name)?.kind !== "variable"
       ) {
         const funcSym = this.symbolTables.lookupFunction(target.name);
@@ -34634,7 +34654,8 @@ export class TypeChecker {
     if (index === 0) {
       const declared =
         symbol.kind === "variable"
-          ? (symbol.declaration as VarDeclaration | undefined)?.type
+          ? ((symbol.declaration as VarDeclaration | undefined)?.type ??
+            this.resultVariableType(expr.name))
           : undefined;
       if (declared === undefined) return false;
       const upper = declared.name.toUpperCase();
@@ -34670,7 +34691,8 @@ export class TypeChecker {
   ): AccessType | undefined {
     const declared =
       symbol.kind === "variable"
-        ? (symbol.declaration as VarDeclaration | undefined)?.type
+        ? ((symbol.declaration as VarDeclaration | undefined)?.type ??
+          this.resultVariableType(expr.name))
         : undefined;
     if (declared === undefined || expr.accessChain === undefined) {
       return undefined;
@@ -35799,24 +35821,32 @@ export class TypeChecker {
       const result = this.resultVariableType(expr.name);
       if (result !== undefined) return referenceShapeOf(result);
     }
-    const sym = scope.lookup(expr.name);
+    const found = scope.lookup(expr.name);
+    // A member of the FUNCTION's own result (`F.p`)
+    const sym =
+      found?.kind === "function" &&
+      this.resultVariableType(expr.name) !== undefined
+        ? resultVariableSymbol(found)
+        : found;
     if (!sym || (sym.kind !== "variable" && sym.kind !== "constant")) {
       return undefined;
     }
-    // A member (`s.r`) is shaped by its own declaration.
-    // Some symbols (a method's return variable) carry no declaration.
-    const declared = sym.declaration as VarDeclaration | undefined;
+    // A member (`s.r`) is shaped by its own declaration; the result variable
+    // has none, only its type.
+    const declared =
+      (sym.declaration as VarDeclaration | undefined)?.type ??
+      this.resultVariableType(expr.name);
     if (!declared) return undefined;
     const type = this.hasMemberAccess(expr)
-      ? resolveAccessType(declared.type, expr, this.memberOrPropertyLookup)
-      : declared.type;
+      ? resolveAccessType(declared, expr, this.memberOrPropertyLookup)
+      : declared;
     const shape = type ? this.referenceShapeOfType(type) : undefined;
     // An element of an array declared here (`a[i]`) has its string length;
     // one reached through any other path may not carry it.
     if (
       shape &&
       this.hasSubscript(expr) &&
-      !this.isDirectElementOfDeclaredArray(expr, declared.type)
+      !this.isDirectElementOfDeclaredArray(expr, declared)
     ) {
       shape.lengthUnknown = true;
     }
@@ -42868,6 +42898,22 @@ function takesAddress(expr: Expression): boolean {
     }
   });
   return found;
+}
+
+/** The result of a FUNCTION as the variable of its name, which a METHOD's scope declares. */
+function resultVariableSymbol(fn: FunctionSymbol): VariableSymbol {
+  return {
+    name: fn.name,
+    kind: "variable",
+    type: fn.returnType,
+    declaration: undefined as unknown as VarDeclaration,
+    isInput: false,
+    isOutput: false,
+    isInOut: false,
+    isExternal: false,
+    isGlobal: false,
+    isRetain: false,
+  };
 }
 
 /** `expr` without its enclosing parentheses, at any depth. */
