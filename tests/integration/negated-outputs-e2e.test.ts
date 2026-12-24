@@ -125,7 +125,7 @@ ${programs.map((p) => `{ Program_${p} p; p.run(); std::cout << (p.OK.get() ? 1 :
       testName,
     })
       .trim()
-      .split("\n");
+      .split(/\r?\n/);
   }
 
   it("stores the complement for every callee and target", () => {

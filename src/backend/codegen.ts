@@ -70,8 +70,10 @@ import {
   untypedIntegerConstant,
 } from "../literal-utils.js";
 import {
+  dividesMixedSigns,
   getChildren,
   isEnEnoArgument,
+  isNegation,
   stripEnEno,
   walkAST,
   holdsCall,
@@ -188,14 +190,12 @@ import {
   WRAPPING_COMPUTE_TYPE,
   isComparisonExpr,
   BY_VALUE_COMPARE,
-  dividesMixedSigns,
   divisionOperands,
   mixedSignComparisonCpp,
   stringComparisonCpp,
   stringLiteralLength,
   stringLiteralValue,
   parenthesizedCpp,
-  isNegation,
   isNonZeroIntegerLiteral,
   literalTemporalType,
   translateIECString,
@@ -23719,12 +23719,14 @@ export class CodeGenerator {
         if (expr.unsignedAbs !== undefined) {
           return `static_cast<${expr.unsignedAbs}_t>(${args[0]!})`;
         }
-        // An unsigned number is its own absolute value, a difference computed wide too
+        // An unsigned number is its own absolute value; a computed one is not
         if (nameUpper === "ABS" && args.length === 1) {
           const type = this.baseTypeName(expr.arguments[0]!.value);
           if (
             type !== undefined &&
             /^U(S|D|L)?INT$/.test(type) &&
+            withoutParentheses(expr.arguments[0]!.value).kind !==
+              "BinaryExpression" &&
             !dividesMixedSigns(expr.arguments[0]!.value) &&
             !isNegation(expr.arguments[0]!.value)
           ) {

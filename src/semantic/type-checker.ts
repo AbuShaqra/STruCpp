@@ -161,7 +161,12 @@ import {
   type LibraryNames,
   type SpelledName,
 } from "./enum-name-clash.js";
-import { stripEnEno, walkAST } from "../ast-utils.js";
+import {
+  dividesMixedSigns,
+  isNegation,
+  stripEnEno,
+  walkAST,
+} from "../ast-utils.js";
 import {
   addressFit,
   addressMisuse,
@@ -4839,10 +4844,18 @@ export class TypeChecker {
           : {}),
       };
     }
-    return (
+    const element =
       (this.ast && resolveArrayElementAccessType(type.name, this.ast)) ??
-      this.libraryArrayElementType(type.name)
-    );
+      this.libraryArrayElementType(type.name);
+    // An ARRAY[*] parameter's view type is named by its element's base only
+    const chain = type.elementReferenceChain;
+    return element !== undefined && chain !== undefined && chain.length > 0
+      ? {
+          ...element,
+          referenceKind: chain[0]!,
+          ...(chain.length > 1 ? { referenceChain: [...chain] } : {}),
+        }
+      : element;
   }
 
   /** How many dimensions the ARRAY `type` of `element` has, without its elements' own. */
@@ -40886,7 +40899,10 @@ export class TypeChecker {
         else if (value > 2147483647n) pastDint = true;
         continue;
       }
-      const base = this.integerOrBitBase(e.resolvedType);
+      // A division of mixed signs is signed
+      const base = dividesMixedSigns(e)
+        ? "DINT"
+        : this.integerOrBitBase(e.resolvedType);
       if (base === undefined) return undefined;
       const width = SIGNED_BITS[base] ?? UNSIGNED_BITS[base];
       if (width === undefined) return undefined;
@@ -40922,7 +40938,10 @@ export class TypeChecker {
     if (
       value?.resolvedType === undefined ||
       (value.kind !== "BinaryExpression" && value.kind !== "UnaryExpression") ||
-      this.constantOperands(value)
+      this.constantOperands(value) ||
+      // Signed there as well
+      isNegation(value) ||
+      dividesMixedSigns(value)
     ) {
       return;
     }
