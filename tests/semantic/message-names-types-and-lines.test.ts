@@ -132,13 +132,16 @@ END_PROGRAM`);
 describe("STRING into a pointer alias", () => {
   it("suggests ADR as for a plain POINTER TO", () => {
     expect(
-      messagesOf(`TYPE Ps : POINTER TO STRING; Pw : POINTER TO WSTRING; Ptm : POINTER TO TIME; END_TYPE
+      messagesOf(`TYPE Ps : POINTER TO STRING; Pw : POINTER TO WSTRING; Ptm : POINTER TO TIME; Pi : POINTER TO INT; MyStr : STRING; Pm : POINTER TO MyStr; Pp : Ps; END_TYPE
 PROGRAM I
-VAR p : Ps; q : POINTER TO STRING; w : Pw; ws : WSTRING; s : STRING; pt : Ptm; t : TIME; END_VAR
+VAR p : Ps; q : POINTER TO STRING; w : Pw; ws : WSTRING; s : STRING; pt : Ptm; t : TIME; pn : Pi; m : Pm; pps : Pp; END_VAR
 p := s;
 q := s;
 w := ws;
 pt := t;
+pn := s;
+m := s;
+pps := s;
 p := ADR(s);
 END_PROGRAM`),
     ).toEqual([
@@ -146,6 +149,9 @@ END_PROGRAM`),
       "Cannot assign STRING to POINTER TO STRING: take the variable's address with ADR(...)",
       "Cannot assign WSTRING to Pw: take the variable's address with ADR(...)",
       "Cannot assign TIME to Ptm",
+      "Cannot assign STRING to Pi",
+      "Cannot assign STRING to Pm: take the variable's address with ADR(...)",
+      "Cannot assign STRING to Pp: take the variable's address with ADR(...)",
     ]);
   });
 });

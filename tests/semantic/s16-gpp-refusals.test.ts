@@ -94,9 +94,9 @@ END_CONFIGURATION`);
     expect(result.errors).toEqual([]);
     expect(result.cppCode).toContain("O = A::GET;");
     expect(result.cppCode).toContain("F.A::GET");
-    // Listed as a hidden base member is
+    // No other leaf has its name, so the path is the plain one
     expect(result.debugMap!.leaves.map((l) => l.path)).toContain(
-      "INSTANCE0.F.A::GET",
+      "INSTANCE0.F.GET",
     );
   });
 

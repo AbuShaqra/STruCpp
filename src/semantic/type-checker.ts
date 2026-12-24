@@ -33876,8 +33876,14 @@ export class TypeChecker {
     }
     if (!NO_ADDRESS_VALUES.has(base)) return false;
     const span = value.sourceSpan;
+    // ADR of the value fits only a pointer to its own type
+    const pointee = this.pointerAliasTarget(alias);
+    const takesAddress =
+      isStringBase(base) &&
+      pointee !== undefined &&
+      canonicalElementaryName(this.aliasBase(pointee)) === base;
     this.addError(
-      `Cannot assign ${base} to ${alias.toUpperCase()}${isStringBase(base) ? ": take the variable's address with ADR(...)" : ""}`,
+      `Cannot assign ${base} to ${alias.toUpperCase()}${takesAddress ? ": take the variable's address with ADR(...)" : ""}`,
       span.startLine,
       span.startCol,
       span.file,

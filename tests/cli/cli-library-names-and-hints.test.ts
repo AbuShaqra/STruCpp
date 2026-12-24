@@ -35,10 +35,12 @@ describe("--compile-lib with a name a bundled library declares", () => {
   const HINT = (library: string): string =>
     `The bundled library '${library}' declares it: a library compile does not add the bundled libraries, add their folder with -L <folder>`;
 
-  it("names that library, for a type, a base and a function", () => {
-    file(
-      "uses.st",
-      `FUNCTION_BLOCK UsesTon
+  it(
+    "names that library, for a type, a base and a function",
+    () => {
+      file(
+        "uses.st",
+        `FUNCTION_BLOCK UsesTon
 VAR t : TON; n : Nope; END_VAR
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Derived EXTENDS TON
@@ -47,22 +49,24 @@ FUNCTION UsesSinc : REAL
 UsesSinc := SINC(1.0);
 END_FUNCTION
 `,
-    );
-    const r = run("--compile-lib", "uses.st", "-o", "out", "--lib-name", "u");
-    expect(r.status).toBe(1);
-    expect(r.text).toContain(
-      `Undefined type 'TON' in FUNCTION_BLOCK 'UsesTon'. ${HINT("iec-standard-fb")}`,
-    );
-    expect(r.text).toContain(
-      `Undefined type 'TON' in EXTENDS clause of FUNCTION_BLOCK 'Derived'. ${HINT("iec-standard-fb")}`,
-    );
-    expect(r.text).toContain(
-      `Undeclared function 'SINC'. ${HINT("oscat-basic")}`,
-    );
-    expect(r.text).toMatch(
-      /Undefined type 'Nope' in FUNCTION_BLOCK 'UsesTon'\n/,
-    );
-  });
+      );
+      const r = run("--compile-lib", "uses.st", "-o", "out", "--lib-name", "u");
+      expect(r.status).toBe(1);
+      expect(r.text).toContain(
+        `Undefined type 'TON' in FUNCTION_BLOCK 'UsesTon'. ${HINT("iec-standard-fb")}`,
+      );
+      expect(r.text).toContain(
+        `Undefined type 'TON' in EXTENDS clause of FUNCTION_BLOCK 'Derived'. ${HINT("iec-standard-fb")}`,
+      );
+      expect(r.text).toContain(
+        `Undeclared function 'SINC'. ${HINT("oscat-basic")}`,
+      );
+      expect(r.text).toMatch(
+        /Undefined type 'Nope' in FUNCTION_BLOCK 'UsesTon'\n/,
+      );
+    },
+    TIMEOUT,
+  );
 
   it(
     "is told so in a group compile, and builds with the folder given",

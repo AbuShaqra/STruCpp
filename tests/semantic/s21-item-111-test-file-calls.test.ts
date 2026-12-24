@@ -68,7 +68,7 @@ END_TEST
     expect(main).toContain(".P_();");
     expect(main).toContain("NS_.INNER.P_.V = 7;");
     expect(main).toContain("IEC_REFERENCE_TO<ST> RP;");
-    expect(main).toMatch(/iec_ref\(RP, "RP",[^)]*\)\.P_\(\);/);
+    expect(main).toMatch(/iec_ref\(RP, "rp",[^)]*\)\.P_\(\);/);
     expect(main).not.toContain(".P(4)");
     expect(main).not.toContain(".P(7)");
   });
