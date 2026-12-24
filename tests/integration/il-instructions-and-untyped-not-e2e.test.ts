@@ -309,6 +309,63 @@ const COMMENT_CASES: Case[] = (
   want: { r },
 }));
 
+/** Instructions that give the value of a named input. */
+const LIST_CASES: Case[] = (
+  [
+    [
+      "of a block",
+      "CAL h(\nv := (\nLD a\nADD b\n),\nw := 4\n)\nLD h.o\nST r",
+      54,
+    ],
+    ["of a function", "Tens(\np := (\nLD a\nADD b\n),\nq := 4\n)\nST r", 54],
+    [
+      "that hold a call with such values",
+      "Tens(\np := (\nTens(p := (\nLD a\n),\nq := (\nLD 5\n)\n)\n),\nq := (\nLD 2\nMUL 2\n))\nST r",
+      354,
+    ],
+    [
+      "with parentheses",
+      "CAL h(v := (\nLD a\nMUL( b\nADD 3\n)\n), w := (\nLD 1\n))\nLD h.o\nST r",
+      151,
+    ],
+    [
+      "that store, the value held outside kept",
+      "LD a\nCAL h(v := (\nLD 9\nST a\n), w := 0)\nADD b\nST r",
+      5,
+    ],
+    [
+      "inside a parenthesis",
+      "LD a\nADD( a\nCAL h(v := (\nLD 9\nST a\nLD 1\n), w := a)\n)\nADD h.o\nST r",
+      25,
+    ],
+    [
+      "not run with a call that is not made",
+      "LD a\nGT 5\nCALC h(v := (\nLD 9\nST a\nLD 1\n), w := 0)\nLD a\nST r",
+      3,
+    ],
+    [
+      "run with a conditional call",
+      "LD a\nGT 5\nCALCN h(v := (\nLD 9\nST a\nLD 1\n), w := 0)\nLD a\nST r",
+      9,
+    ],
+    [
+      "in a body with a jump",
+      "L: CAL h(v := (\nLD (* x\n y *) a\nADD b\n), w := 4)\nLD h.o\nST r\nGT 100\nJMPC L",
+      54,
+    ],
+    [
+      "or an expression over lines",
+      "CAL h(v := (\na +\nb\n), w := 4)\nLD h.o\nST r",
+      54,
+    ],
+  ] as Array<[string, string, number]>
+).map(([name, body, r]) => ({
+  name: `an instruction list as value ${name}`,
+  vars: "a : INT := 3; b : INT := 2; r : INT; h : Two;",
+  body,
+  want: { r },
+}));
+
 const CASES: Case[] = [
   ...NOT_CASES,
   ...LITERAL_CASES,
@@ -317,9 +374,13 @@ const CASES: Case[] = [
   ...SIGN_CASES,
   ...PARENTHESIS_CASES,
   ...COMMENT_CASES,
+  ...LIST_CASES,
 ];
 
-const DECLARATIONS = `FUNCTION_BLOCK Two VAR_INPUT v : INT; w : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
+const DECLARATIONS = `FUNCTION Tens : INT VAR_INPUT p : INT; q : INT; END_VAR
+Tens := p * 10 + q;
+END_FUNCTION
+FUNCTION_BLOCK Two VAR_INPUT v : INT; w : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
 o := v * 10 + w;
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Cl VAR_INPUT CLK : BOOL; END_VAR VAR_OUTPUT q : INT; z : INT; END_VAR
@@ -494,6 +555,42 @@ describe("refused", () => {
         errorsOf(
           "PROGRAM Main VAR a : WORD; b : WORD; c : WORD; r : WORD; END_VAR",
           body,
+          "END_PROGRAM",
+          options,
+        ),
+      ).toEqual([message]);
+    }
+  });
+
+  it.each([
+    [
+      "LD a\nJMP L\n), w := 4)\nL:",
+      "3:1 JMP cannot stand in the instructions that give the value of 'v'",
+    ],
+    [
+      "LD a\nL: ADD 1\n), w := 4)",
+      "3:1 Label 'L' cannot stand in the instructions that give the value of 'v'",
+    ],
+    [
+      "LD a\n  CAL h()\n), w := 4)",
+      "3:3 CAL cannot stand in the instructions that give the value of 'v'",
+    ],
+    [
+      "LD a\nADD b c\n), w := 4)",
+      "3:7 Unexpected 'c' in the operand of ADD: an IL instruction has one operand and a line of its own",
+    ],
+    ["LD a\nADD zz\n), w := 4)", "3:5 Undeclared variable 'zz'"],
+    [
+      "ADD b\n), w := 4)",
+      "2:1 The accumulator holds no value here: load one first (LD) on every way to this instruction",
+    ],
+    ["LD s\n), w := 4)", "2:4 Cannot assign STRING to INT"],
+  ])("a value of instructions: %j", (body, message) => {
+    for (const options of Object.values(SETS)) {
+      expect(
+        errorsOf(
+          "PROGRAM Main VAR a : INT; b : INT; s : STRING; h : Two; END_VAR",
+          `CAL h(v := (\n${body}`,
           "END_PROGRAM",
           options,
         ),

@@ -509,7 +509,7 @@ class BlockConverter {
     if (op === "CAL") {
       if (operand === undefined) return;
       if (this.readAfter[index] !== true) this.drop();
-      this.emit(index, () => [generateCAL(instr)]);
+      this.emit(index, () => [this.instanceCall(instr)]);
       return;
     }
     // Handled where the block ends
@@ -584,9 +584,12 @@ class BlockConverter {
             `IF ${held} THEN ${named} := ${markOperator("FALSE", instr)}; END_IF;`,
           ];
         case "CALC":
-          return [`IF ${held} THEN ${generateCAL(instr)} END_IF;`];
         case "CALCN":
-          return [`IF NOT (${held}) THEN ${generateCAL(instr)} END_IF;`];
+          // The instructions of an argument run under the condition too
+          this.lines.push(
+            `${this.indent}IF ${op === "CALC" ? held : `NOT (${held})`} THEN`,
+          );
+          return [`${this.instanceCall(instr)} END_IF;`];
         default:
           // Implicit FB invocation: assign the accumulator to the named input,
           // then call the FB: `IN CMD_TMR` → CMD_TMR.IN := expr; CMD_TMR();
@@ -603,16 +606,60 @@ class BlockConverter {
       : `(${value})`;
   }
 
+  /** The ST call a CAL, CALC or CALCN makes. */
+  private instanceCall(instr: ILInstruction): string {
+    const args = this.callArguments(instr.callParams ?? []);
+    return `${markOrigin(instr.operand ?? "", instr.operandLine ?? instr.sourceLine)}(${args.texts.join(", ")});`;
+  }
+
+  /**
+   * The ST of each argument; one given by instructions is what they leave in
+   * an accumulator of their own, the statements among them written before.
+   */
+  private callArguments(params: readonly ILCallParam[]): {
+    texts: string[];
+    depth: number;
+    length: number;
+  } {
+    const at = this.lines.at;
+    let [depth, length] = [0, 0];
+    const texts = params.map((p) => {
+      if (p.instructions === undefined) return argumentText(p);
+      const known = this.errors.length;
+      const value = new BlockConverter(
+        this.lines,
+        this.names,
+        this.errors,
+        this.indent,
+      ).run(p.instructions, true);
+      if (value === undefined && this.errors.length === known) {
+        this.error(
+          `The instructions that give the value of '${p.name ?? ""}' leave none`,
+          p.line,
+        );
+      }
+      depth = Math.max(depth, value?.depth ?? 0);
+      length += value?.length ?? 0;
+      return argumentText(p, value?.text ?? "");
+    });
+    this.lines.at = at;
+    return { texts, depth, length };
+  }
+
   /** `F b, c` is F(accumulator, b, c); `F(IN := b)` leaves the accumulator out. */
   private callFunction(instr: ILInstruction): void {
     if (instr.functionName === undefined || instr.callParams === undefined) {
       return;
     }
-    const args = instr.callParams.map(argumentText);
-    let [depth, length] = [1, 1];
     // The first instruction may be a function that takes no accumulator
     if (instr.formalCall === true) this.drop();
-    else if (this.accumulator !== undefined) {
+    if (instr.callParams.some((p) => p.instructions !== undefined)) {
+      this.settleDeferred();
+    }
+    const { texts: args, ...inner } = this.callArguments(instr.callParams);
+    let depth = inner.depth + 1;
+    let length = inner.length + 1;
+    if (instr.formalCall !== true && this.accumulator !== undefined) {
       const held = this.bounded(this.accumulator);
       args.unshift(held.text);
       depth += held.depth;
@@ -867,19 +914,17 @@ function convertWithStateMachine(
 // Helpers
 // =============================================================================
 
-/** The ST of an argument, its value marked with the IL line naming it. */
-function argumentText(p: ILCallParam): string {
-  const value = p.value === "" ? "" : markOrigin(p.value, p.line, p.column);
+/**
+ * The ST of an argument, its value marked with the IL line naming it;
+ * `computed` is the value that instructions give.
+ */
+function argumentText(p: ILCallParam, computed?: string): string {
+  const value =
+    computed ?? (p.value === "" ? "" : markOrigin(p.value, p.line, p.column));
   if (p.name === undefined) return value;
   const name =
     p.nameAt === undefined
       ? p.name
       : markOrigin(p.name, p.nameAt.line, p.nameAt.column);
   return `${p.negated === true ? "NOT " : ""}${name} ${p.isOutput ? "=>" : ":="} ${value}`;
-}
-
-/** Generate ST for a CAL instruction. */
-function generateCAL(instr: ILInstruction): string {
-  const args = (instr.callParams ?? []).map(argumentText).join(", ");
-  return `${markOrigin(instr.operand ?? "", instr.operandLine ?? instr.sourceLine)}(${args});`;
 }

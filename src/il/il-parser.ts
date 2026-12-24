@@ -16,7 +16,12 @@ import type {
   ILOperator,
 } from "./il-types.js";
 import { IL_OPERATORS } from "./il-types.js";
-import { closingParen, commentLineEnds, maskComments } from "./il-detector.js";
+import {
+  closingParen,
+  commentLineEnds,
+  isILBody,
+  maskComments,
+} from "./il-detector.js";
 import { operandError, type OperandUse } from "./il-operand.js";
 
 /** Parse error from IL parsing. */
@@ -83,13 +88,21 @@ const SIGNS: ReadonlyMap<string, ILOperator> = new Map([
 /** An instance: `f`, `s.f`, `fbs[i, 1]`, `p^`, `THIS^.f`. */
 const INSTANCE = /^[A-Za-z_]\w*(?:\s*\.\s*\w+|\s*\^|\s*\[.*\])*$/;
 
-/** The 1-based source line and column of an offset in an operand's text. */
-type PositionAt = (offset: number) => { line: number; column: number };
+/** A 1-based source line and column. */
+interface Place {
+  line: number;
+  column: number;
+}
+
+/** The source line and column of an offset in an operand's text. */
+type PositionAt = (offset: number) => Place;
 
 /** A call's parenthesised text, which may go on over the following lines. */
 interface CallText {
-  /** The text between the parentheses. */
+  /** The text between the parentheses, each line end a space. */
   inner: string;
+  /** The lines `inner` was read from. */
+  lines: BodyLines;
   /** The source position of each offset of `inner`. */
   at: PositionAt;
   /** The text after the closing parenthesis, on its line. */
@@ -122,6 +135,7 @@ class BodyLines {
         const rest = this.toCommentFree(text.slice(close + 1), last);
         return {
           inner: text.slice(1, close),
+          lines: this,
           at: (offset) => at(offset + 1),
           after: rest.text.trim(),
           last: rest.last,
@@ -132,6 +146,25 @@ class BodyLines {
       // The generated ST is laid out line by line: a call takes one
       text += ` ${this.lines[last]!}`;
     }
+  }
+
+  /** The text from place `start` to `end`, not included, as a body of its own. */
+  between(
+    start: Place,
+    end: Place,
+  ): { text: string; startLine: number; continued: Set<number> } {
+    const first = start.line - this.startLine;
+    const last = end.line - this.startLine;
+    const lines = this.lines.slice(first, last + 1);
+    lines[last - first] = lines[last - first]!.slice(0, end.column - 1);
+    lines[0] = " ".repeat(start.column - 1) + lines[0]!.slice(start.column - 1);
+    return {
+      text: lines.join("\n"),
+      startLine: start.line,
+      continued: new Set(
+        [...lines.keys()].filter((i) => this.continued.has(first + i)),
+      ),
+    };
   }
 
   /** `text`, the end of line `index`, with the lines a comment continues it on. */
@@ -204,6 +237,74 @@ function parseArguments(
   return params;
 }
 
+/**
+ * The instructions in the value `( ... )` of the named input `param` in
+ * `call`, on lines of their own; undefined when it is one ST expression.
+ */
+function instructionsOf(
+  param: ILCallParam,
+  call: CallText,
+): { found: ILElement[]; errors: ILParseError[] } | undefined {
+  const { name, value, start = 0 } = param;
+  if (
+    name === undefined ||
+    param.isOutput ||
+    !value.startsWith("(") ||
+    closingParen(value, 0) !== value.length - 1
+  ) {
+    return undefined;
+  }
+  const opening = call.at(start);
+  const closing = call.at(start + value.length - 1);
+  if (opening.line === closing.line) return undefined;
+  const { text, startLine, continued } = call.lines.between(
+    { line: opening.line, column: opening.column + 1 },
+    closing,
+  );
+  // What follows a call tells IL from ST: here it is always an instruction
+  if (
+    !isILBody(`${text}\nLD 0`) ||
+    operandError(value, name, "value") === undefined
+  ) {
+    return undefined;
+  }
+  const parsed = parseILBody(text, startLine, continued);
+  const jump = parsed.instructions.find(
+    (e): e is ILInstruction =>
+      e.kind !== "closeParen" &&
+      (JUMPS.has(e.operator) ||
+        RETURNS.has(e.operator) ||
+        CALLS.has(e.operator)),
+  );
+  const [label] = parsed.labels;
+  if (jump === undefined && label === undefined) {
+    return { found: parsed.instructions, errors: parsed.errors };
+  }
+  const refused =
+    label !== undefined && (jump === undefined || label.line <= jump.sourceLine)
+      ? {
+          what: `Label '${label.name}'`,
+          line: label.line,
+          column: label.column,
+        }
+      : {
+          what: jump!.operator,
+          line: jump!.sourceLine,
+          column:
+            text.split("\n")[jump!.sourceLine - startLine]!.search(/\S/) + 1,
+        };
+  return {
+    found: [],
+    errors: [
+      {
+        message: `${refused.what} cannot stand in the instructions that give the value of '${name}'`,
+        line: refused.line,
+        column: refused.column,
+      },
+    ],
+  };
+}
+
 /** The lines of `text`, from 0, whose line end lies in a comment. */
 function commentLines(text: string): Set<number> {
   return new Set(
@@ -257,10 +358,7 @@ export function parseILBody(
     errors.push(...(groups.pop()?.misplaced ?? []));
   };
   /** `what` at a place no jump may lead to or from: between `OP(` and its `)`. */
-  const refuseInGroup = (
-    what: string,
-    place: { line: number; column: number },
-  ): void => {
+  const refuseInGroup = (what: string, place: Place): void => {
     const group = groups[groups.length - 1];
     group?.misplaced.push({
       message: `${what} cannot stand between '${group.opening}(' and its ')'`,
@@ -295,14 +393,25 @@ export function parseILBody(
       });
       return false;
     };
-    /** Whether each of `params` is one operand; `at` places offsets of their list. */
+    /**
+     * Whether each of `params` is one operand, or in `call` instructions that
+     * give one; `at` places offsets of their list.
+     */
     const areOperands = (
       params: readonly ILCallParam[],
       operator: string,
       at: PositionAt,
+      call?: CallText,
     ): boolean => {
       for (const p of params) {
         if (p.value === "") continue;
+        const list = call === undefined ? undefined : instructionsOf(p, call);
+        if (list !== undefined) {
+          p.instructions = list.found;
+          errors.push(...list.errors);
+          if (list.errors.length > 0) return false;
+          continue;
+        }
         const error = operandError(
           p.value,
           operator,
@@ -408,8 +517,9 @@ export function parseILBody(
       const instance = rest.slice(0, open).trim();
       let params: ILCallParam[] | undefined = [];
       let at: PositionAt = () => ({ line: sourceLine, column: 1 });
+      let call: CallText | undefined;
       if (open < rest.length) {
-        const call = callAt(rest.slice(open));
+        call = callAt(rest.slice(open));
         if (call === undefined) {
           errorAt(`Missing ')' of the call: ${line}`, rest);
           cutShort = true;
@@ -425,7 +535,7 @@ export function parseILBody(
         errorAt(`Invalid ${operator} syntax: ${line}`);
       } else if (
         isOperand(instance, operator, "instance", offsetOf(rest)) &&
-        areOperands(params, operator, at)
+        areOperands(params, operator, at, call)
       ) {
         instr.operand = instance;
         const { line: at } = placeOf(offsetOf(rest));
@@ -439,6 +549,7 @@ export function parseILBody(
       instr.functionName = token;
       const from = offsetOf(rest);
       let at: PositionAt = (offset) => placeOf(from + offset);
+      let formal: CallText | undefined;
       if (rest.startsWith("(")) {
         const call = callAt(rest);
         if (call === undefined) {
@@ -450,6 +561,7 @@ export function parseILBody(
           i = call.last;
           rest = call.inner.trim() === "" ? "" : call.inner;
           at = call.at;
+          formal = call;
           instr.formalCall = true;
         }
       }
@@ -470,7 +582,7 @@ export function parseILBody(
         errorAt(
           `'${token}(...)' names each input ('IN := value'); by position the accumulator is the first input and the others follow without parentheses: '${token} value'`,
         );
-      } else if (areOperands(params, token, at)) {
+      } else if (areOperands(params, token, at, formal)) {
         instr.callParams = params;
       }
       continue;

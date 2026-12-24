@@ -115,6 +115,8 @@ export interface ILCallParam {
   /** Where `name` is written. */
   nameAt?: { line: number; column: number };
   value: string;
+  /** The value given as `( instructions )`: what they leave in the accumulator. */
+  instructions?: ILElement[];
   isOutput: boolean;
   /** `NOT q => x` */
   negated?: true;
