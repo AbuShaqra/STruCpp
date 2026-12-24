@@ -314,7 +314,7 @@ export const FEATURES = Object.freeze(
       constructs: ["SEL or MUX of pointers to different types"],
     },
     unused_declarations: {
-      docs: "errors in a declaration no PROGRAM reaches, directly or through others: warnings, and the declaration and those using it are left out of the C++; any mention counts as a use, and syntax errors stay errors. Not in a library compile or where there is no PROGRAM",
+      docs: "errors in a declaration no PROGRAM reaches, directly or through others: warnings, and the declaration and those using it are left out of the C++; any mention and an `{attribute 'linkalways'}` count as a use, and syntax errors stay errors. Not in a library compile or where there is no PROGRAM",
       summary:
         "errors in declarations no PROGRAM uses are warnings, and those are not compiled",
       constructs: ["Error in a declaration no PROGRAM uses"],
@@ -391,7 +391,7 @@ export const FEATURES = Object.freeze(
       constructs: ["External access to a default VAR member"],
     },
     qualified_only_attribute: {
-      docs: "the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block",
+      docs: "the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block, which hides the list's later blocks too",
       summary:
         "{attribute 'qualified_only'} on an enumeration TYPE or VAR_GLOBAL block",
       constructs: ["{attribute 'qualified_only'}"],
@@ -473,7 +473,7 @@ export const FEATURES = Object.freeze(
       constructs: ["SIZEOF in the bounds of an ARRAY or a subrange"],
     },
     string_length_expressions: {
-      docs: "the length of a `STRING` or `WSTRING` as a constant expression, `STRING(GVL.nLen)`, `STRING(nLen + 1)` and, with `sizeof_bounds`, `STRING(SIZEOF(T))`; without it a number or the name of a constant",
+      docs: "the length of a `STRING` or `WSTRING` as a constant expression, `STRING(GVL.nLen)`, `STRING(nLen + 1)` and, with `sizeof_bounds`, `STRING(SIZEOF(T))`; without it a number or the name of a constant, under `iec-3` a number only",
       summary: "a STRING length written as a constant expression",
       constructs: ["STRING lengths as expressions"],
     },

@@ -49,8 +49,7 @@ This file is the summary; that file is the detail.
   `unusedDeclarations` (`src/semantic/unused-declarations.ts`) finds the FUNCTIONs, FUNCTION_BLOCKs, INTERFACEs, TYPEs and whole
   global lists no PROGRAM reaches, by the words written in them, so a shared name counts as a use. When a compile has errors in
   one, `withoutUnused` (`src/index.ts`) runs it again without it and those using it, and reports the errors as warnings; an unused
-  declaration without errors is compiled as before. Not done: syntax errors stay errors and `linkalways` is not looked at (TwinCAT
-  skips the first and compiles the second). A library compile checks everything; in a test build the `--test` files' names count as uses
+  declaration without errors is compiled as before. Not done: syntax errors stay errors (TwinCAT skips them). An `{attribute 'linkalways'}` counts as a use. A library compile checks everything; in a test build the `--test` files' names count as uses
   (`usedNames`). Tests: `unused-declarations.test.ts`, `cli-unused-declarations.test.ts`.
 - **`integer_into_pointer` (2026-12-22, merged; TwinCAT profile only):** follows XAE
   4026.22, asked for 73 forms: 8- and 16-bit integers and integer constants of any width are taken (`integerMayPoint`,
@@ -438,8 +437,8 @@ This file is the summary; that file is the detail.
   `global-and-enumeration-names-e2e`, `initial-values-of-new-objects-e2e`, `declaration-refusals`, `alias-signatures`.
   Open, low, each refused with a message unless said: `SIZEOF` of a block in a bound (the size of the
   C++ class is not known to the compiler); elements of a library's constant ARRAY or STRUCT in a bound (archives record none); POINTER and VAR_STAT as names in `iec-3`, where they are no keywords. Accepted here but
-  not in TwinCAT: comparing two STRUCTs (`struct_compare`, C0066), `INT(4..1)`, `__NEW` of a type without `enable_dynamic_creation` (C0263). `STRING(K)` with a
-  constant's name is accepted in `iec-3`, where Ed. 3 takes a number. `STRING(K + 1)` and `ARRAY[0..K]` take the global constant K where a variable of the POU hides it.
+  not in TwinCAT: comparing two STRUCTs (`struct_compare`, C0066; refusing it would also refuse `ASSERT_EQ` of STRUCTs in the toolkit's tests: the user's decision),
+  `INT(4..1)`, `__NEW` of a type without `enable_dynamic_creation` (C0263; needs a switch of its own: the user's decision). `STRING(K + 1)` and `ARRAY[0..K]` take the global constant K where a variable of the POU hides it.
   A library's variable
   named as its enumeration's value reads as the value when written bare in the program.
 - **Constants, local instances and ABSTRACT across libraries (branch `fix/findings-last-forms`):** elements and members of constants, SEL, MUX,
@@ -497,6 +496,9 @@ This file is the summary; that file is the detail.
   Elements of ARRAY and STRUCT initial values and FB_init arguments given as `REF(x)` are checked too (`refuseElementBinding`): another type was a g++ error, or for an integer a crash at run time. UINT for a REFERENCE TO WORD (USINT for BYTE), which some of these forms took, is refused as with `REF=`.
 - **Small reference findings (2026-12-24, merged):** (F242, F243, F244, F246, F247, F248) and older gaps. A REFERENCE TO a STRUCT binds one that EXTENDS it (`boundAs`, as for enumerations), `F((x))` and `F(REF(x))` bind x, an ARRAY of an alias of an enumeration binds as that of the enumeration: TwinCAT accepts all (Probe96).
   A bit named by a constant works behind a REFERENCE TO (`z.w.kb`), a member behind an alias of one is checked, `p^.1` works through an alias of POINTER TO, a global named as an enumeration is reached (`COLOR.a`), a constant ARRAY of a library's type is folded. TwinCAT refuses a REFERENCE TO output (C0222); here it stays accepted. Test: `reference-leftovers-e2e`.
+- **Work of the cloud packages (2026-12-24, branch `fix/cloud-packages`, not merged):** one line per package.
+  4C: a `qualified_only` attribute hides the later VAR_GLOBAL blocks of its list too; `linkalways` keeps an unused declaration compiled and its errors
+  errors; `STRING(K)` with a constant's name, a `-D` one too, is refused under `iec-3`.
 - **MIN, MAX, LIMIT, ABS and CASE NOT (2026-12-24, branch `fix/twincat-number-rules`, not merged):** with `same_width_comparison` (TwinCAT
   set) MIN, MAX and LIMIT of a signed and an unsigned integer or bit string of 32 or 64 bits compare and return the signed type of the widest
   (`markSignedSelection`, `signedAs`), measured in TwinCAT 4026.22; without it they compare unsigned, with a warning, and `iec-3` refuses the mix.
