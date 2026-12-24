@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * Calls of METHODs, instances given to VAR_IN_OUT, and the clauses and members
+ * of a derived block, which the checker refuses instead of leaving to g++.
+ */
+import { describe, expect, it } from "vitest";
+import * as fs from "fs";
+import { analyzeTestFile, compile, compileStlib } from "../../src/index.js";
+import { loadStlibArchive } from "../../src/library/library-loader.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import { parseTestFile } from "../../src/testing/test-parser.js";
+
+const TWINCAT = (
+  JSON.parse(
+    fs.readFileSync(
+      new URL("../../dialects/twincat3.json", import.meta.url),
+      "utf8",
+    ),
+  ) as { features: string[] }
+).features.map((f) => `+${f.replace(/^\+/, "")}`);
+
+type Options = NonNullable<Parameters<typeof compile>[1]>;
+const DEFAULT: Options = {};
+const IN_TWINCAT: Options = { features: TWINCAT };
+const IEC3: Options = { dialect: "iec-3" };
+const SETS: Array<[string, Options]> = [
+  ["default", DEFAULT],
+  ["TwinCAT", IN_TWINCAT],
+  ["iec-3", IEC3],
+];
+
+const errorsOf = (source: string, options: Options = {}): string[] =>
+  compile(source, { headerFileName: "g.hpp", ...options }).errors.map(
+    (e) => e.message,
+  );
+
+/** A library of `source`, as loaded from its archive. */
+const libraryOf = (source: string): StlibArchive => {
+  const built = compileStlib([{ fileName: "lib.st", source }], {
+    name: "OOPLIB",
+    version: "1.0.0",
+    namespace: "OOPLIB",
+  });
+  expect(built.errors).toEqual([]);
+  return loadStlibArchive(
+    JSON.parse(JSON.stringify(built.archive)) as StlibArchive,
+  );
+};
+
+const testErrors = (source: string, body: string): string[] => {
+  const main = compile(source, { headerFileName: "g.hpp" });
+  expect(main.errors).toEqual([]);
+  const parsed = parseTestFile(`TEST 't'\n${body}\nEND_TEST\n`, "t.st");
+  expect(parsed.errors).toEqual([]);
+  return analyzeTestFile(
+    parsed.testFile!,
+    main.symbolTables!,
+    main.ast!,
+  ).errors.map((e) => e.message);
+};
+
+const CALLED = `INTERFACE I
+METHOD M : INT
+VAR_INPUT a : INT; END_VAR
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FA IMPLEMENTS I
+VAR_INPUT v : INT; END_VAR
+METHOD PUBLIC M : INT
+VAR_INPUT a : INT; END_VAR
+M := a;
+END_METHOD
+METHOD PUBLIC O : INT
+VAR_INPUT a : INT; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+O := a; q := a;
+END_METHOD
+METHOD PUBLIC N
+v := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+`;
+const CALLING = `FUNCTION_BLOCK FD EXTENDS FA
+METHOD PUBLIC Z : INT
+{Z}
+END_METHOD
+END_FUNCTION_BLOCK
+TYPE S : STRUCT f : FA; END_STRUCT END_TYPE
+TYPE TA : FA; END_TYPE
+PROGRAM Main
+VAR y : FA; d : FD; r : INT; q : INT; i : I; ar : ARRAY[0..1] OF FA; s : S; t : TA; END_VAR
+i := y;
+{B}
+END_PROGRAM
+`;
+const calling = (body: string, method = "Z := 1;"): string =>
+  CALLING.replace("{B}", body).replace("{Z}", method);
+
+describe("the number of arguments of a METHOD call", () => {
+  const TOO_MANY: Array<[string, string, string?]> = [
+    ["an instance", "r := y.M(1, 2);"],
+    ["an inherited METHOD", "r := d.M(1, 2);"],
+    ["an INTERFACE", "r := i.M(1, 2);"],
+    ["an alias", "r := t.M(1, 2);"],
+    ["an element", "r := ar[1].M(1, 2);"],
+    ["a member", "r := s.f.M(1, 2);"],
+    ["a condition", "IF y.M(1, 2) > 1 THEN r := 1; END_IF"],
+    ["a name and a value past it", "r := y.M(a := 1, 2);"],
+    ["the same of an element", "r := ar[1].M(a := 1, 2);"],
+    ["THIS", "", "Z := THIS.M(1, 2);"],
+    ["SUPER", "", "Z := SUPER.M(1, 2);"],
+    ["a bare name", "", "Z := M(1, 2);"],
+  ];
+  for (const [set, options] of SETS) {
+    it.each(TOO_MANY)(`${set}: refuses one too many through %s`, (_, b, z) => {
+      const errors = errorsOf(CALLED + calling(b, z), options);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(
+        /^Method 'M' of '(FA|FD|I)' takes 1 argument, got 2$/,
+      );
+    });
+  }
+
+  it("counts outputs, and none for a METHOD without parameters", () => {
+    expect(errorsOf(CALLED + calling("r := y.O(1, q, 3);"))).toEqual([
+      "Method 'O' of 'FA' takes 2 arguments, got 3",
+    ]);
+    expect(errorsOf(CALLED + calling("y.N(1);"))).toEqual([
+      "Method 'N' of 'FA' takes 0 arguments, got 1",
+    ]);
+  });
+
+  it("refuses it for a library's block, a PROGRAM and a test", () => {
+    const libraries = [libraryOf(CALLED)];
+    expect(errorsOf(calling("r := y.M(1, 2);"), { libraries })).toEqual([
+      "Method 'M' of 'FA' takes 1 argument, got 2",
+    ]);
+    expect(
+      errorsOf(
+        `PROGRAM Main
+VAR r : INT; END_VAR
+METHOD PUBLIC G : INT
+G := 1;
+END_METHOD
+r := G(4);
+END_PROGRAM
+`,
+        IN_TWINCAT,
+      ),
+    ).toEqual(["Method 'G' of 'Main' takes 0 arguments, got 1"]);
+    expect(
+      testErrors(CALLED, "VAR y : FA; r : INT; END_VAR\nr := y.M(1, 2);"),
+    ).toEqual(["Method 'M' of 'FA' takes 1 argument, got 2"]);
+  });
+
+  it("accepts names in any order, EN and an output by position", () => {
+    expect(
+      errorsOf(
+        CALLED +
+          calling(
+            "r := y.O(1, q) + y.O(q => q, 1) + y.O(a := 1, q => q); r := y.M(EN := TRUE, a := 1);",
+          ),
+      ),
+    ).toEqual([]);
+  });
+});

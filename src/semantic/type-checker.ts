@@ -631,6 +631,19 @@ function assignsName(body: readonly Statement[], name: string): boolean {
   return found;
 }
 
+/** The upper-case names of a METHOD's inputs, in/outs and outputs in declaration order. */
+function methodParameterNames(method: MethodDeclaration): string[] {
+  return method.varBlocks
+    .filter(
+      (b) =>
+        b.blockType === "VAR_INPUT" ||
+        b.blockType === "VAR_IN_OUT" ||
+        b.blockType === "VAR_OUTPUT",
+    )
+    .flatMap((b) => b.declarations.flatMap((d) => d.names))
+    .map((n) => n.toUpperCase());
+}
+
 /** The VAR_INPUT and VAR_IN_OUT of one POU's blocks, each with its positional place. */
 function callInputsOfBlocks(blocks: readonly VarBlock[]): CallInput[] {
   const out: CallInput[] = [];
@@ -15879,17 +15892,7 @@ export class TypeChecker {
     method: MethodDeclaration,
     args: readonly Argument[],
   ): Argument[] {
-    const params = new Set(
-      method.varBlocks
-        .filter(
-          (b) =>
-            b.blockType === "VAR_INPUT" ||
-            b.blockType === "VAR_IN_OUT" ||
-            b.blockType === "VAR_OUTPUT",
-        )
-        .flatMap((b) => b.declarations.flatMap((d) => d.names))
-        .map((n) => n.toUpperCase()),
-    );
+    const params = new Set(methodParameterNames(method));
     return stripEnEno([...args]).filter(
       (a) => a.name !== undefined && !params.has(a.name.toUpperCase()),
     );
@@ -15998,6 +16001,14 @@ export class TypeChecker {
           first.sourceSpan.file,
         );
       }
+    } else {
+      this.refuseExtraMethodArguments(
+        found,
+        stripEnEno(allArgs),
+        ownerName,
+        (message, span) =>
+          this.addError(message, span.startLine, span.startCol, span.file),
+      );
     }
     for (const arg of this.unknownMethodArguments(found, allArgs)) {
       this.addError(
@@ -16546,15 +16557,6 @@ export class TypeChecker {
     owner: string,
     error: (message: string, span: SourceSpan) => void,
   ): void {
-    const params = found.varBlocks
-      .filter(
-        (b) =>
-          b.blockType === "VAR_INPUT" ||
-          b.blockType === "VAR_IN_OUT" ||
-          b.blockType === "VAR_OUTPUT",
-      )
-      .flatMap((b) => b.declarations)
-      .flatMap((d) => d.names.map((n) => n.toUpperCase()));
     const args = stripEnEno(
       this.withOmittedArguments(expr.arguments, expr.omittedArguments),
     );
@@ -16564,14 +16566,26 @@ export class TypeChecker {
         arg.sourceSpan,
       );
     }
-    const positional = args.filter((a) => a.name === undefined);
-    const extra = positional[params.length];
-    if (extra) {
-      error(
-        `Method '${found.name}' of '${owner}' takes ${params.length} argument${params.length === 1 ? "" : "s"}, got ${positional.length}`,
-        extra.sourceSpan,
-      );
-    }
+    this.refuseExtraMethodArguments(found, args, owner, error);
+  }
+
+  /** Positional arguments past the parameters of `found` that no named argument takes. */
+  private refuseExtraMethodArguments(
+    found: MethodDeclaration,
+    args: readonly Argument[],
+    owner: string,
+    error: (message: string, span: SourceSpan) => void,
+  ): void {
+    const params = methodParameterNames(found);
+    const claimed = claimedArgumentSlots(args);
+    const named = params.filter((name) => claimed.has(name)).length;
+    const positional = args.filter((a) => a.name === undefined && !a.isOutput);
+    const extra = positional[params.length - named];
+    if (extra === undefined) return;
+    error(
+      `Method '${found.name}' of '${owner}' takes ${params.length} argument${params.length === 1 ? "" : "s"}, got ${positional.length + named}`,
+      extra.sourceSpan,
+    );
   }
 
   /**
@@ -30518,7 +30532,11 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (value.kind !== "VariableExpression") return;
-    const sym = scope.lookup(value.name);
+    const upper = value.name.toUpperCase();
+    const sym =
+      upper === "THIS" || upper === "SUPER"
+        ? this.selfAccessSymbol(value)
+        : scope.lookup(value.name);
     if (sym?.kind !== "variable") return;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return;
