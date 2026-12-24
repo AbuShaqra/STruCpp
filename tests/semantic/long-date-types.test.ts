@@ -92,7 +92,7 @@ ldv := LDATE_AND_TIME#2024-01-16-00:00:00;`,
           "LT = TO_LTOD(IEC_LTOD(TOD_NORMALIZE(static_cast<int64_t>(LDV))));",
         );
         expect(r.cppCode).toContain(
-          "LDV = TO_LDT(IEC_LDT((static_cast<int64_t>(LD)) * 86400000000000LL));",
+          "LDV = TO_LDT(IEC_LDT(strucpp::iec_mul<int64_t>({static_cast<int64_t>(LD), 86400000000000LL})));",
         );
         expect(r.cppCode).toContain(
           "LDV = TO_LDT(IEC_LDT(iec_long_value(static_cast<DT_t>(DT1))));",

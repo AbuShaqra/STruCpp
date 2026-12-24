@@ -933,7 +933,8 @@ function longTemporalConversion(
   } else if (fk === "dt" && tk === "date") {
     long = `iec_floor_div(${value}, ${NS_PER_DAY})`;
   } else if (f === "dt" && t === "tod") long = `TOD_NORMALIZE(${value})`;
-  else if (fk === "date" && tk === "dt") long = `(${value}) * ${NS_PER_DAY}`;
+  else if (fk === "date" && tk === "dt")
+    long = `strucpp::iec_mul<int64_t>({${value}, ${NS_PER_DAY}})`;
   else if (f === "tod" && t === "dt") long = value;
   else return undefined;
   return toLong
@@ -16720,6 +16721,9 @@ export class CodeGenerator {
     } else if (expr.realIntoInteger === true) {
       code = `static_cast<IEC_LREAL>(${code})`;
     }
+    if (expr.storedInLongForm === true) {
+      code = `strucpp::iec_long_store(${code})`;
+    }
     // An ARRAY result an ARRAY[*] input views: an lvalue until the call ends
     if (
       (expr.kind === "FunctionCallExpression" ||
@@ -21687,19 +21691,25 @@ export class CodeGenerator {
 
   /**
    * TIME, DATE, TOD or DT stored through a pointer to its long form (`p^ :=
-   * t`, `fb(t => p^)`) or in a variable of an alias of it, which is held raw:
-   * the value in the long form's unit.
+   * t`, `fb(t => p^)`), in a variable of an alias of it, which is held raw,
+   * or, as an output, in any variable of it: the raw 64-bit value in the long
+   * form's unit.
    */
   private shortIntoLong(
     target: Expression,
     from: string | undefined,
     code: string,
+    capture = false,
   ): string {
     if (from === undefined || LONG_TEMPORAL_OF[from] === undefined) return code;
-    if (target.kind !== "VariableExpression") return code;
-    if (this.endsWithDereference(target)) {
+    if (target.kind !== "VariableExpression" && !capture) return code;
+    if (
+      capture ||
+      target.kind !== "VariableExpression" ||
+      this.endsWithDereference(target)
+    ) {
       return this.temporalBase(target) === LONG_TEMPORAL_OF[from]
-        ? `strucpp::iec_long_value(static_cast<strucpp::IecTemporal32<strucpp::IEC_KIND_${from}>>(${code}))`
+        ? `strucpp::iec_long_store(${code})`
         : code;
     }
     // Else a PROPERTY of the block being generated, by its bare name
@@ -23405,7 +23415,11 @@ export class CodeGenerator {
       const [tMin, tMax] = INTEGER_RANGES[t]!;
       return tMin <= min && tMax >= max && value >= tMin && value <= tMax;
     };
-    return ["DINT", "LINT"].find(holds) ?? dominant;
+    // A constant past LINT beside a signed type wraps as a LINT
+    return (
+      ["DINT", "LINT", "ULINT"].find(holds) ??
+      (SIGNED_INTEGER_NAMES.has(dominant) ? "LINT" : dominant)
+    );
   }
 
   /** The value of a bare integer literal, possibly negated, or of a constant folded past DINT. */
@@ -23719,7 +23733,7 @@ export class CodeGenerator {
    * all args to the widest type if variables differ.
    */
   /**
-   * SEL or MUX inputs of a date or time and of its long form (`TIME` and
+   * SEL, MUX, MAX, MIN or LIMIT inputs of a date or time and of its long form (`TIME` and
    * `LTIME`): the short ones are passed as the long type, which holds them
    * (Ed. 3 implicit conversion), so the C++ inputs have one type.
    */
@@ -23727,11 +23741,13 @@ export class CodeGenerator {
     args: string[],
     expr: FunctionCallExpression,
   ): void {
-    const selector = expr.arguments.findIndex(
-      (a) =>
-        !isEnEnoArgument(a) &&
-        (a.name === undefined || /^(G|K)$/i.test(a.name)),
-    );
+    const selector = /^(SEL|MUX)$/i.test(expr.functionName)
+      ? expr.arguments.findIndex(
+          (a) =>
+            !isEnEnoArgument(a) &&
+            (a.name === undefined || /^(G|K)$/i.test(a.name)),
+        )
+      : -1;
     const inputs: Array<{ index: number; type: string | undefined }> = [];
     expr.arguments.forEach((a, index) => {
       if (index === selector || isEnEnoArgument(a)) return;
@@ -25156,7 +25172,7 @@ export class CodeGenerator {
           this.clampMuxSelector(args, expr);
           this.widenMuxInputs(args, expr);
         }
-        if (nameUpper === "SEL" || nameUpper === "MUX") {
+        if (["SEL", "MUX", "MAX", "MIN", "LIMIT"].includes(nameUpper)) {
           this.widenTemporalInputs(args, expr);
           this.selectAsInterface(args, expr);
         }
@@ -28885,12 +28901,13 @@ export class CodeGenerator {
           ) {
             source = `LTIME_TO_TIME_VALUE(static_cast<int64_t>(${source}))`;
           }
-          // A TIME (or date and time kind) output into a long form's `p^`
+          // A TIME (or date and time kind) output into its long form
           if (out !== undefined && (out.referenceKind ?? "none") === "none") {
             source = this.shortIntoLong(
               arg.value,
               canonicalElementaryName(this.elementaryThroughAliases(out.name)),
               source,
+              true,
             );
           }
           if (arg.negated === true) source = `!${source}`;

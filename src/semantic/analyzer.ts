@@ -8454,8 +8454,8 @@ export class SemanticAnalyzer {
   /**
    * Argument counts of the standard function calls in initial values (STRUCT
    * field defaults included), which the statement walk does not reach
-   * (`hi : DINT := UPPER_BOUND();` failed in codegen). Counts only: the other
-   * call checks stay with the bodies.
+   * (`hi : DINT := UPPER_BOUND();` failed in codegen), and the inputs a
+   * FUNCTION call leaves out. The other call checks stay with the bodies.
    */
   private validateInitialValueCallCounts(ast: CompilationUnit): void {
     const visitValue = (
@@ -8467,7 +8467,7 @@ export class SemanticAnalyzer {
         if (node.kind !== "FunctionCallExpression") return;
         const call = node as FunctionCallExpression;
         if (call.functionName.includes(".")) return;
-        this.checkStdFunctionArgs(call, varTypeMap, true);
+        this.checkStdFunctionArgs(call, varTypeMap, "inputs");
       });
     };
     const visit = (
@@ -8801,8 +8801,8 @@ export class SemanticAnalyzer {
   private checkStdFunctionArgs(
     expr: FunctionCallExpression,
     varTypeMap: ReadonlyMap<string, TypeReference>,
-    /** Check the argument counts only, and no missing input of a FUNCTION. */
-    countsOnly = false,
+    /** "counts": the argument counts only; "inputs": a FUNCTION's missing inputs too. */
+    only?: "counts" | "inputs",
   ): void {
     const nameUpper = expr.functionName.toUpperCase();
     // A method of the enclosing block is called, not a function of its name.
@@ -8884,18 +8884,21 @@ export class SemanticAnalyzer {
       // user functions). Function-block invocations resolve to a variable,
       // not a function, so their optional inputs never reach this path.
       // Each misnamed argument (reported by the type checks) may be one missing input.
-      if (userFunctionSym !== undefined && countsOnly) {
+      if (userFunctionSym !== undefined && only === "counts") {
         this.refuseExtraArguments(expr, userFunctionSym, userArgs);
       } else if (userFunctionSym !== undefined) {
         this.checkRequiredFunctionInputs(
           expr,
           userFunctionSym,
           userArgs,
-          this.typeChecker.misnamedArgumentCount(expr),
+          Math.max(
+            this.typeChecker.misnamedArgumentCount(expr),
+            this.unknownArgumentCount(userFunctionSym, userArgs),
+          ),
         );
       }
     }
-    if (countsOnly) return;
+    if (only !== undefined) return;
 
     if (nameUpper === "ADR" && !userFunction) {
       this.requireFeature(FEATURES.pointer_to, "ADR", expr.sourceSpan);
@@ -8995,6 +8998,18 @@ export class SemanticAnalyzer {
       .filter((b) => PARAMETER_BLOCKS.has(b.blockType))
       .flatMap((b) => b.declarations)
       .flatMap((d) => d.names.map((n) => n.toUpperCase()));
+  }
+
+  /** How many of `args` name no parameter of `sym`; a test file's are counted before the type checks report them. */
+  private unknownArgumentCount(
+    sym: FunctionSymbol,
+    args: readonly Argument[],
+  ): number {
+    const names = this.functionParameterNames(sym);
+    if (names === undefined) return 0;
+    return args.filter(
+      (a) => a.name !== undefined && !names.includes(a.name.toUpperCase()),
+    ).length;
   }
 
   /** Upper-case names of a user FUNCTION's inputs that carry an implicit-parameter attribute. */
@@ -14464,7 +14479,12 @@ export class SemanticAnalyzer {
         if (node.kind !== "FunctionCallExpression") return;
         const call = node as FunctionCallExpression;
         if (call.functionName.includes(".")) return;
-        this.checkStdFunctionArgs(call, varTypeMap, true);
+        this.checkStdFunctionArgs(
+          call,
+          varTypeMap,
+          // The walk of the statements reports their missing inputs
+          root.kind === "VarBlock" ? "inputs" : "counts",
+        );
       });
     }
   }
