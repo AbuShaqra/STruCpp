@@ -9,10 +9,18 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { execFileSync } from "child_process";
 import { compile } from "../../src/index.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
-import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+import {
+  compileAndRunStandalone,
+  createPCH,
+  CXX_STD,
+  hasGpp,
+  RUNTIME_INCLUDE_PATH,
+  runProgram,
+} from "./test-helpers.js";
 
 type Options = NonNullable<Parameters<typeof compile>[1]>;
 
@@ -391,5 +399,111 @@ r := r + Use(FF()) + FF().Me().R() + Use(f1.Pass(Same(f1)));`;
     expect(
       run("itflib", main(VARS, body), print, { libraries: [library(BLOCKS)] }),
     ).toBe(expected);
+  });
+});
+
+describe("RETAIN inside a block that a library's block holds", () => {
+  const BLOCKS = `FUNCTION_BLOCK Inner
+VAR_INPUT i : INT; END_VAR
+VAR RETAIN r : INT; END_VAR
+VAR n : INT; p : POINTER TO INT; END_VAR
+r := r + i; n := r;
+END_FUNCTION_BLOCK
+TYPE HS : STRUCT b : Inner; k : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK Outer
+VAR_INPUT e : INT; END_VAR
+VAR i1 : Inner; q : INT; arr : ARRAY[0..1] OF Inner; s : HS; END_VAR
+i1(i := e); arr[1](i := e);
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Derived EXTENDS Outer VAR z : INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK Top VAR d : Derived; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK Plain VAR t : INT; h : HP; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK HP VAR t : INT; END_VAR END_FUNCTION_BLOCK
+`;
+  const source = (vars: string): string => `PROGRAM Main
+VAR ${vars} END_VAR
+END_PROGRAM
+CONFIGURATION Config0
+RESOURCE Res0 ON PLC
+TASK task0(INTERVAL := T#20ms, PRIORITY := 0);
+PROGRAM p1 WITH task0 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+  const retained = (text: string, options?: Options): string[] => {
+    const r = build(text, options);
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    return r.debugMap!.leaves.filter((l) => l.retain).map((l) => l.path);
+  };
+
+  it.each(["Outer", "Derived", "Top"])("is retained in a %s", (block) => {
+    const program = source(`f : ${block};`);
+    const paths = retained(program, { libraries: [library(BLOCKS)] });
+    expect(paths.length).toBe(4);
+    expect(paths).toEqual(retained(BLOCKS + program));
+  });
+
+  it("lists nothing else of the library's own variables", () => {
+    const r = build(source("f : Outer; g : Plain;"), {
+      libraries: [library(BLOCKS)],
+    });
+    expect(r.debugMap!.leaves.map((l) => l.path)).toEqual([
+      "P1.F.E",
+      "P1.F.I1.R",
+      "P1.F.ARR[0].R",
+      "P1.F.ARR[1].R",
+      "P1.F.S.B.R",
+    ]);
+    expect(r.warnings.map((w) => w.message)).toEqual([]);
+  });
+
+  it.skipIf(!hasGpp)("comes back after a power cycle", () => {
+    const r = build(source("f : Outer;"), { libraries: [library(BLOCKS)] });
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    const dir = fs.mkdtempSync(path.join(tempDir, "retain-"));
+    const write = (name: string, content: string): string => {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, content);
+      return file;
+    };
+    write("generated.hpp", r.headerCode);
+    const files = [
+      write("debug.cpp", r.debugTableCpp!),
+      ...(r.cppFiles ?? []).map((f) => write(f.name, f.content)),
+      write(
+        "main.cpp",
+        `#include "generated.hpp"
+#include "debug_dispatch.hpp"
+#include "iec_retain.hpp"
+#include <cstdio>
+strucpp::Configuration_CONFIG0 g_config;
+using namespace strucpp;
+static uint16_t rd(uint8_t a, uint16_t e, uint8_t* d) { return debug::handle_read(a, e, d); }
+static uint8_t wr(uint8_t a, uint16_t e, const uint8_t* b, uint16_t n) { return debug::handle_write(a, e, b, n); }
+static uint16_t sz(uint8_t a, uint16_t e) { return debug::handle_size(a, e); }
+int main() {
+  auto& f = g_config.P1.F;
+  f.E = 5;
+  f();
+  unsigned char blob[256] = {0};
+  size_t n = retain::pack(blob, sizeof(blob), rd, sz);
+  f.I1.R = 0;
+  f.ARR[1].R = 0;
+  bool ok = retain::unpack(blob, n, wr, sz) == retain::LoadResult::Ok;
+  printf("%d %d %d\\n", ok, (int)f.I1.R, (int)f.ARR[1].R);
+}
+`,
+      ),
+    ];
+    const bin = path.join(dir, "retain");
+    execFileSync("g++", [
+      `-std=${CXX_STD}`,
+      `-I${RUNTIME_INCLUDE_PATH}`,
+      `-I${dir}`,
+      "-o",
+      bin,
+      ...files,
+    ]);
+    expect(runProgram(bin).trim()).toBe("1 5 5");
   });
 });
