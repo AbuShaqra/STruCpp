@@ -427,6 +427,36 @@ END_FUNCTION_BLOCK
     },
     60_000,
   );
+
+  it.each(SETS)(
+    "shifts and rotations of a selection with an untyped constant (%s)",
+    (_, options) => {
+      run(
+        "LWORD",
+        "b : BOOL := TRUE; bb : BYTE := 1; ab : AB := 1; w : WORD := 1; dw : DWORD := 2; n : INT := 1;",
+        [
+          ["r := ROL(SEL(b, bb, 254), 1);", "253"],
+          ["r := ROR(SEL(b, bb, 254), n);", "127"],
+          ["r := ROR((SEL(NOT b, bb, 254)), 1);", "128"],
+          ["r := ROL(MUX(1, bb, 3), 1);", "6"],
+          ["r := ROL(MUX(0, ab, 3), 9);", "2"],
+          ["r := ROL(MAX(bb, 129), 1);", "3"],
+          ["r := ROR(LIMIT(0, w, 8), 1);", "32768"],
+          ["r := ROR(IN := SEL(b, w, 3), N := 1);", "32769"],
+          ["r := ROR(SEL(FALSE, dw, 7), 2);", "2147483648"],
+          ["r := SHL(SEL(b, bb, 254), 1);", "252"],
+          ["r := SHR(SEL(b, bb, 254), 1);", "127"],
+          ["r := F(1);", "6"],
+        ],
+        options,
+        {
+          types: `TYPE AB : BYTE; END_TYPE
+FUNCTION F : BYTE VAR_INPUT x : BYTE; END_VAR F := ROL(SEL(x > 1, 3, x), 1); END_FUNCTION`,
+        },
+      );
+    },
+    60_000,
+  );
 });
 
 describe("CASE labels outside a computed selector's type", () => {

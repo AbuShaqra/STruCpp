@@ -23890,8 +23890,8 @@ export class CodeGenerator {
         `static_cast<IEC_${rotated}>(static_cast<${rotated}_t>(${args[i]}))`;
       return;
     }
-    // Only an operator result is promoted; a call returns its own type. SHL of a
-    // narrow integer keeps the promoted width, the others work in its own.
+    // An operator promotes its result, and so does `SEL(b, bb, 254)` of a constant.
+    // SHL of a narrow integer keeps the promoted width, the others work in its own.
     const narrowInteger =
       type === "USINT" ||
       type === "UINT" ||
@@ -23901,6 +23901,7 @@ export class CodeGenerator {
         "BinaryExpression",
         "UnaryExpression",
         "ParenthesizedExpression",
+        "FunctionCallExpression",
       ].includes(arg.value.kind) ||
       type === undefined ||
       (!["BYTE", "WORD", "DWORD", "LWORD"].includes(type) &&
