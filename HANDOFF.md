@@ -2731,7 +2731,7 @@ TEST variables their type default and completes their lists. Its review found th
     run's `fb_init` feature. Tests: two in `tests/backend/test-main-gen.test.ts`. The review's limits are S20
     item 5.
   - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); an exotic `THIS^.r` binding and
-  a shared spelling map can misname a fault
+    a shared spelling map can misname a fault
     path; the CONFIGURATION global-initial-value branch of the FB_init order check still uses certain-only
     overlap; a prior-store warning can fire when the reader's own wildcard store overwrites the earlier store;
     plain aliases stay non-exact (`p : REF_TO DINT; p := REF(aliasOfInt)` accepted); G7's library-slot message
