@@ -147,13 +147,13 @@ describe("no echo of an earlier error", () => {
       errorsOf(
         `${F}PROGRAM Main\nVAR i : INT; END_VAR\ni := F(b := 1, c := 2, d := 3);\nEND_PROGRAM\n`,
       ),
-    ).toEqual(["7:8 Function 'F' has no parameter named 'B'"]);
+    ).toEqual(["7:8 Function 'F' has no parameter named 'b'"]);
     expect(
       errorsOf(
         `${F}PROGRAM Main\nVAR i : INT; END_VAR\ni := F(zz := 1);\nEND_PROGRAM\n`,
       ),
     ).toEqual([
-      "7:8 Function 'F' has no parameter named 'ZZ'",
+      "7:8 Function 'F' has no parameter named 'zz'",
       "7:6 'F' is missing required inputs: A, C, D",
     ]);
     expect(
@@ -325,7 +325,7 @@ describe("what development's analysis reported stays", () => {
       errorsOf(
         "FUNCTION F : INT\nVAR_INPUT a : INT; END_VAR\nF := a;\nEND_FUNCTION\nFUNCTION F : INT\nVAR_INPUT a : INT; END_VAR\nF := a;\nEND_FUNCTION\nPROGRAM Main\nVAR i : INT; END_VAR\ni := F(a := 1, b := 2);\nEND_PROGRAM\n",
       ),
-    ).toContain("11:16 Function 'F' has no parameter named 'B'");
+    ).toContain("11:16 Function 'F' has no parameter named 'b'");
   });
 
   it("an undeclared name in a block whose base is undefined", () => {

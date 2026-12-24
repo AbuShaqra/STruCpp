@@ -7,7 +7,7 @@
  * and reassembles the source with IL bodies replaced by ST equivalents.
  */
 
-import type { ILTranspileResult, POURegion } from "./il-types.js";
+import type { ILBodyRange, ILTranspileResult, POURegion } from "./il-types.js";
 import {
   extractPOURegions,
   innerILBodies,
@@ -18,6 +18,7 @@ import { loneCrAsLf } from "../frontend/source-scanner.js";
 import { parseILBody } from "./il-parser.js";
 import {
   convertILToST,
+  ORIGIN_COLUMN,
   ORIGIN_END,
   ORIGIN_LINE_END,
   ORIGIN_START,
@@ -86,6 +87,7 @@ export function transpileILSource(
     });
   }
   const operandOrigins: NonNullable<ILTranspileResult["operandOrigins"]> = [];
+  const bodyRanges: ILBodyRange[] = [];
   const ilLabels: NonNullable<ILTranspileResult["ilLabels"]> = [];
 
   for (let i = ilRegions.length - 1; i >= 0; i--) {
@@ -143,6 +145,8 @@ export function transpileILSource(
         pieces.push({ text, at: convertResult.lineSources?.[i] ?? 0 });
       });
     const bodyOffset = region.startOffset + region.headerText.length;
+    const startColumn =
+      bodyOffset - uncommented.lastIndexOf("\n", bodyOffset - 1);
     const body = takeOrigins(
       layOutOnSourceLines(
         pieces,
@@ -150,10 +154,17 @@ export function transpileILSource(
         lineBreaks(region.bodyText),
       ),
       region.bodyStartLine,
-      bodyOffset - (uncommented.lastIndexOf("\n", bodyOffset - 1) + 1),
+      startColumn - 1,
       uncommented,
       operandOrigins,
     );
+    bodyRanges.unshift({
+      startLine: region.bodyStartLine,
+      startColumn,
+      endLine: region.bodyStartLine + lineBreaks(region.bodyText),
+      endColumn: columnAfter(body, startColumn),
+      ilEndColumn: columnAfter(region.bodyText, startColumn),
+    });
     // A lone CR before the generated text would join its first line end
     const header = region.headerText.replace(/\r$/, "\n");
     const newPOU = header + body + region.closingText;
@@ -173,6 +184,7 @@ export function transpileILSource(
     pragmas: pragmas.filter((p) => !p.external),
     ilLabels,
     operandOrigins,
+    bodyRanges,
   };
 }
 
@@ -198,6 +210,12 @@ function ilPragmas(
         external,
       };
     });
+}
+
+/** The column after `text`, which starts at `column` of its first line. */
+function columnAfter(text: string, column: number): number {
+  const last = text.lastIndexOf("\n");
+  return last < 0 ? column + text.length : text.length - last;
 }
 
 /** The number of line breaks in `text`. */
@@ -256,12 +274,14 @@ function takeOrigins(
         const [lineText, target] = line
           .slice(k + 1, close)
           .split(ORIGIN_TARGET);
-        const ilLine = Number(lineText);
+        const [ilLine = 0, ilColumn] = lineText!
+          .split(ORIGIN_COLUMN)
+          .map(Number);
         const operand = stripOrigins(line.slice(close + 1, end));
-        const at = ilOperandOffset(
-          sourceLines[ilLine - 1] ?? "",
-          target ?? operand,
-        );
+        const at =
+          ilColumn !== undefined
+            ? ilColumn - 1
+            : ilOperandOffset(sourceLines[ilLine - 1] ?? "", target ?? operand);
         out.push({
           line: firstLine + i,
           column: text.length + 1 + (i === 0 ? firstColumnOffset : 0),

@@ -65,12 +65,18 @@ export const ORIGIN_END = "\u0003";
 /** Between the IL line and the operand of an operator's mark. */
 export const ORIGIN_TARGET = "\u0004";
 
+/** Between the line and the column of a mark that has both. */
+export const ORIGIN_COLUMN = ":";
+
 /**
  * `operand` marked with the IL line that names it, so a diagnostic at it can
  * be moved there (see il-transpiler.ts); the marks are removed from the ST.
+ * Without `column` the operand is looked for on that line.
  */
-function markOrigin(operand: string, line: number): string {
-  return `${ORIGIN_START}${line}${ORIGIN_LINE_END}${operand}${ORIGIN_END}`;
+function markOrigin(operand: string, line: number, column?: number): string {
+  const at =
+    column === undefined ? `${line}` : `${line}${ORIGIN_COLUMN}${column}`;
+  return `${ORIGIN_START}${at}${ORIGIN_LINE_END}${operand}${ORIGIN_END}`;
 }
 
 /**
@@ -849,9 +855,13 @@ function convertWithStateMachine(
 
 /** The ST of an argument, its value marked with the IL line naming it. */
 function argumentText(p: ILCallParam): string {
-  const value = p.value === "" ? "" : markOrigin(p.value, p.line);
+  const value = p.value === "" ? "" : markOrigin(p.value, p.line, p.column);
   if (p.name === undefined) return value;
-  return `${p.negated === true ? "NOT " : ""}${p.name} ${p.isOutput ? "=>" : ":="} ${value}`;
+  const name =
+    p.nameAt === undefined
+      ? p.name
+      : markOrigin(p.name, p.nameAt.line, p.nameAt.column);
+  return `${p.negated === true ? "NOT " : ""}${name} ${p.isOutput ? "=>" : ":="} ${value}`;
 }
 
 /** Generate ST for a CAL instruction. */

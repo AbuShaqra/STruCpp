@@ -218,7 +218,7 @@ export interface CompileError {
   /** End line number (1-indexed). Falls back to line if not set. */
   endLine?: number;
 
-  /** End column number (1-indexed). Falls back to column if not set. */
+  /** The column after the last one (1-indexed). Falls back to column + 1 if not set. */
   endColumn?: number;
 
   /** Severity of the message */

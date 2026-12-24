@@ -41,6 +41,7 @@ import { parse as parseSource } from "./frontend/parser.js";
 import { markGlobalScopeDots } from "./frontend/global-scope-operator.js";
 import {
   multilineLiteralErrors,
+  endOfText,
   toCompileErrors,
   pragmaWarnings,
 } from "./frontend/parse-errors.js";
@@ -77,7 +78,10 @@ import {
 } from "./backend/codegen.js";
 import {
   generateDebugTable,
+  retainedGlobalsOf,
   type DebugMapV2,
+  type DebugTableResult,
+  type RetainedLibraryGlobal,
 } from "./backend/debug-table-gen.js";
 import { StdFunctionRegistry } from "./semantic/std-function-registry.js";
 import {
@@ -292,6 +296,7 @@ import {
   shortPragmaText,
   tokenize,
 } from "./frontend/lexer.js";
+import { movePlacesToIl, type ILFilePlaces } from "./il/il-positions.js";
 import { loneCrAsLf } from "./frontend/source-scanner.js";
 import {
   applyConditionalPragmas,
@@ -1826,8 +1831,8 @@ function prepareFile(
   stopsOnError: boolean;
   /** Every error is one of an IL body. */
   onlyIlErrors: boolean;
-  /** The text before IL→ST, when the file has IL: positions moved to IL read it. */
-  ilText?: string;
+  /** Where the IL bodies lie and the text before IL→ST, when the file has IL. */
+  ilPlaces?: ILFilePlaces;
   /** IL operands in the generated ST and the IL positions naming them. */
   operandOrigins: NonNullable<
     ReturnType<typeof transpileILSource>["operandOrigins"]
@@ -1850,7 +1855,7 @@ function prepareFile(
     );
     out = pragmaResult.text;
     if (pragmaResult.errors.length > 0) {
-      errors.push(...toCompileErrors(pragmaResult.errors, fileName));
+      errors.push(...toCompileErrors(pragmaResult.errors, fileName, text));
       stopsOnError = true;
     }
   }
@@ -1873,9 +1878,12 @@ function prepareFile(
       errors.push(entry);
     }
     for (const { text: pragma, line, column } of ilResult.pragmas ?? []) {
+      const end = endOfText(pragma, line, column);
       const at = {
         line,
         column,
+        ...(end.line > line ? { endLine: end.line } : {}),
+        endColumn: end.column,
         ...(fileName !== undefined ? { file: fileName } : {}),
       };
       if (isConditionalPragma(pragma)) {
@@ -1910,7 +1918,15 @@ function prepareFile(
     stopsOnError,
     onlyIlErrors: pragmaErrors === 0,
     operandOrigins,
-    ...(ilResult.hasIL ? { ilText: loneCrAsLf(beforeIl) } : {}),
+    ...(ilResult.hasIL
+      ? {
+          ilPlaces: {
+            bodies: ilResult.bodyRanges ?? [],
+            origins: operandOrigins,
+            source: loneCrAsLf(beforeIl),
+          },
+        }
+      : {}),
   };
 }
 
@@ -1947,9 +1963,13 @@ function moveToIlOperands(
         d.column < x.column + x.length,
     );
     if (o === undefined) continue;
+    const from = d.column;
     d.line = o.ilLine;
     d.column =
-      o.operator === true ? o.ilColumn : o.ilColumn + (d.column - o.column);
+      o.operator === true ? o.ilColumn : o.ilColumn + (from - o.column);
+    if (d.endColumn !== undefined && d.endLine === undefined) {
+      d.endColumn += d.column - from;
+    }
     const key = `${d.file ?? primaryFile}\u0000${d.line}:${d.column}\u0000${d.message}`;
     if (seen.has(key)) repeated.add(d);
     seen.add(key);
@@ -2333,6 +2353,8 @@ interface PipelineResult {
   stringDefaultLength: number;
   /** IL operand origins by file, for diagnostics found after analysis (set once analysis ran). */
   ilOrigins?: OperandOrigins;
+  /** The IL bodies of each file, to move the places of `ast` to them. */
+  ilByFile?: ReadonlyMap<string, ILFilePlaces>;
   /** Bundled declarations a user library replaces incompatibly (see override-library.ts). */
   blockedOverrides?: ReadonlyMap<string, OverrideMismatch>;
   /** Multi-library group ownership assigned before analysis and codegen. */
@@ -2492,8 +2514,8 @@ function runPipeline(
   let effectiveSource = source;
   /** File name → its IL operands in the generated ST. */
   const ilOrigins: OperandOrigins = new Map();
-  /** File name → its text as written where it differs from the parsed one (IL bodies). */
-  const writtenByFile = new Map<string, string>();
+  /** File name → its IL bodies, with its text as written: the parsed one differs. */
+  const ilByFile = new Map<string, ILFilePlaces>();
   /** File name → its lexer and parse errors, and those of its IL bodies. */
   const parseErrorsByFile = new Map<string, CompileError[]>();
   /** Whether an IL body in error is only parsed on to learn what is unused. */
@@ -2539,8 +2561,8 @@ function runPipeline(
         prepared.operandOrigins,
       );
     }
-    if (prepared.ilText !== undefined) {
-      writtenByFile.set(mergedOptions.fileName ?? "main.st", prepared.ilText);
+    if (prepared.ilPlaces !== undefined) {
+      ilByFile.set(mergedOptions.fileName ?? "main.st", prepared.ilPlaces);
     }
     warnings.push(...prepared.warnings);
     const own = syntaxErrorsOf(prepared, mergedOptions.fileName ?? "main.st");
@@ -2670,6 +2692,7 @@ function runPipeline(
     const parseErrors = toCompileErrors(
       parseResult.errors,
       mergedOptions.fileName,
+      effectiveSource,
     );
     moveToIlOperands(
       parseErrors,
@@ -2794,8 +2817,8 @@ function runPipeline(
         if (prepared.operandOrigins.length > 0) {
           ilOrigins.set(addlSource.fileName, prepared.operandOrigins);
         }
-        if (prepared.ilText !== undefined) {
-          writtenByFile.set(addlSource.fileName, prepared.ilText);
+        if (prepared.ilPlaces !== undefined) {
+          ilByFile.set(addlSource.fileName, prepared.ilPlaces);
         }
         warnings.push(...prepared.warnings);
         const own = syntaxErrorsOf(prepared, addlSource.fileName);
@@ -2830,6 +2853,7 @@ function runPipeline(
           const parseErrors = toCompileErrors(
             addlParseResult.errors,
             addlSource.fileName,
+            effectiveAddlSource,
           );
           moveToIlOperands(parseErrors, ilOrigins, primaryFileName);
           errors.push(...addPragmaHint(parseErrors, pragmaHint));
@@ -4205,7 +4229,8 @@ function runPipeline(
     const given = givenSources(source, mergedOptions);
     annotateErrorsWithPouContext(errors, ast, given);
     annotateErrorsWithPouContext(warnings, ast, given);
-    const written = new Map([...sourcesByFile, ...writtenByFile]);
+    const written = new Map(sourcesByFile);
+    for (const [file, { source: text }] of ilByFile) written.set(file, text);
     respellDiagnostics(errors, spellingsOf(ast), written, primaryFile);
     respellDiagnostics(warnings, spellingsOf(ast), written, primaryFile);
   }
@@ -4238,6 +4263,7 @@ function runPipeline(
     stringByteIndex,
     stringDefaultLength,
     ilOrigins,
+    ilByFile,
     blockedOverrides: overridden.blocked,
     ...(groupOwnership !== undefined
       ? { libraryOwnership: groupOwnership }
@@ -4749,66 +4775,19 @@ function compileOnce(
   // return the primary compile output; the debug artifacts are just omitted.
   let debugTableCpp: string | undefined;
   let debugMap: DebugMapV2 | undefined;
-  if (pipeline.projectModel && pipeline.symbolTables) {
-    const ast = pipeline.ast;
-    const projectModel = pipeline.projectModel;
-    const symbolTables = pipeline.symbolTables;
-    const dbg = withGlobalCppNames(globalCppNamesOf(ast), () =>
-      generateDebugTable(ast, projectModel, symbolTables, {
-        md5: pipeline.mergedOptions.md5 ?? "",
-        stringDefaultLength: pipeline.stringDefaultLength,
-        primaryFile: pipeline.mergedOptions.fileName ?? "main.st",
-        libraryGlobals: codeResult.retainedLibraryGlobals ?? [],
-        ...(pipeline.mergedOptions.globalConstants !== undefined
-          ? { globalConstants: pipeline.mergedOptions.globalConstants }
-          : {}),
-      }),
-    );
+  const ast = pipeline.ast;
+  const dbg = withGlobalCppNames(globalCppNamesOf(ast), () =>
+    debugTableOf(pipeline, ast, codeResult.retainedLibraryGlobals ?? []),
+  );
+  if (dbg !== undefined) {
     debugTableCpp = dbg.debugTableCpp;
     debugMap = dbg.debugMap;
-
-    const warnLeftOut = (
-      items: ReturnType<typeof generateDebugTable>["skipped"],
-      what: string,
-    ): void => {
-      const found = items.map(
-        ({ path, reason, span }): CompileError => ({
-          message: withDeclaredNames(
-            `${path} ${what}: ${reason}`,
-            pouDisplayNames,
-          ),
-          line: span?.startLine ?? 0,
-          column: span?.startCol ?? 0,
-          severity: "warning",
-          ...(span?.file ? { file: span.file } : {}),
-        }),
-      );
-      annotateErrorsWithPouContext(
-        found,
-        ast,
-        givenSources(source, pipeline.mergedOptions),
-      );
-      pipeline.warnings.push(...found);
-    };
-
-    // A RETAIN the walk could not follow all the way down is a WARNING, not an
-    // error. The program still builds and its visible surface is still
-    // retained; refusing would strand anyone using a third-party .stlib they
-    // have no way to rebuild. But the retain is partial, and a partial retain
-    // nobody is told about is a fault discovered after a power cycle with
-    // nothing in the build to point at — so it is said, every build.
-    warnLeftOut(dbg.incomplete, "is retained in part");
-
-    // A leaf the walk could not register is not debuggable: it is absent from
-    // the debugger's watch list and from anything built on the debug table,
-    // OPC-UA included. That was silent — `skipped` was collected and dropped —
-    // so a variable simply was not there, with nothing in the build to say why
-    // or which. Same reasoning as `incomplete` above: the program still builds,
-    // but a drop nobody is told about is found later, at a debugger that shows
-    // nothing, with no thread back to the cause.
-    warnLeftOut(dbg.skipped, "is not debuggable");
+    pipeline.warnings.push(
+      ...leftOutWarnings(dbg, pipeline, ast, source, pouDisplayNames),
+    );
   }
 
+  moveTreeToIl(pipeline);
   return {
     success: true,
     cppFiles: codeResult.cppFiles,
@@ -4856,6 +4835,102 @@ function compileOnce(
     ...(debugTableCpp !== undefined ? { debugTableCpp } : {}),
     ...(debugMap !== undefined ? { debugMap } : {}),
   };
+}
+
+/** The places of the tree handed out: those of the IL source in an IL body. */
+function moveTreeToIl({ ast, ilByFile, mergedOptions }: PipelineResult): void {
+  if (ast === undefined || ilByFile === undefined) return;
+  movePlacesToIl(ast, ilByFile, mergedOptions.fileName ?? "main.st");
+}
+
+/** The debug table of an analysed pipeline; undefined without its tables. */
+function debugTableOf(
+  {
+    projectModel,
+    symbolTables,
+    stringDefaultLength,
+    ...pipeline
+  }: PipelineResult,
+  ast: CompilationUnit,
+  libraryGlobals: RetainedLibraryGlobal[],
+  leftOutOnly = false,
+): DebugTableResult | undefined {
+  if (projectModel === undefined || symbolTables === undefined) {
+    return undefined;
+  }
+  const { md5, fileName, globalConstants } = pipeline.mergedOptions;
+  return generateDebugTable(ast, projectModel, symbolTables, {
+    md5: md5 ?? "",
+    stringDefaultLength,
+    primaryFile: fileName ?? "main.st",
+    libraryGlobals,
+    leftOutOnly,
+    ...(globalConstants !== undefined ? { globalConstants } : {}),
+  });
+}
+
+/**
+ * The warnings for what `dbg` leaves out: a RETAIN not followed all the way
+ * down, and a variable the debugger and OPC UA do not show. The program still
+ * builds, so neither is an error.
+ */
+function leftOutWarnings(
+  dbg: DebugTableResult,
+  pipeline: PipelineResult,
+  ast: CompilationUnit,
+  source: string,
+  displayNames: ReadonlyMap<string, string>,
+): CompileError[] {
+  const warningsOf = (
+    items: DebugTableResult["skipped"],
+    what: string,
+  ): CompileError[] =>
+    items.map(({ path, reason, span }) => ({
+      message: withDeclaredNames(`${path} ${what}: ${reason}`, displayNames),
+      line: span?.startLine ?? 0,
+      column: span?.startCol ?? 0,
+      severity: "warning",
+      ...(span?.file ? { file: span.file } : {}),
+    }));
+  const found = [
+    ...warningsOf(dbg.incomplete, "is retained in part"),
+    ...warningsOf(dbg.skipped, "is not debuggable"),
+  ];
+  annotateErrorsWithPouContext(
+    found,
+    ast,
+    givenSources(source, pipeline.mergedOptions),
+  );
+  return found;
+}
+
+/** The warnings of {@link leftOutWarnings} a build of `pipeline` gives, without generating its code. */
+function leftOutOfAnalysis(
+  pipeline: PipelineResult,
+  ast: CompilationUnit,
+  source: string,
+): CompileError[] {
+  const reachable = collectUsedSymbols(
+    ast,
+    pipeline.allArchives,
+    pipeline.mergedOptions.isTestBuild ?? false,
+    pipeline.blockedOverrides,
+    pipeline.fbInit,
+  );
+  const dbg = debugTableOf(
+    pipeline,
+    ast,
+    inDependencyOrder(pipeline.allArchives).flatMap((archive) =>
+      retainedGlobalsOf(
+        archive,
+        reachable.get(archive.manifest.name) ?? new Set(),
+      ),
+    ),
+    true,
+  );
+  return dbg === undefined
+    ? []
+    : leftOutWarnings(dbg, pipeline, ast, source, new Map());
 }
 
 /**
@@ -5169,7 +5244,17 @@ function analyzeOnce(
     attributeLibraryGroupDiagnostics(racy, pipeline.libraryOwnership);
     pipeline.warnings.push(...racy);
   }
+  if (pipeline.errors.length === 0 && pipeline.ast !== undefined) {
+    try {
+      pipeline.warnings.push(
+        ...leftOutOfAnalysis(pipeline, pipeline.ast, source),
+      );
+    } catch {
+      // A debug table that cannot be made adds nothing the analysis can report
+    }
+  }
 
+  moveTreeToIl(pipeline);
   return {
     ...(pipeline.ast ? { ast: pipeline.ast } : {}),
     ...(pipeline.symbolTables ? { symbolTables: pipeline.symbolTables } : {}),
@@ -5201,7 +5286,7 @@ export function parse(source: string): {
   if (parseResult.errors.length > 0) {
     errors.push(
       ...addPragmaHint(
-        toCompileErrors(parseResult.errors),
+        toCompileErrors(parseResult.errors, undefined, source),
         conditionalPragmaHint(resolveDialect({})),
       ),
     );
@@ -5253,7 +5338,10 @@ export function resolveConditionalPragmas(
   validatePragmaDefines(pragmaDefines);
   const defines = new Map(Object.entries(pragmaDefines ?? {}));
   const result = applyConditionalPragmas(source, defines, tokenize);
-  return { text: result.text, errors: toCompileErrors(result.errors) };
+  return {
+    text: result.text,
+    errors: toCompileErrors(result.errors, undefined, source),
+  };
 }
 
 export {

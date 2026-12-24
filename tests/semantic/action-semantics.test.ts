@@ -75,8 +75,8 @@ ACTION Nowhere.Act
 END_ACTION
 `;
     expect(lines(compile(src))).toEqual([
-      "4:1: ACTION F.ACT: F is not a PROGRAM or FUNCTION_BLOCK of this program",
-      "7:1: ACTION NOWHERE.ACT: NOWHERE is not a PROGRAM or FUNCTION_BLOCK of this program",
+      "4:1: ACTION F.Act: F is not a PROGRAM or FUNCTION_BLOCK of this program",
+      "7:1: ACTION Nowhere.Act: Nowhere is not a PROGRAM or FUNCTION_BLOCK of this program",
     ]);
   });
 

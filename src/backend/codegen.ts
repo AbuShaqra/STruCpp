@@ -181,11 +181,11 @@ import {
   libraryFunctionDeclaration,
   libraryMethodDeclarations,
 } from "../library/library-methods.js";
-import type { RetainedLibraryGlobal } from "./debug-table-gen.js";
 import {
-  buildLibraryTypeDefinition,
-  libraryGlobalType,
-} from "../library/library-loader.js";
+  retainedGlobalsOf,
+  type RetainedLibraryGlobal,
+} from "./debug-table-gen.js";
+import { buildLibraryTypeDefinition } from "../library/library-loader.js";
 import {
   headerSubrangeBoundTexts,
   headerBoundValue,
@@ -4457,15 +4457,7 @@ export class CodeGenerator {
           }
         : {}),
       retainedLibraryGlobals: this.libraryEmissions.flatMap(
-        ({ archive: { manifest }, reachable }) =>
-          (manifest.globals ?? [])
-            .filter((g) => g.retain === true && reachable.has(g.name))
-            .map((g) => ({
-              library: manifest.name,
-              name: g.name,
-              cppName: g.cppName ?? g.name,
-              type: libraryGlobalType(g, manifest.stringDefaultLength),
-            })),
+        ({ archive, reachable }) => retainedGlobalsOf(archive, reachable),
       ),
       cppFiles,
       // Legacy concatenation — preserves the historical single-blob

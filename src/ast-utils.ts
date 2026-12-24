@@ -221,24 +221,61 @@ function queryChildren(node: ASTNode): ASTNode[] {
   }
 }
 
-/** The nodes at a position, outermost first; the unit is left out, as its span is its first file's. */
+/** Whether `a` spans less than `b`. */
+function isNarrower(
+  { sourceSpan: a }: ASTNode,
+  { sourceSpan: b }: ASTNode,
+): boolean {
+  const lines = a.endLine - a.startLine - (b.endLine - b.startLine);
+  return lines !== 0
+    ? lines < 0
+    : a.endCol - a.startCol < b.endCol - b.startCol;
+}
+
+/**
+ * The nodes at a position, outermost first; the unit is left out, as its span
+ * is its first file's. Where two that lie side by side both hold it (the
+ * statements of an IL body share an operand), the way to the narrowest node.
+ */
 function nodesAtPosition(
   ast: CompilationUnit,
   file: string,
   line: number,
   column: number,
 ): ASTNode[] {
-  const found: ASTNode[] = [];
-  const stack = queryChildren(ast).reverse();
-  while (stack.length > 0) {
-    const node = stack.pop();
-    // A part the parser could not recover (`IF := 1;`) is missing.
-    if (node === undefined || node === null) continue;
-    if (!containsPosition(node, file, line, column)) continue;
-    found.push(node);
-    stack.push(...queryChildren(node).reverse());
+  let best: ASTNode[] = [];
+  /** A node and the ones that hold it, inside out. */
+  interface Way {
+    node: ASTNode;
+    from: Way | undefined;
   }
-  return found;
+  const childrenAt = (parent: ASTNode, from: Way | undefined): Way[] =>
+    queryChildren(parent)
+      .filter(
+        // A part the parser could not recover (`IF := 1;`) is missing.
+        (node) =>
+          node !== undefined &&
+          node !== null &&
+          containsPosition(node, file, line, column),
+      )
+      .map((node) => ({ node, from }));
+  const stack = childrenAt(ast, undefined).reverse();
+  while (stack.length > 0) {
+    const way = stack.pop()!;
+    const inner = childrenAt(way.node, way);
+    if (inner.length > 0) {
+      stack.push(...inner.reverse());
+      continue;
+    }
+    const last = best.at(-1);
+    if (last !== undefined && isNarrower(last, way.node)) continue;
+    best = [];
+    for (let at: Way | undefined = way; at !== undefined; at = at.from) {
+      best.push(at.node);
+    }
+    best.reverse();
+  }
+  return best;
 }
 
 /** The name of a value or a base at a position. */
@@ -371,6 +408,19 @@ function nameOfNode(
   );
 }
 
+/** Drop from `refs` a second use at one place: `IN tmr` of IL writes and calls `tmr`. */
+function dropRepeated(refs: ASTNode[]): void {
+  const seen = new Set<string>();
+  const kept = refs.filter(({ kind, sourceSpan: s }) => {
+    if (kind !== "VariableExpression" && kind !== "FunctionCallExpression") {
+      return true;
+    }
+    const key = `${s.file}\u0000${s.startLine}:${s.startCol}`;
+    return !seen.has(key) && seen.add(key) !== undefined;
+  });
+  if (kept.length < refs.length) refs.splice(0, refs.length, ...kept);
+}
+
 /** Roles of a name that belongs to something else than the scope it is written in. */
 const FOREIGN_ROLES: ReadonlySet<NameRole> = new Set(["member", "argument"]);
 
@@ -422,6 +472,7 @@ export function collectReferences(
   }
 
   visit(ast, undefined);
+  dropRepeated(refs);
 
   const names = sourceNames(ast).filter((n) => n.name === upperName);
   if (names.length === 0) return refs;

@@ -918,7 +918,7 @@ VAR r : ARRAY[0..0] OF DINT; x : ST_H; END_VAR
 ;
 END_PROGRAM
 `,
-    errors: ["'FBI' has no FB_init input 'ZZ'", "Undeclared variable 'qq'"],
+    errors: ["'FBI' has no FB_init input 'zz'", "Undeclared variable 'qq'"],
   },
   {
     name: "FB_init in a STRUCT: off",

@@ -61,6 +61,8 @@ import {
 import { globalCppName } from "./global-naming.js";
 import { bitPlaceOf, bitRunMemberName } from "./bit-runs.js";
 import type { SourceSpan } from "../types.js";
+import { libraryGlobalType } from "../library/library-loader.js";
+import type { StlibArchive } from "../library/library-manifest.js";
 
 // ---------------------------------------------------------------------------
 // Type tags — MUST match TypeTag enum in runtime/include/debug_dispatch.hpp.
@@ -455,6 +457,8 @@ export interface DebugTableGenOptions {
   primaryFile?: string;
   /** The emitted libraries' RETAIN globals, listed after the unit's own. */
   libraryGlobals?: readonly RetainedLibraryGlobal[];
+  /** Only `skipped` and `incomplete` are wanted: two elements stand for all of an array. */
+  leftOutOnly?: boolean;
 }
 
 /** A RETAIN global of a library the program emits. */
@@ -465,6 +469,21 @@ export interface RetainedLibraryGlobal {
   type: TypeReference;
 }
 
+/** The RETAIN globals of library `archive` among its `reachable` declarations. */
+export function retainedGlobalsOf(
+  { manifest }: StlibArchive,
+  reachable: ReadonlySet<string>,
+): RetainedLibraryGlobal[] {
+  return (manifest.globals ?? [])
+    .filter((g) => g.retain === true && reachable.has(g.name))
+    .map((g) => ({
+      library: manifest.name,
+      name: g.name,
+      cppName: g.cppName ?? g.name,
+      type: libraryGlobalType(g, manifest.stringDefaultLength),
+    }));
+}
+
 const DEFAULTS: Required<
   Omit<
     DebugTableGenOptions,
@@ -472,6 +491,7 @@ const DEFAULTS: Required<
     | "stringDefaultLength"
     | "globalConstants"
     | "primaryFile"
+    | "leftOutOnly"
     | "libraryGlobals"
   >
 > = {
@@ -920,6 +940,7 @@ export function generateDebugTable(
       );
       return;
     }
+    if (opts.leftOutOnly === true) return;
     for (let i = 0; i < size; i++) {
       // The first byte stands for the layout of the whole UNION
       leafValues = i === 0 ? layoutText(typeRef) : undefined;
@@ -1810,7 +1831,9 @@ export function generateDebugTable(
       return;
     }
     const { start, end } = dims[dimIdx]!;
-    for (let i = start; i <= end; i++) {
+    // Two elements leave out what all do: collapseElementSkips writes `[*]`
+    const last = opts.leftOutOnly === true ? Math.min(end, start + 1) : end;
+    for (let i = start; i <= last; i++) {
       walkArrayDims(
         `${path}[${i}]`,
         cppExpr,

@@ -115,8 +115,11 @@ With `--json`, stdout carries exactly one JSON document, also for exit code 2:
 - `files` lists the inputs as given.
 - Each diagnostic has `file` (`null` when the diagnostic has no file), `line`, `column` (1-based;
   `0` when there is no position), `severity` (`error` or `warning`) and `message`. When known it also
-  has `endLine`, `endColumn`, `code`, `suggestion` and the POU context fields `pouName`, `pouKind`,
-  `section`, `bodyLine` and `variableName`.
+  has `endLine`, `endColumn` (the column after the last one), `code`, `suggestion` and the POU context fields
+  `pouName`, `pouKind`, `memberName`, `memberKind`, `section`, `bodyLine` and `variableName`.
+- `memberName` is the METHOD, ACTION or PROPERTY of the POU that holds the diagnostic, in upper case, and
+  `memberKind` is `METHOD`, `ACTION`, `GET` or `SET` (the accessor of a PROPERTY). With them, `section` and
+  `bodyLine` are those of the member, not of the POU.
 - For exit code 2 the one diagnostic is the reason, with `line` and `column` 0.
 
 The check runs analysis only. A program that passes it can still fail later: in C++ code generation
@@ -124,7 +127,8 @@ or in `g++` (for example an interface-typed `VAR_INPUT` today).
 
 The check gives the warning a build gives for a VAR_IN_OUT bound to, or an address taken of, a shared
 CONFIGURATION global when tasks may run at the same time: the program has more than one task, or
-`--cxx-flags` defines `STRUCPP_THREADED`.
+`--cxx-flags` defines `STRUCPP_THREADED`. It also gives a build's warnings for a variable of a program
+instance or a global that the debugger cannot show (`is not debuggable`) or that `RETAIN` keeps only in part.
 
 ### Build
 

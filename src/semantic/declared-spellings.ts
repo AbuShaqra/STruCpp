@@ -598,6 +598,9 @@ const BARE_NAME_PARTS: readonly RegExp[] = [
   /, which the ([A-Za-z_][A-Za-z0-9_]*) input '[^'\n]*' cannot take(?:; pass its address: (.+))?$/d,
   MISSING_INPUTS,
   /^'(?:SEL|MUX)' mixes (.+?); a selection of an instance takes/d,
+  /^([A-Za-z_][A-Za-z0-9_]*) has no input or output named /d,
+  /^PROGRAM ([A-Za-z_][A-Za-z0-9_]*) has no method or action '/d,
+  /^'[^'\n]+' is not a value of enumeration ([A-Za-z_][A-Za-z0-9_]*)/d,
 ];
 
 /** The bounds, STRING length and element type name of ARRAY types in a message, quoted or not. */
@@ -680,6 +683,60 @@ const NAMED_AT_POSITION = [
   /' is a REFERENCE TO: assigning /,
   /^MOCK_FUNCTION replaces a FUNCTION /,
 ];
+
+/**
+ * Messages with a name (each group) that nothing declares as what it is used
+ * for: spelled as written there, whatever another declaration of it says.
+ */
+const UNDECLARED_NAMES: readonly RegExp[] = [
+  / has no (?:parameter named|FB_init input) '([A-Za-z_][A-Za-z0-9_]*)'/d,
+  / has no method (?:or action )?'([A-Za-z_][A-Za-z0-9_]*)'/d,
+  / has no input or output named '?([A-Za-z_][A-Za-z0-9_]*)/d,
+  /^Cannot call method '([A-Za-z_][A-Za-z0-9_]*)' on /d,
+  /^ACTION ([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*): ([A-Za-z_][A-Za-z0-9_]*) is not a PROGRAM or /d,
+  /^'([A-Za-z_][A-Za-z0-9_]*)' is not a value of enumeration /d,
+];
+
+/** The constant a STRING length or an ARRAY bound names (each group): as declared, else as written. */
+const CONSTANT_NAMES: readonly RegExp[] = [
+  /^The length of W?STRING\(([A-Za-z_][A-Za-z0-9_]*)\) must be .*?(?:'([A-Za-z_][A-Za-z0-9_]*)'|$)/d,
+  /^The (?:length of a STRING|bounds of an ARRAY) must be .*?: '([A-Za-z_][A-Za-z0-9_]*)' is not a constant$/d,
+];
+
+/** `message` with each group of `match` that is all upper case replaced by `spelled` of it. */
+function withGroups(
+  message: string,
+  match: RegExpExecArray,
+  spelled: (upper: string) => string,
+): string {
+  let out = "";
+  let from = 0;
+  for (const range of match.indices?.slice(1) ?? []) {
+    if (range === undefined) continue;
+    const name = message.slice(range[0], range[1]);
+    out += message.slice(from, range[0]);
+    out += name === name.toUpperCase() ? spelled(name) : name;
+    from = range[1];
+  }
+  return out + message.slice(from);
+}
+
+/** Stands for a name in a message while its other names are respelled. */
+const HELD_NAME = "\u0001";
+
+function firstMatch(
+  patterns: readonly RegExp[],
+  message: string,
+): RegExpExecArray | undefined {
+  for (const re of patterns) {
+    const match = re.exec(message);
+    if (match !== null) return match;
+  }
+  return undefined;
+}
+
+/** How many lines past a diagnostic's a name of it is looked for. */
+const NAME_LINES = 32;
 
 /** Messages reported at a METHOD's name whose first quoted name is that METHOD. */
 const METHOD_AT_POSITION =
@@ -787,6 +844,25 @@ function writtenBefore(
   return found !== undefined
     ? line.text.slice(found, found + upper.length)
     : undefined;
+}
+
+/**
+ * The spelling of `upper` as written at a diagnostic, or on a later line of
+ * what it is about (`inst(` and the argument below it).
+ */
+function writtenFrom(
+  upper: string,
+  lines: SourceLines,
+  file: string,
+  d: CompileError,
+): string | undefined {
+  const here = writtenOnLine(upper, lines.line(file, d.line), d.column);
+  if (here !== undefined) return here;
+  for (let i = d.line + 1; i <= d.line + NAME_LINES; i++) {
+    const found = writtenOnLine(upper, lines.line(file, i), 1);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 /** `text` with comments, pragmas and quoted strings blanked, keeping UTF-16 offsets and line breaks. */
@@ -957,8 +1033,21 @@ export function respellDiagnostics(
   respellBundledForms(diagnostics);
   displayDirectAddresses(diagnostics);
   const lines = sources !== undefined ? new SourceLines(sources) : undefined;
+  /** The undeclared names of each message, held out of it as {@link HELD_NAME}. */
+  const held = new Map<CompileError, string[]>();
   for (const d of diagnostics) {
     const file = d.file ?? defaultFile;
+    if (lines !== undefined && file !== undefined) {
+      const match = firstMatch(UNDECLARED_NAMES, d.message);
+      if (match !== undefined) {
+        const names: string[] = [];
+        d.message = withGroups(d.message, match, (upper) => {
+          names.push(writtenFrom(upper, lines, file, d) ?? upper);
+          return HELD_NAME;
+        });
+        held.set(d, names);
+      }
+    }
     if (/identifier `[A-Za-z_]/.test(d.message)) {
       // A parse error echoes tokens: the one at its position, and the one before it
       const at = file !== undefined ? lines?.line(file, d.line) : undefined;
@@ -1023,6 +1112,15 @@ export function respellDiagnostics(
       }
       return context?.librarySpelling?.(upper);
     };
+    const constant = firstMatch(CONSTANT_NAMES, d.message);
+    if (constant !== undefined && lines !== undefined && file !== undefined) {
+      d.message = withGroups(
+        d.message,
+        constant,
+        (upper) =>
+          declaredOf(upper) ?? writtenFrom(upper, lines, file, d) ?? upper,
+      );
+    }
     /** `member` as the library POU or standard function `pou` spells it. */
     const memberOf = (pou: string, member: string): string | undefined => {
       const upper = pou.toUpperCase();
@@ -1155,5 +1253,8 @@ export function respellDiagnostics(
         d.message = `METHOD '${written}'${d.message.slice(method[0].length)}`;
       }
     }
+  }
+  for (const [d, names] of held) {
+    d.message = d.message.replaceAll(HELD_NAME, () => names.shift() ?? "");
   }
 }

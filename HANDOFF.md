@@ -720,6 +720,8 @@ This file is the summary; that file is the detail.
   - 31D: a REAL stored through an alias, a pointer or a list saturates as in a plain store; a default holds what its constant holds after its own store.
   - 32A: `--dialect iec-3` with the TwinCAT features is not the TwinCAT set: tests take `tests/support/twincat-profile.ts`. A ULINT divided by a named signed constant that is not negative goes by value,
     in the TwinCAT set as LINT with a warning (TwinCAT 4026.29, Probe153: `ul / kt`, `ul MOD kt`, `ul / (kt * 2)`; only the literal `ul / 10` stays unsigned).
+- **34A merged (branch `wip/merge-clean`, not merged):** the tree of an IL body has the IL's positions (`il-positions.ts`), a parse error has `endLine` and `endColumn`, messages show names as declared (`declared-spellings.ts`), and
+  `--check` gives the "is not debuggable" and "is retained in part" warnings of a build. Two TYPEs, POUs or INTERFACEs of one name are ordered by file name and place; two VAR_GLOBALs and a TYPE holding itself still depend on the order of the files.
 - **29D and 33A merged (branch `wip/merge-clean`, not merged):** what they left is package 40C.
   - 29D: switches `bit_conversions_by_value` (REAL_TO_DWORD and the like convert the value; without it they copy the bits, Table 24) and `no_first_falling_edge` (F_TRIG starts with M TRUE), both in the default and the TwinCAT set.
     A library keeps the form it was compiled with. The names in the default of an unused TYPE are checked; impossible dates in CONCAT_DATE and the like warn (`calendar-parts.ts`).
