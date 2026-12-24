@@ -470,6 +470,18 @@ function inheritMembers(
   for (const el of missing) inheritedMembers.add(el);
 }
 
+/** Give `copy`, `unit` with the `inlineTypes` of a test file, what the passes here know of `unit`. */
+export function shareTypeShapes(
+  unit: CompilationUnit,
+  copy: CompilationUnit,
+  inlineTypes: readonly TypeDeclaration[],
+): void {
+  const known = unitShapes.get(unit);
+  if (known !== undefined) {
+    unitShapes.set(copy, withInlineArrays(known, inlineTypes));
+  }
+}
+
 /**
  * Complete `list`, stored into an ARRAY of type `type` by a statement or an
  * argument, as a declaration's list is: true when it takes a default.

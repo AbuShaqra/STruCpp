@@ -535,11 +535,10 @@ This file is the summary; that file is the detail.
     aliases, subranges and enumerations work. Open: a located CONSTANT fails in g++; without `enum_integer_ops`, FOR over an enumeration also says "Cannot assign E to E".
   - **8A enumerations and subranges:** every store into a subrange is checked (outputs, in/outs, inherited members of a library's block too) and a constant outside it is an
     error; `subrange-values.ts` holds the one constant folding (`foldIntegerConstant`); a POINTER TO an enumeration moves as any other pointer; `x.Bb` of a
-    variable x of an enumeration is refused; a library declaration is renamed wherever a variable hides it (`hiddenDeclarationRenames`, `library_namespaces` on). The
-    worker's final report is missing; the related suites were run here at the merge.
+    variable x of an enumeration is refused; a library declaration is renamed wherever a variable hides it (`hiddenDeclarationRenames`, `library_namespaces` on).
   - **7B configurations:** a duplicate CONFIGURATION or program instance is an error; a second CONFIGURATION warns that it is outside the debug table and `--build`;
     a RESOURCE without a TASK builds (a default task runs it); instances of one name in two RESOURCEs get C++ members of their own; a program's constructor takes the
-    globals it reads. The worker's final report is missing: it stopped after its last commit, and the related suites were run here at the merge.
+    globals it reads.
   - **6C object-oriented forms that reached g++:** `itf = fb` and `=` of two unrelated interfaces are errors now (#587 had accepted the first), as is an inherited PROTECTED
     METHOD for an interface (not measured in TwinCAT). The address of a PROPERTY's value has one check, `refusePropertyStorage`, which asks `refusePropertyAddress` first.
     Open: an interface input keeps a returned instance after the call (`h(it := FF()); h.R();` crashes: use after scope); a PRIVATE PROPERTY is taken for an
@@ -548,6 +547,33 @@ This file is the summary; that file is the detail.
   - **3C names in libraries:** a library's INTERFACE and a global that two libraries or the sources declare too can be qualified (`LB.N`, before: refused), also in a
     library compile that uses a non-first library's declaration: such an archive has formatVersion 5. A bare `RESET` in a block extending CTU is the input where only
     a variable can stand. Left: a block with an inherited member named as a TYPE of its library is still refused beside another library's X.
+  - **1C initial values:** calls in initializer lists are typed; ARRAY members are padded in every rank; a STRUCT field default may need a global or call a FUNCTION of
+    its library; a REFERENCE TO member or element of a list is bound. Open: ADR of an unbound REFERENCE TO (0 or an error: one TwinCAT measurement decides).
+  - **1G start-up order:** a library records which of its instances its code reads before their FB_init (rebuild libraries); a store with a variable index warns; with
+    `fb_init` off a library's FB_init warns. Left: FB_exit on `__DELETE` needs a switch of its own.
+  - **11A function values:** `d / ud` and MOD of mixed signs are signed (`divideAs`), NEG is the unary minus, long durations wrap without undefined behaviour,
+    MUX clamps a wide selector. `ABS(-u)` and ABS of such a division are signed in every set (measured), ABS of an unsigned difference is unsigned with `unsigned_abs`.
+    TwinCAT divides `ud / -1` unsigned (0); here it goes by value. Open: `ud + d` and `ud * -1` into a LINT go by the operand order.
+  - **9A strings:** LEN and FIND are signed, `s[i]` counts from 1 or 0 on every path, REAL and LREAL texts read back as the value, TO_STRING keeps more than 254.
+  - **10B arrays and STRUCTs:** list literals, indices, defaults and operands of a wrong kind are refused by name (`refuseUnfitIndex`, `refuseStoredList`); an ARRAY[*] is
+    copied with a length check. Open: a parameter of a TYPE of an ARRAY[*] fails in g++ (package 2A has it), element lists written flat in 4 dimensions are refused.
+  - **11B function checks:** conversions without a meaning, BOOL beside a number in MAX, a REAL selector and a third input of NE are errors; `**` chains go from the left;
+    `NOT q => x` is taken. Open: `NOT q => x` needs a switch, off in the TwinCAT set (`Argument.negated`).
+  - **16C vendor forms:** new switches `chained_assignments`, `persistent_variables`, `address_words` (REF_LINK, `__XWORD`), `standard_parameter_names` and
+    `pou_header_semicolon`, on in the default and TwinCAT sets, off under `iec-3`; MEMCPY joins `memory_builtins`, enumeration arithmetic in a constant
+    `enum_integer_ops`. A `;` after a header with no declaration behind it is an empty statement and stays accepted under `iec-3` (Ed. 3 allows it). Open:
+    `INTERFACE I;` is a syntax error; `iec-standard-fb` does not compile with `--dialect iec-3` (its `CTU__WORD` names).
+  - **15A test framework, values:** SETUP and TEST variables are initialized in dependency order, integers in ASSERTs compare exactly, mocks take members of a
+    PROGRAM and list-qualified globals and an unknown mock target is an error, `--test-timeout <seconds>` names the test that hung. Open: a TYPE holding a PROGRAM
+    fails in g++ (two tests accept such a STRUCT: decide between refusing and reordering); a call through a NULL interface reports line 0; `--test-timeout` is not in
+    `docs/CLI.md`. The runtime headers must stay C++14 (`tests/integration/runtime-signatures.test.ts` checks it): 1C's `if constexpr` in `iec_struct.hpp` broke that, fixed here.
+  - **13B number checks:** AND, OR, XOR and NOT of a REAL, impossible dates (`D#2023-02-30`), duration units out of order or repeated and `REAL#` literals past
+    their range are errors; constant MOD and function calls are exact past DINT. The order of units rests on Beckhoff's help, not measured. Open: EXPT of two
+    integers is typed INT but gives an LREAL (`i MOD EXPT(2, 3)` fails in g++), `MAX(x, 100000 * 100000)` into a LINT wraps without a message.
+  - **6B object orientation:** SUPER without a base, members declared twice, a wrong kind of type or an alias in EXTENDS/IMPLEMENTS, an OVERRIDE with other
+    outputs, an ABSTRACT block that misses an interface's METHOD and a METHOD named without a call are clear errors. Merged before the worker's final report.
+  - **Speed:** `refuseInterfaceOperand` (from an earlier package) walked the left operand at each operator, so `compiler-size-limits-e2e` ran over 20 minutes and
+    held up every full run; it asks the operand's type first now (27 s). A check called per operator must not walk its operand.
   - **5A messages:** wording, line numbers of IL errors, names as declared, a missing bundled library is named.
 - **`__NEW` needs its attribute in TwinCAT mode (2026-12-24, the user's decision, branch `fix/cloud-packages`, not merged):** feature `dynamic_creation_attribute`, on in
   `dialects/twincat3.json` only, a refusing switch: `__NEW` of a FUNCTION_BLOCK, STRUCT or UNION of the sources without `{attribute 'enable_dynamic_creation'}` on that

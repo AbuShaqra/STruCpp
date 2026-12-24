@@ -124,6 +124,10 @@ export class STParser extends CstParser {
   public programDeclaration = this.RULE("programDeclaration", () => {
     this.CONSUME(tokens.PROGRAM);
     this.CONSUME(tokens.Identifier);
+    // A `;` after the header (feature pou_header_semicolon, checked in the analyzer)
+    this.OPTION9(() => {
+      this.CONSUME9(tokens.Semicolon);
+    });
     // VAR blocks, methods and actions interleaved (before body), as in a
     // FUNCTION_BLOCK; the analyzer refuses methods without the feature
     // program_methods. PROPERTY stays out of programs.
@@ -171,6 +175,9 @@ export class STParser extends CstParser {
       },
       { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
     ]);
+    this.OPTION9(() => {
+      this.CONSUME9(tokens.Semicolon);
+    });
     this.MANY(() => {
       this.SUBRULE(this.varBlock);
     });
@@ -218,6 +225,9 @@ export class STParser extends CstParser {
             });
           },
         });
+      });
+      this.OPTION9(() => {
+        this.CONSUME9(tokens.Semicolon);
       });
       // VAR blocks, methods, properties, actions interleaved (before body)
       this.MANY(() => {
@@ -354,6 +364,9 @@ export class STParser extends CstParser {
           { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
         ]);
       });
+      this.OPTION9(() => {
+        this.CONSUME9(tokens.Semicolon);
+      });
       // Optional VAR_INPUT blocks
       this.MANY(() => {
         this.SUBRULE(this.varBlock);
@@ -418,6 +431,9 @@ export class STParser extends CstParser {
         },
         { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
       ]);
+    });
+    this.OPTION9(() => {
+      this.CONSUME9(tokens.Semicolon);
     });
     // VAR blocks inside method
     this.MANY(() => {
@@ -788,7 +804,7 @@ export class STParser extends CstParser {
           // Anonymous subrange: `level : INT(0..100) := 50;`
           this.OPTION6({
             GATE: () =>
-              this.LA(1).tokenType === tokens.LParen && this.isSubrangeAhead(),
+              this.LA(1).tokenType === tokens.LParen && this.isSubrangeAhead(2),
             DEF: () => {
               this.CONSUME(tokens.LParen);
               this.SUBRULE(this.subrangeBounds);
@@ -1203,24 +1219,27 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Lookahead helper to detect if we're parsing a subrange (has ..)
+   * Lookahead for the `..` of a subrange. `first` is the first token of the
+   * bounds; a `..`, comma or `)` inside parentheses or brackets is skipped.
    */
-  private isSubrangeAhead(): boolean {
-    // Look ahead to see if there's a DoubleDot token before RParen or Comma
-    const MAX_LOOKAHEAD = 100;
-    for (let i = 1; i <= MAX_LOOKAHEAD; i++) {
-      const token = this.LA(i);
-      if (token === undefined || token.tokenType === tokens.RParen) {
-        return false;
-      }
-      if (token.tokenType === tokens.DoubleDot) {
-        return true;
-      }
-      if (token.tokenType === tokens.Comma) {
+  private isSubrangeAhead(first = 1): boolean {
+    let depth = 0;
+    for (let i = first; ; i++) {
+      const type = this.LA(i).tokenType;
+      if (type === tokens.LParen || type === tokens.LBracket) {
+        depth++;
+      } else if (type === tokens.RParen || type === tokens.RBracket) {
+        if (--depth < 0) return false;
+      } else if (type === tokens.DoubleDot) {
+        if (depth === 0) return true;
+      } else if (
+        type === tokens.Semicolon ||
+        type === EOF ||
+        (type === tokens.Comma && depth === 0)
+      ) {
         return false;
       }
     }
-    return false;
   }
 
   /**
@@ -1294,7 +1313,7 @@ export class STParser extends CstParser {
         ["POINTER", "REF_TO", "REFERENCE_TO"].every(
           (prefix) => type.children[prefix] === undefined,
         ) &&
-        this.isSubrangeAhead(),
+        this.isSubrangeAhead(2),
       DEF: () => {
         this.CONSUME(tokens.LParen);
         this.SUBRULE(this.subrangeBounds);
@@ -1407,7 +1426,7 @@ export class STParser extends CstParser {
         this.LA(2).tokenType !== tokens.RParen &&
         this.LA(3).tokenType !== tokens.Assign &&
         this.LA(3).tokenType !== tokens.Comma &&
-        !this.isSubrangeAhead(),
+        !this.isSubrangeAhead(2),
       DEF: () => {
         this.CONSUME7(tokens.LParen);
         this.SUBRULE(this.expression);
@@ -2008,6 +2027,15 @@ export class STParser extends CstParser {
     );
   }
 
+  /** `NOT q =>`: an output captured as its complement. */
+  private isNegatedOutputAhead(): boolean {
+    return (
+      this.LA(1).tokenType === tokens.NOT &&
+      this.isIdentifierOrKeywordToken(this.LA(2).tokenType) &&
+      this.LA(3).tokenType === tokens.OutputAssign
+    );
+  }
+
   private isIdentifierOrKeywordToken(tokenType: TokenType): boolean {
     return (
       tokenType === tokens.Identifier || CONTEXTUAL_KEYWORDS.has(tokenType)
@@ -2096,6 +2124,11 @@ export class STParser extends CstParser {
    * long label lists.
    */
   private isCaseLabelStart(): boolean {
+    // `MOD(7, 4)`: the operator's name as a function call
+    const callAt = (i: number): boolean =>
+      [tokens.MOD, tokens.AND, tokens.OR, tokens.XOR].includes(
+        this.LA(i).tokenType,
+      ) && this.LA(i + 1).tokenType === tokens.LParen;
     const la1Type = this.LA(1).tokenType;
     // Case labels must start with a value expression: integer literal,
     // identifier, contextual keyword, typed literal (INT#-7) or typed enum
@@ -2110,6 +2143,7 @@ export class STParser extends CstParser {
       la1Type !== tokens.WideStringLiteral &&
       la1Type !== tokens.TypedStringLiteral &&
       la1Type !== tokens.LParen &&
+      !callAt(1) &&
       !this.isIdentifierOrKeywordToken(la1Type)
     ) {
       return false;
@@ -2150,6 +2184,10 @@ export class STParser extends CstParser {
         continue;
       } else if (OPERATOR_KEYWORDS.has(t)) {
         if (needValue) {
+          if (callAt(i)) {
+            previousPrefix = undefined;
+            continue;
+          }
           if (t === tokens.AND_THEN || t === tokens.OR_ELSE) {
             needValue = false;
             previousPrefix = undefined;
@@ -3294,11 +3332,11 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Power expression
+   * Power expression: `a ** b ** c` is `(a ** b) ** c` (Ed. 3, Power_Expr)
    */
   public powerExpression = this.RULE("powerExpression", () => {
     this.SUBRULE(this.unaryExpression);
-    this.OPTION(() => {
+    this.MANY(() => {
       this.CONSUME(tokens.Power);
       this.SUBRULE2(this.unaryExpression);
     });
@@ -3799,13 +3837,18 @@ export class STParser extends CstParser {
 
   /**
    * Single argument (positional or named). A named argument may omit its
-   * value (`X := ,`, `Y => )`).
+   * value (`X := ,`, `Y => )`), and `NOT` may stand before an output's name.
    */
   public argument = this.RULE("argument", () => {
     this.OR([
       {
-        GATE: (): boolean => this.isNamedArgumentAhead(),
+        GATE: (): boolean =>
+          this.isNamedArgumentAhead() || this.isNegatedOutputAhead(),
         ALT: (): void => {
+          this.OPTION2({
+            GATE: (): boolean => this.isNegatedOutputAhead(),
+            DEF: (): IToken => this.CONSUME(tokens.NOT),
+          });
           this.SUBRULE(this.identifierOrKeyword);
           this.OR2([
             { ALT: () => this.CONSUME(tokens.Assign) },

@@ -87,7 +87,8 @@ VAR a : WORD; b : BOOL; END_VAR
 %QW2 := %IW6;
 %QX0.1 := %IX0.0 AND NOT %ix0.7;
 a := %QW2 OR 16#8000;
-%QW9 := %QW10 := a;
+%QW10 := a;
+%QW9 := %QW10;
 IF %IX0.0 THEN %QW11 := %QW11 + 1; END_IF
 END_PROGRAM
 `;

@@ -2230,11 +2230,7 @@ class BoundResolver {
           !/^(\+|-|\*|\/|MOD|\*\*)$/i.test(inner.operator)) ||
         (inner.kind === "UnaryExpression" && inner.operator === "NOT");
       const type = nested ? undefined : this.writtenType(operand);
-      if (
-        type !== undefined &&
-        (typeNamed(this.ast, type)?.definition.kind === "EnumDefinition" ||
-          this.libraryEnumerations.has(type))
-      ) {
+      if (type !== undefined && this.isEnumeration(type)) {
         found.push({
           operand,
           message: `Operator '${name}' cannot be applied to the enumeration ${type}; convert it first, for example with TO_INT`,
@@ -2275,6 +2271,79 @@ class BoundResolver {
         if (/^(SHL|SHR|ROL|ROR|NOT)$/.test(upper)) check(upper, call.args[0]!);
         else if (BITWISE.has(upper)) call.args.forEach((a) => check(upper, a));
       }
+    });
+    return found;
+  }
+
+  /** Whether `v` is an enumeration's constant or value, one of the enumeration being checked excepted. */
+  private isEnumerationValue(v: VariableExpression): boolean {
+    const upper = v.name.toUpperCase();
+    const bare = v.fieldAccess.length === 0;
+    // Its own values may define others (Ed. 3 Table 11)
+    if (bare && this.enumContext?.has(upper) === true) return false;
+    const type = this.writtenType(v);
+    if (type !== undefined && this.isEnumeration(type)) return true;
+    if (this.constantRoot(v) !== undefined) return false;
+    const constant = (table: Constants): boolean => {
+      const entry = table.get(upper);
+      return entry !== undefined && entry !== VARIABLE;
+    };
+    if (
+      bare &&
+      (this.locals.some((l) => constant(l.constants)) || constant(this.globals))
+    ) {
+      return false;
+    }
+    const value = this.enumReference(v);
+    return value !== undefined && value.own !== true;
+  }
+
+  private isEnumeration(type: string): boolean {
+    return (
+      typeNamed(this.ast, type)?.definition.kind === "EnumDefinition" ||
+      this.libraryEnumerations.has(type)
+    );
+  }
+
+  /** The first operator or numeric function in `expr` applied to an enumeration's value, and that value. */
+  enumerationOperation(
+    expr: Expression,
+  ): { operator: string; operand: VariableExpression } | undefined {
+    let found: { operator: string; operand: VariableExpression } | undefined;
+    const value = (operand: Expression): VariableExpression | undefined => {
+      let inner = operand;
+      while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+      return inner.kind === "VariableExpression" &&
+        this.isEnumerationValue(inner)
+        ? inner
+        : undefined;
+    };
+    const check = (operator: string, operands: readonly Expression[]): void => {
+      const enums = operands.map(value);
+      const first = enums.find((e) => e !== undefined);
+      if (first === undefined) return;
+      // Two enumeration values compare (Ed. 3 Table 38)
+      const compares = /^(=|<>|<|>|<=|>=)$/.test(operator);
+      if (compares && enums.every((e) => e !== undefined)) return;
+      found = { operator, operand: first };
+    };
+    walkAST(expr, (node) => {
+      if (found !== undefined) return false;
+      if (node.kind === "BinaryExpression") {
+        const { operator, left, right } = node as BinaryExpression;
+        check(operator, [left, right]);
+      } else if (node.kind === "UnaryExpression") {
+        const { operator, operand } = node as UnaryExpression;
+        check(operator, [operand]);
+      } else if (node.kind === "FunctionCallExpression") {
+        const call = node as FunctionCallExpression;
+        const name = call.functionName.toUpperCase();
+        const args = this.standardCall(call)?.args ?? [];
+        // SEL and MUX select a value of any type; MUX's K is a number
+        if (name === "MUX") check(name, args.slice(0, 1));
+        else if (name !== "SEL") check(name, args);
+      }
+      return found === undefined;
     });
     return found;
   }
@@ -2468,6 +2537,14 @@ class BoundResolver {
           ? BigInt(expr.value)
           : undefined;
       case "FunctionCallExpression": {
+        const name = expr.functionName.toUpperCase();
+        if (BITWISE.has(name) && expr.instance === undefined) {
+          const bits = expr.arguments.map((a) => this.truth(a.value));
+          const known = bits.filter((b): b is bigint => b !== undefined);
+          return known.length === bits.length && known.length > 1
+            ? INTEGER_FUNCTIONS.get(name)!.fold(known)
+            : undefined;
+        }
         // `NOT (a > b)`
         const not =
           expr.functionName.toUpperCase() === "NOT" &&
@@ -2647,16 +2724,23 @@ class BoundResolver {
             fold: (v: readonly bigint[]): bigint | undefined =>
               this.shifted(name, arg(0), v[0]!, v[1]!),
           }
-        : name === "SEL"
+        : name === "NOT"
           ? {
-              min: 3,
-              max: 3,
-              fold: (v: readonly bigint[]): bigint | undefined => {
-                const second = this.truth(arg(0));
-                return second === undefined ? undefined : v[Number(second)];
-              },
+              min: 1,
+              max: 1,
+              fold: (v: readonly bigint[]): bigint | undefined =>
+                this.inverted(arg(0), v[0]!),
             }
-          : undefined);
+          : name === "SEL"
+            ? {
+                min: 3,
+                max: 3,
+                fold: (v: readonly bigint[]): bigint | undefined => {
+                  const second = this.truth(arg(0));
+                  return second === undefined ? undefined : v[Number(second)];
+                },
+              }
+            : undefined);
     if (
       standard === undefined ||
       expr.instance !== undefined ||
@@ -3154,6 +3238,12 @@ const INTEGER_FUNCTIONS: ReadonlyMap<
   ["ADD", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a + b) }],
   ["MUL", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a * b) }],
   ["SUB", { min: 2, max: 2, fold: (v) => v[0]! - v[1]! }],
+  // Table 29 note e: MOD by 0 is 0
+  ["MOD", { min: 2, max: 2, fold: (v) => (v[1]! === 0n ? 0n : v[0]! % v[1]!) }],
+  ["AND", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a & b) }],
+  ["OR", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a | b) }],
+  ["XOR", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a ^ b) }],
+  ["MOVE", { min: 1, max: 1, fold: (v) => v[0]! }],
   [
     "MUX",
     {
@@ -3340,6 +3430,8 @@ export interface BoundOptions {
   libraries?: readonly StlibArchive[] | undefined;
   /** Set with the feature sizeof_bounds. */
   sizes?: TypeSizeOptions | undefined;
+  /** The message for an operator on an enumeration's value without the feature enum_integer_ops. */
+  enumOperationRefusal?: ((construct: string) => string) | undefined;
   /** The message for `STRING(n + 1)` without the feature string_length_expressions. */
   stringLengthRefusal?: string | undefined;
   /** The message for `STRING(K)` where a length is a number only (iec-3). */
@@ -3462,6 +3554,27 @@ export function resolveArrayBounds(
       ),
     );
   }
+  /** Refuse an operator on an enumeration's value in constant `expr`, with the feature off. */
+  const refuseEnumOperation = (expr: Expression): boolean => {
+    const refusal = options.enumOperationRefusal;
+    const found = refusal && resolver.enumerationOperation(expr);
+    if (found === undefined) return false;
+    const { operator, operand } = found;
+    // An inline enumeration's value was written by its bare name
+    const names = [operand.name, ...operand.fieldAccess].filter(
+      (n) => !n.toUpperCase().startsWith("__INLINE_ENUM_"),
+    );
+    const written = names.join(operand.typedLiteral === true ? "#" : ".");
+    errors.push(
+      diagnostic(
+        operand,
+        refusal!(
+          `'${operator}' on the enumeration value '${written}' in a constant`,
+        ),
+      ),
+    );
+    return true;
+  };
   // A constant of the sources hidden by a variable gives the bound as before:
   // a warning, an error under iec-3 and --strict
   const evaluate = (expr: Expression, what: string): Evaluated => {
@@ -3482,6 +3595,7 @@ export function resolveArrayBounds(
             ),
       );
     }
+    if (refuseEnumOperation(expr)) return result;
     if (options.hiddenConstantIsError === true) {
       for (const { operand, message } of resolver.integerBitOperands(expr)) {
         errors.push(diagnostic(operand, message));
@@ -4204,6 +4318,7 @@ export function resolveArrayBounds(
         previousResolved = undefined;
         continue;
       }
+      refuseEnumOperation(member.value);
       resolver.usedLibrary = false;
       const result = resolver.evaluate(member.value);
       let ownName = false;

@@ -531,7 +531,7 @@ export class StdFunctionRegistry {
   // ---------------------------------------------------------------------------
 
   private registerComparisonFunctions(): void {
-    // Binary comparisons: GT, GE, EQ, LE, LT, NE
+    // Comparisons: GT, GE, EQ, LE, LT extensible, NE of two inputs (Table 33)
     for (const fn of ["GT", "GE", "EQ", "LE", "LT", "NE"]) {
       this.register({
         name: fn,
@@ -543,7 +543,7 @@ export class StdFunctionRegistry {
           { name: "IN1", constraint: "ANY_ELEMENTARY", isByRef: false },
           { name: "IN2", constraint: "ANY_ELEMENTARY", isByRef: false },
         ],
-        isVariadic: true,
+        isVariadic: fn !== "NE",
         minArgs: 2,
         isConversion: false,
         category: "comparison",

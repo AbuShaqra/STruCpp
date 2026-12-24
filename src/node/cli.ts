@@ -25,6 +25,7 @@
  *   --check                   Parse and analyse only; write nothing (exit 0/1/2)
  *   --json                    With --check or --test: print one JSON report on stdout
  *   --list-tests              List the TEST cases of --test files (no g++, no run)
+ *   --test-timeout <seconds>  Longest time the tests of --test may run together
  *   --no-line-mapping         Disable line mapping
  *   --line-directives         Include #line directives
  *   --source-comments         Include ST source as comments
@@ -56,6 +57,14 @@ import {
 import { resolve, basename, dirname, join, relative, sep } from "path";
 import { tmpdir, platform } from "os";
 import { execFileSync } from "child_process";
+import {
+  DEFAULT_TEST_TIMEOUT,
+  parseTestTimeout,
+  reportedTests,
+  runTestBinary,
+  testTextReport,
+  type TestProcessResult,
+} from "./test-run.js";
 import {
   analyze,
   compile,
@@ -162,6 +171,8 @@ interface CLIOptions {
   importLibSpecified: boolean;
   test: string[];
   testSpecified: boolean;
+  /** Seconds a test run may take; 0 is no limit. */
+  testTimeout: number;
   outputMissingOption?: string;
   defines: Record<string, number>;
   /** `-D` names for conditional pragmas: name → value (`''` for a bare name). */
@@ -254,6 +265,7 @@ function parseArgs(args: string[]): CLIOptions {
     importLibSpecified: false,
     test: [],
     testSpecified: false,
+    testTimeout: DEFAULT_TEST_TIMEOUT,
     defines: {},
     pragmaDefines: {},
     fileDefines: [],
@@ -465,6 +477,16 @@ function parseArgs(args: string[]): CLIOptions {
       for (const [name, value] of Object.entries(one)) {
         options.fileDefines.push({ file, name, value });
       }
+    } else if (arg === "--test-timeout") {
+      i++;
+      const seconds = parseTestTimeout(args[i]);
+      if (seconds === undefined) {
+        console.error(
+          "error: --test-timeout takes a number of seconds (0: no limit)",
+        );
+        process.exit(usageExit);
+      }
+      options.testTimeout = seconds;
     } else if (arg === "--test") {
       // Collect all following arguments that don't start with '-' as test files
       options.testSpecified = true;
@@ -654,6 +676,8 @@ Options:
                             unreadable file or dialect problem
   --json                    With --check or --test: print one JSON report on stdout
   --list-tests              List the TEST cases of --test files (no g++, no run)
+  --test-timeout <seconds>  Longest time the tests of --test may run together
+                            (default: ${DEFAULT_TEST_TIMEOUT}; 0: no limit)
   --no-line-mapping         Disable line mapping
   --line-directives         Include #line directives in output
   --source-comments         Include ST source as comments
@@ -1340,6 +1364,12 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   if (Object.keys(options.defines).length > 0) {
     compileOptions.globalConstants = options.defines;
   }
+  // A file named twice is one test file
+  const seenTests = new Set<string>();
+  options.test = options.test.filter((file) => {
+    const path = resolve(file);
+    return !seenTests.has(path) && seenTests.add(path) !== undefined;
+  });
   // An unreadable or unparsable test file is reported where they are analysed
   const testTexts = options.test.flatMap((file) => {
     try {
@@ -1540,52 +1570,13 @@ function failTestMode(
   process.exit(options.json || options.listTests ? 2 : 1);
 }
 
-/** One test file's JSON line as the test binary prints it. */
-interface TestBinaryRun {
-  file?: string;
-  results?: Array<{
-    name: string;
-    line?: number;
-    status?: string;
-    passed?: boolean;
-    failures?: Array<{
-      assertType?: string;
-      detail?: string;
-      line?: number;
-      message?: string;
-    }>;
-  }>;
-}
-
-/** True for an object whose `file` (if any) is a string and `results` (if any) an array. */
-function isTestBinaryRun(value: unknown): value is TestBinaryRun {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const run = value as { file?: unknown; results?: unknown };
-  return (
-    (run.file === undefined || typeof run.file === "string") &&
-    (run.results === undefined || Array.isArray(run.results))
-  );
-}
-
 /** One merged JSON report from the per-file JSON the test binary prints. */
 function testJsonReport(
   testFiles: readonly import("../testing/test-model.js").TestFile[],
-  stdout: string,
+  outcome: TestProcessResult,
 ): boolean {
-  const runs: TestBinaryRun[] = [];
-  for (const line of stdout.split(/\r?\n/)) {
-    const text = line.trim();
-    if (!text.startsWith("{")) continue;
-    try {
-      const run: unknown = JSON.parse(text);
-      if (isTestBinaryRun(run)) runs.push(run);
-    } catch {
-      // Not a report line; the text output of a crash
-    }
-  }
-  if (runs.length === 0) {
+  const files = reportedTests(testFiles, outcome);
+  if (files === undefined) {
     printTestJson(
       [],
       [{ severity: "error", message: "the test runner produced no report" }],
@@ -1593,29 +1584,6 @@ function testJsonReport(
     );
     return false;
   }
-  const files = testFiles.map((tf) => {
-    const run = runs.find((r) => r.file === tf.fileName);
-    const tests = (run?.results ?? []).map((result) => {
-      const declared = tf.testCases.find((tc) => tc.name === result.name);
-      return {
-        name: result.name,
-        line: result.line ?? declared?.sourceSpan.startLine ?? 0,
-        status: result.status ?? (result.passed === true ? "passed" : "failed"),
-        durationMs: 0,
-        failures: (result.failures ?? []).map((f) => {
-          const text = [f.detail, f.message].filter((x) => x).join(": ");
-          // A run-time fault carries its site in the message ("line 3")
-          const faultLine = /line (\d+)/.exec(text);
-          return {
-            line: f.line || (faultLine ? Number(faultLine[1]) : 0),
-            message: text,
-            assertion: f.assertType ?? "",
-          };
-        }),
-      };
-    });
-    return { path: tf.fileName, tests };
-  });
   printTestJson(
     files,
     [],
@@ -1711,11 +1679,11 @@ function runTestMode(options: CLIOptions): void {
           NO_TESTS,
         );
         exitCode = 2;
-      } else if (!testJsonReport(testFiles, outcome.stdout)) {
+      } else if (!testJsonReport(testFiles, outcome)) {
         exitCode = 2;
       }
     } else {
-      process.stdout.write(outcome.stdout);
+      process.stdout.write(testTextReport(testFiles, outcome));
     }
   } finally {
     // 10. Cleanup temp directory
@@ -1739,7 +1707,7 @@ function buildAndRunTests(
   cppCode: string,
   testMainCpp: string,
   options: CLIOptions,
-): { exitCode: number; stdout: string; built: boolean } {
+): TestProcessResult & { built: boolean } {
   writeFileSync(join(tempDir, "generated.hpp"), headerCode, "utf-8");
   writeFileSync(join(tempDir, "generated.cpp"), cppCode, "utf-8");
   writeFileSync(join(tempDir, "test_main.cpp"), testMainCpp, "utf-8");
@@ -1776,7 +1744,11 @@ function buildAndRunTests(
         "-o",
         binaryPath,
       ],
-      { stdio: ["pipe", "pipe", "pipe"], env: getCxxEnv() },
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: getCxxEnv(),
+        maxBuffer: Infinity,
+      },
     );
   } catch (err: unknown) {
     const execErr = err as {
@@ -1795,28 +1767,10 @@ function buildAndRunTests(
   }
 
   // 8. Execute test binary and collect results
-  let exitCode = 0;
-  let stdout = "";
-  try {
-    stdout = execFileSync(binaryPath, options.json ? ["--json"] : [], {
-      encoding: "utf-8",
-      timeout: 30000,
-    });
-  } catch (err: unknown) {
-    const execErr = err as {
-      status?: number;
-      stdout?: string;
-      stderr?: string;
-      signal?: string;
-    };
-    stdout = execErr.stdout ?? "";
-    if (execErr.signal) {
-      console.error(`Error: Test binary crashed with signal ${execErr.signal}`);
-    }
-    exitCode = execErr.status ?? 1;
-  }
-
-  return { exitCode, stdout, built: true };
+  return {
+    ...runTestBinary(binaryPath, options.json, options.testTimeout),
+    built: true,
+  };
 }
 
 /**
