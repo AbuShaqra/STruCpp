@@ -132,9 +132,9 @@ END_PROGRAM`);
 describe("STRING into a pointer alias", () => {
   it("suggests ADR as for a plain POINTER TO", () => {
     expect(
-      messagesOf(`TYPE Ps : POINTER TO STRING; Pw : POINTER TO WSTRING; Pt : POINTER TO TIME; END_TYPE
+      messagesOf(`TYPE Ps : POINTER TO STRING; Pw : POINTER TO WSTRING; Ptm : POINTER TO TIME; END_TYPE
 PROGRAM I
-VAR p : Ps; q : POINTER TO STRING; w : Pw; ws : WSTRING; s : STRING; pt : Pt; t : TIME; END_VAR
+VAR p : Ps; q : POINTER TO STRING; w : Pw; ws : WSTRING; s : STRING; pt : Ptm; t : TIME; END_VAR
 p := s;
 q := s;
 w := ws;
@@ -145,7 +145,7 @@ END_PROGRAM`),
       "Cannot assign STRING to Ps: take the variable's address with ADR(...)",
       "Cannot assign STRING to POINTER TO STRING: take the variable's address with ADR(...)",
       "Cannot assign WSTRING to Pw: take the variable's address with ADR(...)",
-      "Cannot assign TIME to Pt",
+      "Cannot assign TIME to Ptm",
     ]);
   });
 });
@@ -219,6 +219,41 @@ END_RESOURCE
 END_CONFIGURATION`)[0],
     ).toMatch(
       /expected 'POINTER TO ARRAY\[0\.\.3\] OF INT' but found 'POINTER TO ARRAY\[0\.\.2\] OF INT'$/,
+    );
+  });
+});
+
+describe("identifiers of an ARRAY type in a message", () => {
+  it("are spelled as declared", () => {
+    expect(
+      messagesOf(`TYPE MyRec : STRUCT v : INT; END_STRUCT; MyOther : STRUCT v : INT; END_STRUCT; END_TYPE
+FUNCTION F : INT
+VAR CONSTANT Vx : INT := 2; Wx : INT := 3; Len : INT := 5; END_VAR
+VAR
+  a : ARRAY[0..1] OF ARRAY[0..Vx] OF INT; b : ARRAY[0..1] OF ARRAY[0..Wx] OF INT;
+  c : ARRAY[0..1] OF ARRAY[0..1] OF MyRec; d : ARRAY[0..1] OF ARRAY[0..1] OF MyOther;
+  e : ARRAY[0..1] OF MyRec; g : ARRAY[0..1] OF MyOther;
+END_VAR
+a := b;
+c := d;
+e := g;
+END_FUNCTION`),
+    ).toEqual([
+      "Cannot store ARRAY[0..1] OF ARRAY[0..Wx] OF INT in a variable of type ARRAY[0..1] OF ARRAY[0..Vx] OF INT; the element arrays differ",
+      "Cannot store ARRAY[0..1] OF ARRAY[0..1] OF MyOther in a variable of type ARRAY[0..1] OF ARRAY[0..1] OF MyRec",
+      "Cannot store ARRAY[0..1] OF MyOther in a variable of type ARRAY[0..1] OF MyRec",
+    ]);
+  });
+
+  it("are spelled as declared inside quotes", () => {
+    expect(
+      messagesOf(`TYPE MyRec : STRUCT v : INT; END_STRUCT; MyOther : STRUCT v : INT; END_STRUCT; END_TYPE
+VAR_GLOBAL g : ARRAY[0..1] OF POINTER TO MyRec; END_VAR
+PROGRAM I
+VAR_EXTERNAL g : ARRAY[0..1] OF POINTER TO MyOther; END_VAR
+END_PROGRAM`)[0],
+    ).toMatch(
+      /expected 'ARRAY\[0\.\.1\] OF POINTER TO MyRec' but found 'ARRAY\[0\.\.1\] OF POINTER TO MyOther'$/,
     );
   });
 });

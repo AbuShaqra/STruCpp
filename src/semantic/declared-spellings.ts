@@ -8,7 +8,7 @@
  * name in a message (`'FB_MOTOR'`, `'FB_MOTOR.NCNT'`, ``identifier `R2` ``)
  * with its declared spelling, and the unquoted type names and paths of a few
  * messages (`Cannot assign ST_A to ST_B`, a cycle `A -> B -> A`, a suggested
- * `ADR(O) = ADR(O2)`). Names a library's ST source declares are re-spelled
+ * `ADR(O) = ADR(O2)`), and those of an ARRAY type (`ARRAY[0..N] OF T`). Names a library's ST source declares are re-spelled
  * from its archive source when it carries one; elementary type names, keywords,
  * names with no source and names declared twice in different cases keep the
  * message's spelling.
@@ -446,6 +446,7 @@ export function withDeclaredSpelling(
  */
 const BARE_NAME_PARTS: readonly RegExp[] = [
   /^Cannot assign (.+?) to (?:parameter '[^'\n]*' of type )?(.+?)(?=: |$)(?:: ([A-Za-z_][A-Za-z0-9_]*) does not implement ([A-Za-z_][A-Za-z0-9_]*)$)?/d,
+  /^Cannot store (.+?) in a variable of type (.+?)(?=;|$)/d,
   /depend on each other \(([^()]*)\)$/d,
   /^Circular EXTENDS in (?:STRUCT|FUNCTION_BLOCK|INTERFACE) '[^'\n]*': (.+)$/d,
   /^Circular dependency detected: (.+)$/d,
@@ -454,6 +455,19 @@ const BARE_NAME_PARTS: readonly RegExp[] = [
   /, which the ([A-Za-z_][A-Za-z0-9_]*) input '[^'\n]*' cannot take(?:; pass its address: (.+))?$/d,
   /^'(?:SEL|MUX)' mixes (.+?); a selection of an instance takes/d,
 ];
+
+/** The bounds, STRING length and element type name of ARRAY types in a message, quoted or not. */
+const ARRAY_TYPE_PARTS =
+  /(?<=\bARRAY\[)[^\]\n]+(?=\] OF )|(?<=\bARRAY(?:\[[^\]\n]*\])? OF (?:(?:POINTER TO|REF_TO|REFERENCE TO) )*)(?!(?:ARRAY|POINTER|REF_TO|REFERENCE)\b)[A-Za-z_][A-Za-z0-9_]*(?:\([^()\n]*\))?/g;
+
+/** The [start, end) offsets of the names in the ARRAY types of `message`. */
+function arrayTypeParts(message: string): Array<[number, number]> {
+  if (!message.includes("ARRAY")) return [];
+  return [...message.matchAll(ARRAY_TYPE_PARTS)].map((m) => [
+    m.index,
+    m.index + m[0].length,
+  ]);
+}
 
 /** The [start, end) offsets of the unquoted name parts of `message`. */
 function bareNameParts(message: string): Array<[number, number]> {
@@ -922,6 +936,10 @@ export function respellDiagnostics(
       d.message = withBareSpellings(d.message, bare, {
         get: declaredOf,
       });
+    }
+    const arrays = context !== undefined ? arrayTypeParts(d.message) : [];
+    if (arrays.length > 0) {
+      d.message = withBareSpellings(d.message, arrays, { get: declaredOf });
     }
     // Only a message quoting a name with a capital reads the spellings
     if (!/'[^'\n]*[A-Z][^'\n]*'/.test(d.message)) continue;
