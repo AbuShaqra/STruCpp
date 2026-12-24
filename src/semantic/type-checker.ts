@@ -1953,8 +1953,8 @@ export interface HeldType {
 }
 
 /**
- * `scope` with each PROGRAM that is visible in it as a variable of its type: a
- * test body names the one instance's members so (`MAIN.x`).
+ * `scope` with each PROGRAM that is visible in it as a variable of its type,
+ * which gives a member of the one instance (`MAIN.x`) its type.
  */
 function programsAsVariables(
   scope: Scope,
@@ -2051,7 +2051,7 @@ export class TypeChecker {
   checkTestBody(
     varBlocks: VarBlock[],
     body: readonly TestStatement[],
-    testScope: Scope,
+    scope: Scope,
     ast: CompilationUnit | undefined,
     caseLabels: ReadonlyMap<Expression, EnumNameClash> = new Map(),
   ): { errors: CompileError[]; warnings: CompileError[] } {
@@ -2061,7 +2061,6 @@ export class TypeChecker {
     this.wholeTestBody = true;
     this.caseLabelClashes = new Map(caseLabels);
     this.ast = ast;
-    const scope = programsAsVariables(testScope, ast);
     this.collectWriteTargets(body as readonly ASTNode[]);
     const nodes: readonly ASTNode[] = [...varBlocks, ...body];
     for (const root of nodes) {
@@ -2085,6 +2084,21 @@ export class TypeChecker {
 
   /** The values of an assertion: a condition, or two values compared as `=` or `<` compares them. */
   private checkAssertion(assert: AssertCall, scope: Scope): void {
+    this.checkAssertedValues(assert, scope);
+    // Typed only now: the first check refuses what a PROGRAM's name cannot do
+    const ofProgram = assert.args.some(
+      (arg) =>
+        arg.kind === "VariableExpression" &&
+        arg.resolvedType === undefined &&
+        this.hasMemberAccess(arg) &&
+        scope.lookup(arg.name)?.kind === "program",
+    );
+    if (ofProgram) {
+      this.checkAssertedValues(assert, programsAsVariables(scope, this.ast));
+    }
+  }
+
+  private checkAssertedValues(assert: AssertCall, scope: Scope): void {
     const [first, second] = assert.args;
     if (first === undefined) return;
     const operator = ASSERTED_COMPARISONS[assert.assertType];
