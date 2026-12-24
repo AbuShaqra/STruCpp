@@ -3750,7 +3750,7 @@ export class TypeChecker {
     delete expr.namedBitWidth;
     // A VAR_EXTERNAL is the global it names, CONSTANT or not
     const global =
-      found.kind === "variable" && found.isExternal
+      found.isExternal === true
         ? this.symbolTables.globalScope.lookup(name)
         : undefined;
     const sym =

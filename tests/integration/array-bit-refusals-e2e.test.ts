@@ -230,6 +230,18 @@ END_PROGRAM`;
     }
   });
 
+  it("takes the value of the global a VAR_EXTERNAL CONSTANT names", () => {
+    expect(
+      errorsOf(`VAR_GLOBAL CONSTANT gk : INT := 17; gl : INT := 3; END_VAR
+PROGRAM Main
+VAR_EXTERNAL CONSTANT gk : INT; gl : INT; END_VAR
+VAR w : WORD; END_VAR
+w.gl := TRUE;
+w.gk := TRUE;
+END_PROGRAM`),
+    ).toEqual(["6: Bit index 17 is out of range for type WORD (0..15)"]);
+  });
+
   it("is checked in METHOD, PROPERTY and ACTION bodies", () => {
     expect(
       errorsOf(`FUNCTION_BLOCK FB

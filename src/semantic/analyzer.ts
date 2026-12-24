@@ -3326,6 +3326,9 @@ export class SemanticAnalyzer {
                 ...(block.blockType === "VAR_INPUT"
                   ? { isInput: true as const }
                   : {}),
+                ...(block.blockType === "VAR_EXTERNAL"
+                  ? { isExternal: true as const }
+                  : {}),
               });
             } else {
               scope.define({
