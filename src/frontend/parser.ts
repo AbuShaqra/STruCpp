@@ -4451,6 +4451,21 @@ function suggestKeyword(
 }
 
 /**
+ * Give each of `errors` the token before its own in `input`: an error found by
+ * skipping tokens in a repetition names the last one skipped instead.
+ */
+function setPreviousTokens(
+  errors: ReadonlyArray<IRecognitionException & { previousToken?: IToken }>,
+  input: readonly IToken[],
+): void {
+  const before = new Map(input.map((token, i) => [token, input[i - 1]]));
+  for (const error of errors) {
+    const previous = before.get(error.token);
+    if (previous !== undefined) error.previousToken = previous;
+  }
+}
+
+/**
  * The errors of `parser` over `input`, each at a form a feature would accept
  * with that feature named (a leading dot, a label after ELSE in a CASE), or at
  * a misspelled keyword with the keyword named.
@@ -4462,6 +4477,7 @@ function withFeatureNames(
 ): IRecognitionException[] {
   const { errors } = parser;
   if (errors.length === 0) return errors;
+  setPreviousTokens(errors, input);
   const dots = new Set(
     options.globalScopeOperator === true
       ? []

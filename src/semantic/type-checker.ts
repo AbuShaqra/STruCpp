@@ -3256,11 +3256,12 @@ export class TypeChecker {
     for (const type of ast.types) {
       visit(type.defaultValue, global);
       if (type.definition.kind !== "StructDefinition") continue;
-      for (const field of type.definition.fields) {
-        visit(field.initialValue, global);
-        if (field.initialValue !== undefined) {
-          this.typeDefaultNotCalls(field.initialValue, global);
-        }
+      const { fields } = type.definition;
+      for (const field of fields) {
+        if (field.initialValue === undefined) continue;
+        const scope = this.fieldDefaultScope(fields, field);
+        visit(field.initialValue, scope);
+        this.typeDefaultNotCalls(field.initialValue, scope);
       }
     }
   }
@@ -4772,6 +4773,65 @@ export class TypeChecker {
     this.checkVarBlocks(blocks, scope);
   }
 
+  /** The scopes of {@link fieldDefaultScope}: by field, or by all fields. */
+  private readonly fieldDefaultScopes = new WeakMap<
+    VarDeclaration | readonly VarDeclaration[],
+    Scope
+  >();
+
+  /**
+   * What the default of `field`, one of a STRUCT's `fields`, sees: the other
+   * fields, inherited ones too, hide global variables. They hide constants only
+   * with sibling_field_defaults, and enumeration values never.
+   */
+  private fieldDefaultScope(
+    fields: readonly VarDeclaration[],
+    field: VarDeclaration,
+  ): Scope {
+    const own = new Set(field.names.map((n) => n.toUpperCase()));
+    let namesOwn = false;
+    // `E.e1` names the enumeration E, also beside a field E
+    const enumerations = new Set<string>();
+    const value = field.initialValue;
+    if (value === undefined) return this.symbolTables.globalScope;
+    walkAST(value, (node) => {
+      if (node.kind !== "VariableExpression") return;
+      const { name, fieldAccess } = node as VariableExpression;
+      const upper = name.toUpperCase();
+      namesOwn ||= own.has(upper);
+      if (fieldAccess.length === 1 && this.isEnumerationTypeName(upper)) {
+        enumerations.add(upper);
+      }
+    });
+    const ownScope = namesOwn || enumerations.size > 0;
+    const key = ownScope ? field : fields;
+    const known = this.fieldDefaultScopes.get(key);
+    if (known !== undefined) return known;
+    const fieldsFirst = hasFeature(
+      this.features,
+      FEATURES.sibling_field_defaults,
+    );
+    const hides = (name: string): boolean => {
+      if (enumerations.has(name.toUpperCase())) return false;
+      const sym = this.symbolTables.globalScope.lookup(name);
+      return (
+        (fieldsFirst || !isConstantSymbol(sym)) && sym?.kind !== "enumValue"
+      );
+    };
+    const declarations = fields
+      .filter((f) => !ownScope || f !== field)
+      .flatMap((d) => {
+        const names = d.names.filter(hides);
+        return names.length > 0 ? [{ ...d, names }] : [];
+      });
+    const scope = this.configurationGlobalScope(
+      [{ declarations, isConstant: false, isRetain: false }],
+      false,
+    );
+    this.fieldDefaultScopes.set(key, scope);
+    return scope;
+  }
+
   /**
    * Check the list or structure that is the default of a TYPE no declaration
    * takes, as the initial value of a variable of that TYPE.
@@ -4907,66 +4967,15 @@ export class TypeChecker {
         visit(c, undefined),
       );
     }
-    // The other fields of a STRUCT, inherited ones too, hide global variables in
-    // a field's default, and constants with the feature sibling_field_defaults
-    const fieldsFirst = hasFeature(
-      this.features,
-      FEATURES.sibling_field_defaults,
-    );
-    const hides = (name: string): boolean => {
-      const sym = this.symbolTables.globalScope.lookup(name);
-      return (
-        (fieldsFirst || !isConstantSymbol(sym)) && sym?.kind !== "enumValue"
-      );
-    };
     for (const { definition } of ast.types) {
       if (definition.kind !== "StructDefinition") continue;
       const { fields } = definition;
-      const scopeOf = (declarations: VarDeclaration[]): Scope =>
-        this.configurationGlobalScope(
-          [
-            {
-              declarations: declarations.flatMap((d) => {
-                const names = d.names.filter(hides);
-                return names.length > 0 ? [{ ...d, names }] : [];
-              }),
-              isConstant: false,
-              isRetain: false,
-            },
-          ],
-          false,
-        );
-      let all: Scope | undefined;
       for (const field of fields) {
         const value = field.initialValue;
         if (value === undefined || value.kind === "LiteralExpression") continue;
-        const own = new Set(field.names.map((n) => n.toUpperCase()));
-        let namesOwn = false;
-        // `E.e1` names the enumeration E, also beside a field E
-        const enumerations = new Set<string>();
-        walkAST(value, (node) => {
-          if (node.kind !== "VariableExpression") return;
-          const { name, fieldAccess } = node as VariableExpression;
-          const upper = name.toUpperCase();
-          namesOwn ||= own.has(upper);
-          if (fieldAccess.length === 1 && this.isEnumerationTypeName(upper)) {
-            enumerations.add(upper);
-          }
-        });
-        const scope =
-          namesOwn || enumerations.size > 0
-            ? scopeOf(
-                fields
-                  .filter((f) => f !== field)
-                  .map((f) => ({
-                    ...f,
-                    names: f.names.filter(
-                      (n) => !enumerations.has(n.toUpperCase()),
-                    ),
-                  })),
-              )
-            : (all ??= scopeOf(fields));
-        inScope(scope, () => visit(field, undefined));
+        inScope(this.fieldDefaultScope(fields, field), () =>
+          visit(field, undefined),
+        );
       }
     }
     visit(ast, undefined);
@@ -14745,19 +14754,16 @@ export class TypeChecker {
 
   /** `value` as the base type of the enumeration `selector` stores it. */
   private inSelectorBase(
-    value: number | undefined,
+    value: bigint | undefined,
     selector: IECType | undefined,
-  ): number | undefined {
+  ): bigint | undefined {
     if (value === undefined || selector?.typeKind !== "enum") return value;
     const base = this.enumBaseElementary(selector);
     const range = base && integerTypeRange(base.name);
-    if (!base || !range || !Number.isSafeInteger(value)) return value;
-    const bits = base.sizeBits;
-    return Number(
-      Number(range.min) < 0
-        ? BigInt.asIntN(bits, BigInt(value))
-        : BigInt.asUintN(bits, BigInt(value)),
-    );
+    if (!base || !range) return value;
+    return range.min < 0n
+      ? BigInt.asIntN(base.sizeBits, value)
+      : BigInt.asUintN(base.sizeBits, value);
   }
 
   /** Whether an enumeration's number stands where a number is expected. */
@@ -15191,19 +15197,18 @@ export class TypeChecker {
    * values. null when it is constant but its value is not known here, undefined
    * when it is not constant.
    */
-  private constantOrdinal(e: Expression): number | null | undefined {
+  private constantOrdinal(e: Expression): bigint | null | undefined {
     if (e.kind === "ParenthesizedExpression") {
       return this.constantOrdinal(e.expression);
     }
     if (e.kind === "LiteralExpression") {
       if (e.literalType !== "INT") return undefined;
-      const value = this.constantIntegerValue(e);
-      return value === undefined ? null : Number(value);
+      return this.constantIntegerValue(e) ?? null;
     }
     if (e.kind === "UnaryExpression") {
       if (e.operator !== "-" && e.operator !== "+") return undefined;
       const value = this.constantOrdinal(e.operand);
-      return typeof value === "number" && e.operator === "-" ? -value : value;
+      return typeof value === "bigint" && e.operator === "-" ? -value : value;
     }
     if (e.kind === "BinaryExpression") {
       const l = this.constantOrdinal(e.left);
@@ -15218,9 +15223,9 @@ export class TypeChecker {
         case "*":
           return l * r;
         case "/":
-          return r === 0 ? null : Math.trunc(l / r);
+          return r === 0n ? null : l / r;
         case "MOD":
-          return r === 0 ? null : l % r;
+          return r === 0n ? null : l % r;
         default:
           return undefined;
       }
@@ -15230,25 +15235,22 @@ export class TypeChecker {
       this.initializerScope ??
       this.lastResolvedScope ??
       this.symbolTables.globalScope;
-    const value = this.namedLabelValue(e, scope);
-    if (value !== undefined) return value;
+    const value = this.namedConstantValue(e, scope);
+    // A REAL constant is no integer
+    if (value !== undefined)
+      return typeof value === "bigint" ? value : undefined;
     const written = this.writtenConstant(e, scope);
     return written !== undefined ? null : undefined;
   }
 
   /** The numbers of an enumeration's values; undefined when one is not known. */
-  private enumOrdinals(type: IECType): Set<number> | undefined {
+  private enumOrdinals(type: IECType): Set<bigint> | undefined {
     const def = this.enumDeclaration(type)?.definition;
     if (def?.kind !== "EnumDefinition") return undefined;
-    const values = new Set<number>();
-    let next = 0;
-    for (const m of def.members) {
-      const v = m.value === undefined ? next : evalIntConst(m.value);
-      if (v === undefined) return undefined;
-      values.add(v);
-      next = v + 1;
-    }
-    return values;
+    const numbers = this.enumNumbers(def);
+    return def.members.every((m) => numbers.has(m.name.toUpperCase()))
+      ? new Set(numbers.values())
+      : undefined;
   }
 
   private readonly strictEnumChecked = new WeakMap<Expression, boolean>();
@@ -15477,10 +15479,10 @@ export class TypeChecker {
     const constant = this.constantOrdinal(value);
     const range = integerTypeRange(to) ?? bitStringRange(to);
     if (
-      typeof constant === "number" &&
+      typeof constant === "bigint" &&
       range !== undefined &&
-      constant >= Number(range.min) &&
-      constant <= Number(range.max)
+      constant >= range.min &&
+      constant <= range.max
     ) {
       return;
     }
@@ -20310,6 +20312,17 @@ export class TypeChecker {
     }
   }
 
+  /** The value type of a STRUCT field: elementary, a subrange, an enumeration, an ARRAY or an alias of one. */
+  private fieldValueType(type: TypeReference): IECType | undefined {
+    if ((type.referenceKind ?? "none") !== "none") return undefined;
+    const declared = this.accessTypeToIECType(type);
+    if (declared?.typeKind === "array") return declared;
+    const named = declared ?? this.resolveNamedType(type.name);
+    return named.typeKind === "elementary" || named.typeKind === "enum"
+      ? named
+      : undefined;
+  }
+
   /** A scope holding a CONFIGURATION's globals, over the global scope. */
   private configurationGlobalScope(
     blocks: ReadonlyArray<
@@ -20337,7 +20350,9 @@ export class TypeChecker {
               this.isLibraryStructType(alias) ||
               this.isUnionType(alias)
                 ? this.accessTypeToIECType(decl.type)
-                : undefined;
+                : global
+                  ? undefined
+                  : this.fieldValueType(decl.type);
             const typed = type !== undefined ? { type } : {};
             scope.define(
               block.isConstant
@@ -48761,7 +48776,7 @@ export class TypeChecker {
         unparenthesized(pair.at).kind !== "VariableExpression"
           ? undefined
           : this.constantOrdinal(pair.at);
-      return typeof known === "number" && known >= 0 ? undefined : pair;
+      return typeof known === "bigint" && known >= 0n ? undefined : pair;
     }
     for (const [constant, other] of [
       [left, right],
@@ -51953,7 +51968,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const enums = new Set<string>();
-    const ranges: Array<{ lo: number; hi: number; named: boolean }> = [];
+    const ranges: Array<{ lo: bigint; hi: bigint; named: boolean }> = [];
     delete stmt.overlappingLabels;
     const selectorType = stmt.selector.resolvedType;
     const selectorBase =
@@ -51996,9 +52011,9 @@ export class TypeChecker {
           : lo;
         // An enumeration value compared numerically once a range is involved
         const num = (
-          v: number | string | undefined,
+          v: bigint | string | undefined,
           e: Expression,
-        ): number | undefined =>
+        ): bigint | undefined =>
           typeof v === "string" ? this.namedLabelValue(e, scope) : v;
         let duplicate = false;
         let text = "";
@@ -52019,12 +52034,12 @@ export class TypeChecker {
         } else {
           const l = num(lo, label.start);
           const h = label.end ? num(hi, label.end) : l;
-          if (typeof l !== "number" || typeof h !== "number" || h < l) continue;
+          if (l === undefined || h === undefined || h < l) continue;
           const over = ranges.filter((r) => l <= r.hi && r.lo <= h);
           duplicate = over.length > 0;
           named ||= over.some((r) => r.named);
           ranges.push({ lo: l, hi: h, named });
-          const shown = (e: Expression, v: number): string =>
+          const shown = (e: Expression, v: bigint): string =>
             e.kind === "LiteralExpression" && isCharLabel(e)
               ? e.rawValue
               : String(v);
@@ -52075,12 +52090,11 @@ export class TypeChecker {
     ) {
       return;
     }
-    const named = this.namedLabelValue(value, scope);
+    const named = this.namedConstantValue(value, scope);
     // A REAL constant, refused as a label of another type
-    if (named !== undefined && !Number.isSafeInteger(named)) return;
+    if (typeof named === "number") return;
     const number =
-      exactIntegerValue(value) ??
-      (named === undefined ? foldIntegerConstant(value, scope) : BigInt(named));
+      exactIntegerValue(value) ?? named ?? foldIntegerConstant(value, scope);
     if (number === undefined || (number >= range.min && number <= range.max)) {
       return;
     }
@@ -52379,17 +52393,15 @@ export class TypeChecker {
   }
 
   /** The value of a label `1 + 1`, or the code of a CHAR or WCHAR literal. */
-  private computedLabelValue(e: Expression): number | undefined {
+  private computedLabelValue(e: Expression): bigint | undefined {
     while (e.kind === "ParenthesizedExpression") e = e.expression;
     if (e.kind === "LiteralExpression" && isCharLabel(e)) {
       const { units } = charLiteralUnits(e.rawValue);
-      return units.length === 1 ? units[0] : undefined;
+      return units.length === 1 ? BigInt(units[0]!) : undefined;
     }
-    if (e.kind !== "BinaryExpression") return undefined;
-    const value = this.constantIntegerValue(e);
-    return value === undefined || !Number.isSafeInteger(Number(value))
-      ? undefined
-      : Number(value);
+    return e.kind === "BinaryExpression"
+      ? this.constantIntegerValue(e)
+      : undefined;
   }
 
   /**
@@ -52397,7 +52409,16 @@ export class TypeChecker {
    * or a value of an enumeration of this compile (explicit values, else the
    * one after the previous); undefined otherwise.
    */
-  private namedLabelValue(e: Expression, scope: Scope): number | undefined {
+  private namedLabelValue(e: Expression, scope: Scope): bigint | undefined {
+    const value = this.namedConstantValue(e, scope);
+    return typeof value === "bigint" ? value : undefined;
+  }
+
+  /** As {@link namedLabelValue}; the value of a REAL constant that is no integer is a number. */
+  private namedConstantValue(
+    e: Expression,
+    scope: Scope,
+  ): bigint | number | undefined {
     while (e.kind === "ParenthesizedExpression") e = e.expression;
     if (e.kind !== "VariableExpression" || e.subscripts.length > 0) {
       return undefined;
@@ -52410,11 +52431,13 @@ export class TypeChecker {
           return undefined;
         }
         const written = evalIntConst(decl.initialValue);
+        if (written === undefined || !Number.isInteger(written)) return written;
         // The value as the declared type holds it; a REAL's stays as written
-        if (written === undefined || !Number.isSafeInteger(written)) {
-          return written;
-        }
-        return Number(foldIntegerConstant(e, scope, true) ?? written);
+        return (
+          foldIntegerConstant(e, scope, true) ??
+          exactIntegerValue(decl.initialValue) ??
+          (Number.isSafeInteger(written) ? BigInt(written) : written)
+        );
       }
     }
     const typed =
@@ -52434,32 +52457,38 @@ export class TypeChecker {
       (typeName === undefined
         ? undefined
         : this.symbolTables.lookupType(typeName)?.declaration?.definition);
-    if (def?.kind !== "EnumDefinition") return undefined;
-    let next = 0;
-    for (const m of def.members) {
-      const v = m.value === undefined ? next : evalIntConst(m.value);
-      if (v === undefined) return undefined;
-      if (m.name.toUpperCase() === member) return v;
-      next = v + 1;
-    }
-    return undefined;
+    return def?.kind === "EnumDefinition"
+      ? this.enumNumbers(def).get(member)
+      : undefined;
   }
 
-  /** An integer (number) or an enum value (its upper-case name), else undefined. */
+  /** The numbers of an enumeration's values by upper-case name, up to the first one not known. */
+  private enumNumbers(def: EnumDefinition): Map<string, bigint> {
+    const numbers = new Map<string, bigint>();
+    let next = 0n;
+    for (const { name, value } of def.members) {
+      const own = value === undefined ? next : exactIntegerValue(value);
+      if (own === undefined) break;
+      const upper = name.toUpperCase();
+      if (!numbers.has(upper)) numbers.set(upper, own);
+      next = own + 1n;
+    }
+    return numbers;
+  }
+
+  /** An integer or an enum value (its upper-case name), else undefined. */
   private caseLabelValue(
     expr: Expression,
     scope: Scope,
-  ): number | string | undefined {
+  ): bigint | string | undefined {
     switch (expr.kind) {
       case "ParenthesizedExpression":
         return this.caseLabelValue(expr.expression, scope);
       case "LiteralExpression":
-        return expr.literalType === "INT" && typeof expr.value === "number"
-          ? expr.value
-          : undefined;
+        return exactIntegerValue(expr);
       case "UnaryExpression": {
         const v = this.caseLabelValue(expr.operand, scope);
-        if (typeof v !== "number") return undefined;
+        if (typeof v !== "bigint") return undefined;
         return expr.operator === "-"
           ? -v
           : expr.operator === "+"

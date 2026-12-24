@@ -308,6 +308,19 @@ const DECLARING_KEYWORDS: ReadonlySet<string> = new Set([
   "PROGRAM",
 ]);
 
+/** The rules that read the name of a declaration. */
+const NAME_RULES: ReadonlySet<string> = new Set([
+  "identifier",
+  "identifierOrKeyword",
+]);
+
+/** What follows the name in a declaration. */
+const AFTER_A_NAME: ReadonlySet<string> = new Set(["Assign", "Colon", "Comma"]);
+
+function keywordAsName(keyword: string, use: string): string {
+  return `\`${keyword}\` is a keyword of IEC 61131-3 and cannot be ${use}; rename it.`;
+}
+
 /**
  * Internal helper exported for the suggestion layer.  Given a parser
  * rule name and the actual unexpected token, return a short
@@ -332,16 +345,21 @@ export function suggestionForParseError(
   if (tokenName === "Ampersand" && before === "Ampersand") {
     return "The logical AND is written `AND` or `&`, not `&&`.";
   }
+  if (tokenName !== undefined && ACCESS_SPECIFIERS.has(tokenName)) {
+    const use =
+      before !== undefined && DECLARING_KEYWORDS.has(before)
+        ? `the name declared by ${before}`
+        : "a name";
+    return `${keywordAsName(tokenName, use)} An access specifier is not supported here.`;
+  }
+  // `VAR Public : INT;`, `METHOD Public : INT`: read as the access specifier
   if (
-    tokenName !== undefined &&
     before !== undefined &&
-    ACCESS_SPECIFIERS.has(tokenName) &&
-    DECLARING_KEYWORDS.has(before)
+    ACCESS_SPECIFIERS.has(before) &&
+    (NAME_RULES.has(ruleName) ||
+      (tokenName !== undefined && AFTER_A_NAME.has(tokenName)))
   ) {
-    return (
-      `\`${tokenName}\` is a keyword of IEC 61131-3 and cannot be the name ` +
-      `declared by ${before}; rename it. An access specifier is not supported here.`
-    );
+    return keywordAsName(before, "a name");
   }
   // After a colon the name is the type of a declaration
   if (
