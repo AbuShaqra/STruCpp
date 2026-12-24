@@ -2851,6 +2851,7 @@ function runPipeline(
           mergedOptions.globalConstants ?? {},
           libraryConstantTable(mergedOptions.libraries ?? []),
           {
+            libraries: mergedOptions.libraries,
             hiddenConstantIsError: iec3Rules || mergedOptions.strict === true,
             namedGlobalLists: hasFeature(
               dialect.features,

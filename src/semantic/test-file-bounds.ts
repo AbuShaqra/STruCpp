@@ -206,6 +206,7 @@ export function resolveTestFileArrayBounds(
     options.globalConstants ?? {},
     libraryConstantTable(libraries),
     {
+      libraries,
       hiddenConstantIsError: options.iec3 === true || options.strict === true,
       namedGlobalLists: options.namedGlobalLists ?? true,
       libraryConstantNames: new Set(

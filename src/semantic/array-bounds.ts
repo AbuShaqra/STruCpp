@@ -375,17 +375,49 @@ function safe(result: Evaluated): bigint | undefined {
   return BigInt(result.value);
 }
 
-/** The integer or bit-string type `typeName` comes to through `unit`'s aliases, upper-cased. */
-function baseTypeName(unit: CompilationUnit, typeName: string): string {
+/**
+ * The integer or bit-string type `typeName` comes to through the aliases and
+ * subranges of `unit` and of `libraries`, upper-cased.
+ */
+function baseTypeName(
+  unit: CompilationUnit,
+  typeName: string,
+  libraries: readonly StlibArchive[] = [],
+): string {
   let name = typeName.toUpperCase();
   for (let depth = 0; depth < 16; depth++) {
     const def = typeNamed(unit, name)?.definition;
-    if (def?.kind === "TypeReference") name = def.name.toUpperCase();
-    else if (def?.kind === "SubrangeDefinition") {
+    if (def === undefined) {
+      const of = libraryTypeEntry(name, libraries);
+      if (
+        of?.kind !== "alias" ||
+        of.baseType === undefined ||
+        of.arrayDimensions !== undefined ||
+        (of.referenceKind ?? "none") !== "none"
+      ) {
+        break;
+      }
+      name = of.baseType.toUpperCase();
+    } else if (def.kind === "TypeReference") name = def.name.toUpperCase();
+    else if (def.kind === "SubrangeDefinition") {
       name = def.baseType.name.toUpperCase();
     } else break;
   }
   return name;
+}
+
+/** The type `upper` names in the first of `libraries` declaring it. */
+function libraryTypeEntry(
+  upper: string,
+  libraries: readonly StlibArchive[],
+): LibraryTypeEntry | undefined {
+  for (const { manifest } of libraries) {
+    const found = manifest.types.find(
+      (t) => (t.cppName ?? t.name).toUpperCase() === upper,
+    );
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 /** `value` as an integer literal at `at`'s place, its text exact (signed, as `literal` writes one). */
@@ -478,6 +510,8 @@ class BoundResolver {
     private readonly namedGlobalLists = true,
     /** Feature sizeof_bounds: `SIZEOF(T)` is a constant. */
     sizes?: TypeSizeOptions,
+    /** The libraries whose types the constants may have. */
+    private readonly libraries: readonly StlibArchive[] = [],
   ) {
     if (sizes !== undefined) {
       this.sizes = new TypeSizes(
@@ -1627,7 +1661,8 @@ class BoundResolver {
   private constantElement(expr: VariableExpression): Evaluated | undefined {
     return this.readElement(expr, (value, type) => {
       const result = this.evaluate(value);
-      return "value" in result && !holdsValue(this.ast, type, result.value)
+      return "value" in result &&
+        !holdsValue(this.ast, type, result.value, this.libraries)
         ? undefined
         : result;
     });
@@ -1640,7 +1675,7 @@ class BoundResolver {
   ): bigint | undefined {
     return this.readElement(expr, (initial, type) => {
       const value = this.exact(initial, depth + 1);
-      const range = valueRange(baseTypeName(this.ast, type));
+      const range = valueRange(this.baseType(type));
       return value !== undefined &&
         range !== undefined &&
         (value < range.min || value > range.max)
@@ -1688,7 +1723,7 @@ class BoundResolver {
       }
     }
     if (this.evaluating.has(at.value)) return undefined;
-    const base = baseTypeName(this.ast, at.type.name);
+    const base = this.baseType(at.type.name);
     if (of === "BOOL" ? base !== "BOOL" : /^(BOOL|L?REAL)$/.test(base)) {
       return undefined;
     }
@@ -1765,18 +1800,28 @@ class BoundResolver {
     });
   }
 
+  private baseType(name: string): string {
+    return baseTypeName(this.ast, name, this.libraries);
+  }
+
   private elements: ConstantLookup | undefined;
 
   /** How the constants' types are read, with the bounds and indices this resolver folds. */
   private elementLookup(): ConstantLookup {
+    const lookup = constantLookupOf(
+      this.ast,
+      { dependencies: this.libraries },
+      (value) => value,
+    );
     this.elements ??= {
-      ...constantLookupOf(this.ast, { dependencies: [] }, (value) => value),
+      ...lookup,
       index: (index): bigint | undefined => this.exact(index),
       array: (type): ReturnType<ConstantLookup["array"]> => {
         const element = arrayElementType(type, this.ast);
         const bounds = this.boundsOf(type);
+        // An ARRAY type of a library has its bounds in the archive
         return element === undefined || bounds === undefined
-          ? undefined
+          ? lookup.array(type)
           : { bounds, element };
       },
     };
@@ -1970,7 +2015,7 @@ class BoundResolver {
           path.fieldAccess.length === 0 && path.subscripts.length === 0
             ? root.type
             : constantPathInitializer(path, root, this.elementLookup())?.type;
-        return type ? baseTypeName(this.ast, type.name) : UNKNOWN_TYPE;
+        return type ? this.baseType(type.name) : UNKNOWN_TYPE;
       }
       default:
         return undefined;
@@ -2086,7 +2131,7 @@ class BoundResolver {
         if (
           path.fieldAccess.length > 0 ||
           path.subscripts.length > 0 ||
-          baseTypeName(this.ast, root.type.name) !== "BOOL"
+          this.baseType(root.type.name) !== "BOOL"
         ) {
           return undefined;
         }
@@ -2285,7 +2330,7 @@ class BoundResolver {
   ): bigint | undefined {
     if (target !== undefined) {
       const value = this.rounded(expr, undefined, lreal);
-      const range = valueRange(baseTypeName(this.ast, target));
+      const range = valueRange(this.baseType(target));
       return value !== undefined &&
         range !== undefined &&
         value >= range.min &&
@@ -2349,7 +2394,7 @@ class BoundResolver {
 
   /** The integer `value` as a constant of `type` holds it: rounded by REAL and LREAL. */
   private heldInType(type: string, value: bigint): bigint {
-    const base = baseTypeName(this.ast, type);
+    const base = this.baseType(type);
     if (base === "REAL") return BigInt(Math.fround(Number(value)));
     return base === "LREAL" ? BigInt(Number(value)) : value;
   }
@@ -2370,7 +2415,7 @@ class BoundResolver {
   }
 
   private isLrealType(name: string): boolean {
-    return baseTypeName(this.ast, name) === "LREAL";
+    return this.baseType(name) === "LREAL";
   }
 
   /** The value of a REAL literal or of a constant that is or copies one, a sign before it included. */
@@ -2388,7 +2433,7 @@ class BoundResolver {
       if (
         found === undefined ||
         found.path.fieldAccess.length + found.path.subscripts.length > 0 ||
-        !/^L?REAL$/.test(baseTypeName(this.ast, found.root.type.name)) ||
+        !/^L?REAL$/.test(this.baseType(found.root.type.name)) ||
         initial === undefined ||
         this.evaluating.has(initial)
       ) {
@@ -2417,7 +2462,7 @@ class BoundResolver {
 
   /** `value` converted to integer type `target`, truncating to its width. */
   private convertExact(value: bigint, target: string): bigint | undefined {
-    const range = valueRange(baseTypeName(this.ast, target));
+    const range = valueRange(this.baseType(target));
     if (range === undefined) return undefined;
     const span = range.max - range.min + 1n;
     if (span <= 0n || (span & (span - 1n)) !== 0n) return undefined;
@@ -2779,8 +2824,9 @@ function holdsValue(
   unit: CompilationUnit,
   typeName: string,
   value: number,
+  libraries: readonly StlibArchive[],
 ): boolean {
-  const range = valueRange(baseTypeName(unit, typeName));
+  const range = valueRange(baseTypeName(unit, typeName, libraries));
   if (range === undefined) return true;
   const v = BigInt(value);
   return v >= range.min && v <= range.max;
@@ -2807,6 +2853,7 @@ export function globalConstantValues(
     libraryEnumValueTable(libraries),
     undefined,
     sizes,
+    libraries,
   );
   const out = new Map<string, number>();
   for (const block of unit.globalVarBlocks) {
@@ -2823,7 +2870,7 @@ export function globalConstantValues(
             ? result.value
             : undefined;
       if (value === undefined || !Number.isSafeInteger(value)) continue;
-      if (!holdsValue(unit, decl.type.name, value)) continue;
+      if (!holdsValue(unit, decl.type.name, value, libraries)) continue;
       for (const name of decl.names) out.set(name.toUpperCase(), value);
     }
   }
@@ -2845,6 +2892,8 @@ export interface BoundOptions {
   libraryEnumValues?: ReadonlyMap<string, number | null>;
   /** Whether list-qualified global-list access is enabled (named_global_lists). */
   namedGlobalLists?: boolean;
+  /** The loaded libraries, whose types constants and their elements may have. */
+  libraries?: readonly StlibArchive[] | undefined;
   /** Set with the feature sizeof_bounds. */
   sizes?: TypeSizeOptions | undefined;
   /** The message for `STRING(n + 1)` without the feature string_length_expressions. */
@@ -2931,6 +2980,7 @@ export function resolveArrayBounds(
     options.libraryEnumValues,
     options.namedGlobalLists ?? true,
     options.sizes,
+    options.libraries,
   );
   const sharedNote = (name: string): string =>
     `'${name}' is declared by more than one library, so it carries no value here`;
@@ -3235,7 +3285,9 @@ export function resolveArrayBounds(
   // `constexpr` bounds need. A name that is no constant is an error.
   const reported = new Set<Expression>();
   const subrange = (def: SubrangeDefinition): void => {
-    const range = valueRange(baseTypeName(unit, def.baseType.name));
+    const range = valueRange(
+      baseTypeName(unit, def.baseType.name, options.libraries),
+    );
     // A value past 2^53, exact; undefined when its base type does not hold it
     const exact = (expr: Expression): Expression | undefined => {
       const value = resolver.exact(expr);
@@ -3866,7 +3918,7 @@ export function resolveArrayBounds(
         if (
           value !== undefined &&
           Number.isSafeInteger(value) &&
-          holdsValue(unit, decl.type.name, value)
+          holdsValue(unit, decl.type.name, value, options.libraries ?? [])
         ) {
           LOCAL_VALUES.set(decl, value);
         }

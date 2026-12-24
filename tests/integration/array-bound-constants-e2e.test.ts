@@ -4,10 +4,32 @@
  * E2E: the constants an ARRAY bound or STRING length may name: a
  * CONFIGURATION's, those of a library's types and those a library declares.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { compile } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
+import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import type { CompileOptions, CompileResult } from "../../src/index.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+const library = (
+  name: string,
+  source: string,
+  dependencies: StlibArchive[] = [],
+): StlibArchive => {
+  const r = compileStlib([{ source, fileName: `${name}.st` }], {
+    name,
+    version: "1.0.0",
+    namespace: name.toLowerCase(),
+    stNamespace: name,
+    dependencies,
+  });
+  expect(r.errors).toEqual([]);
+  return loadStlibArchive(JSON.parse(JSON.stringify(r.archive)));
+};
 
 const build = (
   st: string,
@@ -32,6 +54,34 @@ const bounds = (r: CompileResult): string[] =>
   [...r.headerCode.matchAll(/Array1D<IEC_INT, (-?\d+, -?\d+)> A\d+/g)].map(
     (m) => m[1]!,
   );
+
+/** PROGRAM Main with an ARRAY for each of `dims`, `r[i]` the upper bound of the i-th. */
+const program = (dims: readonly string[], before = ""): string => `${before}
+PROGRAM Main
+VAR ${dims.map((d, i) => `a${i} : ARRAY[${d}] OF INT;`).join(" ")}
+  r : ARRAY[0..9] OF DINT;
+END_VAR
+${dims.map((_, i) => `r[${i}] := UPPER_BOUND(a${i}, 1); a${i}[r[${i}]] := 1;`).join("\n")}
+END_PROGRAM
+`;
+
+const TYPES = `TYPE T : INT; END_TYPE
+TYPE S : STRUCT m : INT; END_STRUCT END_TYPE
+TYPE TA : ARRAY[1..2] OF INT; END_TYPE
+TYPE TB : ARRAY[0..1] OF S; END_TYPE
+TYPE EN : (V0, V1 := 6); END_TYPE
+TYPE SR : INT(2..9); END_TYPE
+TYPE BT : BYTE; END_TYPE
+TYPE BL : BOOL; END_TYPE
+`;
+
+const TYPED = `VAR_GLOBAL CONSTANT
+  KA : ARRAY[0..1] OF T := [3, 4]; KS : ARRAY[0..1] OF S := [(m := 2), (m := 6)];
+  KT : TA := [8, 9]; KT2 : TB := [(m := 1), (m := 5)];
+  KE : ARRAY[0..1] OF EN := [V1, V0]; KR : ARRAY[0..1] OF SR := [3, 7];
+  KB : ARRAY[0..1] OF BT := [1, 3]; KL : ARRAY[0..1] OF BL := [FALSE, TRUE];
+END_VAR
+`;
 
 describe("a constant of a CONFIGURATION in an ARRAY bound", () => {
   const config = (constants: string, externals: string, vars: string): string =>
@@ -78,5 +128,59 @@ END_PROGRAM
       config("C : INT := C;", "C : INT;", "a0 : ARRAY[0..C] OF INT;"),
     );
     expect(r.success).toBe(false);
+  });
+});
+
+describe("a constant of a library's type in an ARRAY bound", () => {
+  it("refuses an index outside it", () => {
+    const r = build(program(["0..KT[3]"], TYPED), [library("LA", TYPES)]);
+    expect(messages(r)).toEqual([
+      "The bounds of an ARRAY must be integer constants: 'KT' is not a constant",
+    ]);
+  });
+});
+
+describe.skipIf(!hasGpp)("constants in ARRAY bounds (g++)", () => {
+  let tempDir = "";
+  let pchPath = "";
+  beforeAll(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-bound-const-"));
+    pchPath = createPCH(tempDir);
+  });
+  afterAll(() => {
+    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  /** The first `count` values of `r` after a run. */
+  const run = (r: CompileResult, testName: string, count: number): number[] => {
+    expect(messages(r)).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName,
+      mainCode: `#include <iostream>
+int main() {
+  using namespace strucpp;
+  Program_MAIN p;
+  p.run();
+  for (int i = 0; i < ${count}; i++) std::cout << p.R[i].get() << ' ';
+  return 0;
+}
+`,
+    });
+    return out.trim().split(/\s+/).map(Number);
+  };
+
+  it("takes elements and members of a library's types", () => {
+    const dims = [
+      ...["0..KA[0]", "0..KS[1].m", "0..KT[2]", "0..KT2[1].m", "0..KE[0]"],
+      ...["0..KR[1]", "0..SHL(KB[1], 7)", "0..SEL(KL[1], 1, 2)"],
+    ];
+    const r = build(program(dims, TYPED), [library("LA", TYPES)]);
+    expect(run(r, "library_types", dims.length)).toEqual([
+      3, 6, 9, 5, 6, 7, 128, 2,
+    ]);
   });
 });
