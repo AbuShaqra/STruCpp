@@ -11962,7 +11962,6 @@ export class TypeChecker {
     ) {
       return false;
     }
-    if (enumSelector) {
     if (!this.enumsAreNumbers()) {
       // Without enum_as_number only arithmetic on an enumeration is a number
       const isSum = (e: Expression): boolean =>
@@ -11981,6 +11980,7 @@ export class TypeChecker {
         return false;
       }
     }
+    if (enumSelector) {
       for (const c of stmt.cases) {
         for (const label of c.labels) {
           const type = label.start.resolvedType;
@@ -20973,25 +20973,6 @@ export class TypeChecker {
       );
       return true;
     }
-    if (
-      referenceTo &&
-      value.kind !== "RefExpression" &&
-      (decl.refAssign === true ||
-        (value.kind === "VariableExpression" && value.typedLiteral !== true))
-    ) {
-      decl.initialValue = {
-        kind: "RefExpression",
-        sourceSpan: value.sourceSpan,
-        operand: value,
-      };
-    }
-    return false;
-  }
-
-  private refuseReferenceToValue(decl: VarDeclaration): boolean {
-    const value = decl.initialValue;
-    if (
-      value === undefined ||
     const bound = value.kind === "RefExpression" ? value.operand : value;
     if (
       decl.refAssign === true &&
@@ -21021,6 +21002,29 @@ export class TypeChecker {
       );
       return true;
     }
+    if (
+      referenceTo &&
+      value.kind !== "RefExpression" &&
+      (decl.refAssign === true ||
+        (value.kind === "VariableExpression" && value.typedLiteral !== true))
+    ) {
+      decl.initialValue = {
+        kind: "RefExpression",
+        sourceSpan: value.sourceSpan,
+        operand: value,
+      };
+    }
+    return false;
+  }
+
+  /**
+   * A REFERENCE TO initial value other than REF(x) or NULL would copy into the
+   * reference, not bind it. True when refused.
+   */
+  private refuseReferenceToValue(decl: VarDeclaration): boolean {
+    const value = decl.initialValue;
+    if (
+      value === undefined ||
       value.kind === "RefExpression" ||
       (value.kind === "LiteralExpression" && value.literalType === "NULL")
     ) {
@@ -21036,10 +21040,6 @@ export class TypeChecker {
   }
 
   /**
-  /**
-   * A REFERENCE TO initial value other than REF(x) or NULL would copy into the
-   * reference, not bind it. True when refused.
-   */
    * An FB member's initial value is evaluated when the FB is created, before
    * any call binds its VAR_IN_OUT: one that reads or addresses it is refused
    * (`REF(io)` is refused by checkReferenceToInitializer). True when refused.
@@ -24499,6 +24499,14 @@ export class TypeChecker {
         }
         for (const [label, bound, boundType] of enumControl ? [] : bounds) {
           if (bound === undefined || boundType?.typeKind !== "enum") continue;
+          // The control variable is refused below, not its own values
+          if (
+            controlType?.typeKind === "enum" &&
+            typeNameUtil(controlType).toUpperCase() ===
+              typeNameUtil(boundType).toUpperCase()
+          ) {
+            continue;
+          }
           if (relaxEnumBound && label !== "step") {
             const base =
               controlType === undefined
@@ -28846,6 +28854,21 @@ export class TypeChecker {
     return false;
   }
 
+  /** Whether `source` is an integer 0 written with literals. */
+  private isWrittenZero(source: Expression, scope: Scope): boolean {
+    let literal = true;
+    walkAST(source, (node) => {
+      if (
+        node.kind === "VariableExpression" ||
+        (node.kind === "LiteralExpression" &&
+          (node as LiteralExpression).typePrefix?.toUpperCase() === "BOOL")
+      ) {
+        literal = false;
+      }
+    });
+    return literal && this.foldIntegerConstant(source, scope, 0) === 0n;
+  }
+
   /** Whether the target of a `REF=` is a REF_TO rather than a REFERENCE TO. */
   private refAssignsRefTo(target: Expression, scope: Scope): boolean {
     return this.declaredReferenceShape(target, scope)?.chain[0] === "ref_to";
@@ -28881,21 +28904,6 @@ export class TypeChecker {
       const alias =
         (type.referenceKind ?? "none") === "none" &&
         type.arrayDimensions === undefined
-  /** Whether `source` is an integer 0 written with literals. */
-  private isWrittenZero(source: Expression, scope: Scope): boolean {
-    let literal = true;
-    walkAST(source, (node) => {
-      if (
-        node.kind === "VariableExpression" ||
-        (node.kind === "LiteralExpression" &&
-          (node as LiteralExpression).typePrefix?.toUpperCase() === "BOOL")
-      ) {
-        literal = false;
-      }
-    });
-    return literal && this.foldIntegerConstant(source, scope, 0) === 0n;
-  }
-
           ? this.referenceAliasTarget(type.name)
           : undefined;
       return alias?.levels.length === 1 && alias.levels[0] === "reference_to"
@@ -31518,6 +31526,7 @@ export class TypeChecker {
     this.checkStringUnitRange(
       this.accessedType(base, scope) ?? this.propertyTargetType(base, scope),
       index,
+      scope,
     );
   }
 
@@ -31525,8 +31534,8 @@ export class TypeChecker {
   private checkStringUnitRange(
     type: AccessType | undefined,
     index: Expression | undefined,
+    scope: Scope,
   ): void {
-      scope,
     const value =
       index === undefined
         ? undefined
@@ -31537,7 +31546,6 @@ export class TypeChecker {
       type === undefined
         ? undefined
         : (type.maxLength ??
-    scope: Scope,
           this.stringAliasResolved({ chain: [], base: type.name }).length);
     const length = typeof declared === "number" ? declared : undefined;
     const first = this.stringUnits ? 0 : 1;
@@ -40174,6 +40182,7 @@ export class TypeChecker {
   private validateCaseLabelType(
     selectorType: IECType | undefined,
     label: Expression,
+    selector: Expression,
   ): void {
     const labelType = label.resolvedType;
     if (selectorType === undefined || labelType === undefined) return;
@@ -40192,7 +40201,6 @@ export class TypeChecker {
         (base.typeKind === "elementary" &&
           !_isTypeInCategory(base, "ANY_INT") &&
           !_isTypeInCategory(base, "ANY_BIT") &&
-    selector: Expression,
           !this.selectsIntegerConstants(label));
       if (refused) this.reportCaseLabelType(selectorType, labelType, label);
       else this.refuseZeroDivisionLabel(label);
@@ -40215,6 +40223,13 @@ export class TypeChecker {
     }
     const other = selectorEnum ? labelType : selectorType;
     if (other.typeKind !== "enum" && other.typeKind !== "elementary") return;
+    // Arithmetic on an enumeration is a number: another label is the wrong one
+    if (
+      this.integerOrBitBase(other) !== undefined &&
+      this.enumArithmeticResult(selectorEnum ? selector : label) !== undefined
+    ) {
+      return;
+    }
     this.reportCaseLabelType(selectorType, labelType, label);
   }
 
@@ -40233,13 +40248,6 @@ export class TypeChecker {
           node.sourceSpan.file,
         );
       }
-    // Arithmetic on an enumeration is a number: another label is the wrong one
-    if (
-      this.integerOrBitBase(other) !== undefined &&
-      this.enumArithmeticResult(selectorEnum ? selector : label) !== undefined
-    ) {
-      return;
-    }
     });
   }
 
