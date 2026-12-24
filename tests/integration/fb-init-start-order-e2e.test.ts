@@ -333,6 +333,9 @@ END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_Plain
 VAR_OUTPUT v : INT; END_VAR
 END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Hide
+VAR_OUTPUT lg : INT := 6; END_VAR
+END_FUNCTION_BLOCK
 TYPE ST_Q : STRUCT q : FB_Q; END_STRUCT END_TYPE
 `;
 const LIBRARY2 = `FUNCTION Rd3 : INT Rd3 := Rd(); END_FUNCTION
@@ -422,18 +425,36 @@ METHOD M : INT
 M := 9;
 END_METHOD
 END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_HX EXTENDS FB_Hide
+METHOD Get : INT
+Get := lg;
+END_METHOD
+END_FUNCTION_BLOCK
 FUNCTION Own : INT Own := counter.Four(); END_FUNCTION
 VAR_GLOBAL
   r1 : FB_R; x1 : FB_X; i1 : FB_I; a1 : FB_A(p := Rd());
   g1 : INT := NoRd(); g2 : INT := Local(); g3 : INT := r1.N(); g4 : INT := x1.M(); g5 : INT := Own();
+  hx : FB_HX; g6 : INT := hx.Get();
   h1 : FB_H; late1 : INT := h1.v + Rd(); late2 : INT := late1 + Rd();
 END_VAR
 PROGRAM Main VAR q : INT := Rd(); END_VAR q := q; END_PROGRAM
 `,
-        ["G1", "G2", "G3", "G4", "G5", "I1.O", "A1.O", "LATE1", "LATE2", "m.Q"],
+        [
+          "G1",
+          "G2",
+          "G3",
+          "G4",
+          "G5",
+          "G6",
+          "I1.O",
+          "A1.O",
+          "LATE1",
+          "LATE2",
+          "m.Q",
+        ],
         { libraries },
       ),
-    ).toBe("4 7 1 9 4 7 7 14 21 7");
+    ).toBe("4 7 1 9 4 6 7 7 14 21 7");
   });
 
   it("records what each code reads", () => {
@@ -514,6 +535,10 @@ describe("a library's FB_init with the feature fb_init off", () => {
       ["a pointer", main("p : POINTER TO FB_Q;")],
       ["a variable hiding the global", main("lg : INT;", "x := lg;")],
       ["another library global", main("", "x := total;")],
+      [
+        "a member of a library base hiding the global",
+        `FUNCTION_BLOCK FB_HX EXTENDS FB_Hide METHOD Get : INT Get := lg; END_METHOD END_FUNCTION_BLOCK\n${main("a : FB_HX;")}`,
+      ],
       ["a library it does not use", main("")],
     ])("says nothing of %s", (_what, source) => {
       expect(diagnostics(source, { ...off, libraries })).toEqual({

@@ -342,7 +342,7 @@ export function symbolTableCodeReads(
   ): Readonly<Record<string, readonly string[]>> =>
     symbolTables.lookupFunctionBlock(block)?.fbInitCodeReads ?? {};
   return {
-    isGlobal: (upper) => {
+    isGlobal: (upper): boolean => {
       const symbol = symbolTables.globalScope.lookup(upper);
       return (
         symbol?.kind === "variable" &&
@@ -354,6 +354,7 @@ export function symbolTableCodeReads(
       symbolTables.lookupFunction(upper)?.fbInitReads ?? [],
     ofBlock: (block, key) => recorded(block)[key] ?? [],
     blockKeys: (block) => Object.keys(recorded(block)),
+    hasMember: (block, upper) => creation(block)?.names.has(upper) === true,
     ofCreation: (upper) => creation(upper)?.reads ?? [],
   };
 }
@@ -1038,7 +1039,12 @@ function warnLibraryGlobals(
         b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
       );
   const functions = declarationsByName(ast.functions);
-  const scan = (root: ASTNode, hidden: ReadonlySet<string>): void => {
+  const scan = (
+    root: ASTNode,
+    hidden: ReadonlySet<string>,
+    /** The library block the code's own extends: its members hide a global. */
+    base?: string,
+  ): void => {
     walkAST(root, (node) => {
       let upper: string | undefined;
       if (node.kind === "VariableExpression") {
@@ -1048,11 +1054,20 @@ function warnLibraryGlobals(
       } else if (node.kind === "FunctionCallExpression") {
         const call = node as FunctionCallExpression;
         upper = call.functionName.split(".")[0]!.toUpperCase();
-        if (!hidden.has(upper) && !functions.has(upper)) {
+        if (
+          !hidden.has(upper) &&
+          !functions.has(upper) &&
+          (base === undefined || !code.blockKeys(base).includes(upper))
+        ) {
           for (const g of code.ofFunction(upper)) report(g, node.sourceSpan);
         }
       }
-      if (upper !== undefined && !hidden.has(upper) && hasStartWork(upper)) {
+      if (
+        upper !== undefined &&
+        !hidden.has(upper) &&
+        (base === undefined || !code.hasMember(base, upper)) &&
+        hasStartWork(upper)
+      ) {
         report(upper, node.sourceSpan);
       }
     });
@@ -1074,6 +1089,11 @@ function warnLibraryGlobals(
   for (const pou of [...ast.programs, ...ast.functionBlocks]) {
     const chain =
       pou.kind === "FunctionBlockDeclaration" ? fbChain(fbs, pou.name) : [pou];
+    const first = chain[0];
+    const base =
+      first?.kind === "FunctionBlockDeclaration"
+        ? first.extends?.toUpperCase()
+        : undefined;
     const members = [
       ...own,
       ...namesOf(chain.flatMap((p) => p.varBlocks)),
@@ -1089,10 +1109,11 @@ function warnLibraryGlobals(
           method.name.toUpperCase(),
           ...namesOf(method.varBlocks),
         ]),
+        base,
       );
     }
     const rest = new Set(members);
-    for (const node of [...pou.varBlocks, ...pou.body]) scan(node, rest);
+    for (const node of [...pou.varBlocks, ...pou.body]) scan(node, rest, base);
     if (pou.kind !== "FunctionBlockDeclaration") continue;
     for (const p of pou.properties) {
       const locals = new Set([
@@ -1103,7 +1124,7 @@ function warnLibraryGlobals(
         ]),
       ]);
       for (const node of [...(p.getter ?? []), ...(p.setter ?? [])]) {
-        scan(node, locals);
+        scan(node, locals, base);
       }
     }
   }

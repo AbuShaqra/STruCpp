@@ -88,6 +88,8 @@ export interface LibraryCodeReads {
   ofBlock(block: string, key: string): readonly string[];
   /** The keys recorded for FUNCTION_BLOCK `block`. */
   blockKeys(block: string): readonly string[];
+  /** `block`, or a base of it, has a member `upper`. */
+  hasMember(block: string, upper: string): boolean;
   /** What creating a value of type `upper` reads. */
   ofCreation(upper: string): readonly string[];
 }
@@ -509,6 +511,15 @@ export class CallReadTracer {
   /** The library FUNCTION_BLOCK `fb`'s chain of project blocks extends, if any. */
   private libraryBase(fb: FunctionBlockDeclaration): string | undefined {
     return this.chain(fb).at(-1)?.extends?.toUpperCase();
+  }
+
+  /** `fb` inherits a member `upper` from a library's FUNCTION_BLOCK. */
+  private libraryMember(
+    fb: FunctionBlockDeclaration | undefined,
+    upper: string,
+  ): boolean {
+    const base = fb && this.libraryBase(fb);
+    return base !== undefined && this.library?.hasMember(base, upper) === true;
   }
 
   /** `unit` runs the code `key` of a library's FUNCTION_BLOCK. */
@@ -1794,9 +1805,14 @@ export class CallReadTracer {
     if (global !== undefined) {
       return this.globalOf(global, this.globals.get(global)?.type);
     }
-    return this.library?.isGlobal(upper) === true && !this.functions.has(upper)
-      ? { type: undefined, dynamic: false, library: upper }
-      : undefined;
+    if (
+      this.library?.isGlobal(upper) !== true ||
+      this.functions.has(upper) ||
+      this.libraryMember(ctx.fb, upper)
+    ) {
+      return undefined;
+    }
+    return { type: undefined, dynamic: false, library: upper };
   }
 
   /**
