@@ -613,3 +613,92 @@ END_PROGRAM
     ]);
   });
 });
+
+describe.each(SETS)("the parts of the CONCAT_ functions (%s)", (_, options) => {
+  const diagnose = (vars: string, body: string, declared = "") => {
+    const r = compile(
+      `${declared}PROGRAM Main\nVAR ${vars} b : BOOL; f : REAL; u : ULINT; w : WORD; d : DATE; END_VAR\n${body}\nEND_PROGRAM\n`,
+      { ...options, libraries },
+    );
+    return {
+      errors: r.errors.map((e) => e.message),
+      warnings: r.warnings
+        .map((w) => w.message)
+        .filter((w) => !w.startsWith("Instruction List")),
+    };
+  };
+  const notAnInteger = (fn: string, part: string, type: string): string =>
+    `Argument '${part}' of '${fn}' expects ANY_INT, got ${type}; convert it with ${type}_TO_INT`;
+
+  it.each([
+    ["CONCAT_DATE", "YEAR", "", "d := CONCAT_DATE(b, 1, 1);"],
+    ["CONCAT_DATE", "DAY", "", "d := CONCAT_DATE(2024, 1, TRUE);"],
+    [
+      "CONCAT_DATE",
+      "DAY",
+      "",
+      "d := CONCAT_DATE(DAY := f > 1, MONTH := 1, YEAR := 1);",
+    ],
+    ["CONCAT_TOD", "HOUR", "t : TOD;", "t := CONCAT_TOD(b, 1, 1, 1);"],
+    ["CONCAT_LTOD", "SECOND", "t : LTOD;", "t := CONCAT_LTOD(1, 1, b, 1);"],
+    ["CONCAT_DT", "MONTH", "t : DT;", "t := CONCAT_DT(1, b, 1, 1, 1, 1, 1);"],
+    [
+      "CONCAT_LDT",
+      "MILLISECOND",
+      "t : LDT;",
+      "t := CONCAT_LDT(1, 1, 1, 1, 1, 1, b);",
+    ],
+    ["CONCAT_DATE", "MONTH", "e : DATE := CONCAT_DATE(1, TRUE, 1);", ";"],
+    ["CONCAT_DATE", "MONTH", "", "LD 2024\nCONCAT_DATE b, 1\nST d"],
+  ])("refuse a BOOL: %s, %s", (fn, part, vars, body) => {
+    expect(diagnose(vars, body)).toEqual({
+      errors: [notAnInteger(fn, part, "BOOL")],
+      warnings: [],
+    });
+  });
+
+  it("take a REAL as LEFT does", () => {
+    const refused = "dialect" in options;
+    expect(diagnose("", "d := CONCAT_DATE(f, 1, 1);")).toEqual({
+      errors: refused ? [notAnInteger("CONCAT_DATE", "YEAR", "REAL")] : [],
+      warnings: refused
+        ? []
+        : ["Implicit narrowing conversion from REAL to LINT"],
+    });
+  });
+
+  it("take every integer and bit string", () => {
+    expect(diagnose("", "d := CONCAT_DATE(u, w, USINT#29);")).toEqual({
+      errors: [],
+      warnings: [],
+    });
+  });
+
+  it("leave a user's FUNCTION of the name alone", () => {
+    expect(
+      diagnose(
+        "",
+        "d := CONCAT_DATE(b);",
+        "FUNCTION CONCAT_DATE : DATE VAR_INPUT q : BOOL; END_VAR END_FUNCTION\n",
+      ),
+    ).toEqual({ errors: [], warnings: [] });
+  });
+});
+
+describe("the parts of CONCAT_DATE in a test file", () => {
+  it("refuse a BOOL", () => {
+    const r = runTestFile(`TEST 'a'
+VAR d : DATE; b : BOOL; END_VAR
+d := CONCAT_DATE(b, 1, 1);
+ASSERT_EQ(CONCAT_DATE(2024, b, 1), D#2024-01-01);
+END_TEST
+`);
+    expect(r.status).toBe(1);
+    expect(r.text).toContain(
+      "Argument 'YEAR' of 'CONCAT_DATE' expects ANY_INT",
+    );
+    expect(r.text).toContain(
+      "Argument 'MONTH' of 'CONCAT_DATE' expects ANY_INT",
+    );
+  });
+});

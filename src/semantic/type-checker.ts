@@ -212,7 +212,10 @@ import {
 } from "../dialect.js";
 import { bindStdFunctionArguments } from "./std-function-args.js";
 import { keepState } from "./state-journal.js";
-import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
+import {
+  STD_FUNCTIONS_LIBRARY,
+  YIELDING_FUNCTIONS_LIBRARY,
+} from "../library/library-manifest.js";
 import {
   libraryOverloadFor,
   standardOverQualified,
@@ -2557,7 +2560,13 @@ export class TypeChecker {
     const timer =
       declared !== undefined ? this.stdTimerName(declared.name) : undefined;
     try {
-      this.checkStrictArguments(inputs, call.arguments, scope, timer, binding);
+      this.checkStrictArguments(
+        inputs,
+        call.arguments,
+        scope,
+        { timer, parts: this.datePartsFunction(call) },
+        binding,
+      );
       if (timer !== undefined) this.convertTestPreset(call, binding, scope);
       this.validateReferenceToArguments(inputs, call.arguments, scope, binding);
     } finally {
@@ -17592,7 +17601,10 @@ export class TypeChecker {
         this.argumentInputs(expr, scope),
         expr.arguments,
         scope,
-        this.stdTimerName(this.calledFbType(expr, scope)),
+        {
+          timer: this.stdTimerName(this.calledFbType(expr, scope)),
+          parts: this.datePartsFunction(expr),
+        },
         this.argumentBinding(expr, scope),
       );
       if (this.strict) this.checkStrictConversionArgument(expr, scope);
@@ -51901,7 +51913,8 @@ export class TypeChecker {
     inputs: CallInput[] | undefined,
     args: readonly Argument[],
     scope: Scope,
-    stdTimer?: string,
+    /** The standard timer or Table 36 function called, whose inputs are overloaded. */
+    callee?: { timer?: string | undefined; parts?: string | undefined },
     binding?: Map<Argument, CallParameter>,
   ): void {
     if (!inputs) return;
@@ -51969,15 +51982,61 @@ export class TypeChecker {
       }
       // Table 46: TP, TON and TOF take a TIME or an LTIME preset.
       if (
-        stdTimer !== undefined &&
+        callee?.timer !== undefined &&
         input.name.toUpperCase() === "PT" &&
         this.operandElementaryName(arg.value, scope) === "LTIME"
       ) {
-        this.checkLtimePreset(stdTimer, arg.value, scope);
+        this.checkLtimePreset(callee.timer, arg.value, scope);
+        return;
+      }
+      if (
+        callee?.parts !== undefined &&
+        this.checkDatePart(callee.parts, input, arg.value, scope)
+      ) {
         return;
       }
       this.checkArgumentValue(input.type.name, arg.value, scope);
     });
+  }
+
+  /** The function of Table 36 `call` calls that makes a date or time of its parts (CONCAT_DATE). */
+  private datePartsFunction(call: FunctionCallExpression): string | undefined {
+    const name = call.functionName.toUpperCase();
+    return call.instance === undefined &&
+      /^CONCAT_(?:DATE|L?TOD|L?DT)$/.test(name) &&
+      !this.findUserFunction(name) &&
+      this.ownMethod(name) === undefined &&
+      this.symbolTables.lookupFunction(name)?.libraryName ===
+        YIELDING_FUNCTIONS_LIBRARY
+      ? name
+      : undefined;
+  }
+
+  /**
+   * The parts of a date or time are ANY_INT (IEC 61131-3 Table 36), checked
+   * as the lengths of the string functions are: a BOOL is an error, a REAL one
+   * under iec-3. True when `value` needs no other check.
+   */
+  private checkDatePart(
+    fn: string,
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const base = this.operandElementaryName(value, scope);
+    if (base === undefined) return false;
+    const real = base === "REAL" || base === "LREAL";
+    if (base === "BOOL" || (real && this.inOutErrors && !this.strict)) {
+      const { startLine, startCol, file } = value.sourceSpan;
+      this.addError(
+        `Argument '${input.name}' of '${fn}' expects ANY_INT, got ${base}; convert it with ${base}_TO_INT`,
+        startLine,
+        startCol,
+        file,
+      );
+      return true;
+    }
+    return !this.strict && base === "ULINT";
   }
 
   /** TP, TON or TOF when `typeName` is that block of the standard library, also through aliases. */
