@@ -3784,6 +3784,12 @@ export class Scope {
     return symbol !== undefined && this.librarySymbols.has(symbol);
   }
 
+  /** The library whose symbol `name` is bound to; undefined for none. */
+  definingLibrary(name: string): string | undefined {
+    const symbol = this.symbols.get(name.toUpperCase());
+    return symbol === undefined ? undefined : this.librarySymbols.get(symbol);
+  }
+
   /**
    * Define a symbol, replacing any existing definition.
    * Used by the analyzer when user code redefines a library-registered symbol.

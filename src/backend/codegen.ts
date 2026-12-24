@@ -16543,9 +16543,10 @@ export class CodeGenerator {
       enumMembers !== undefined &&
       ((enumMembers.has(expr.fieldAccess[0]?.toUpperCase() ?? "") &&
         // `Mode.Run` of a STRUCT variable Mode with a field Run
-        (this.currentScopeVarTypes.get(nameUpper) === undefined ||
+        (expr.typedLiteral === true ||
           this.resolveMemberType(
-            this.currentScopeVarTypes.get(nameUpper),
+            this.currentScopeVarTypes.get(nameUpper) ??
+              this.globalDeclType(nameUpper)?.name,
             expr.fieldAccess[0]!,
           ) === undefined)) ||
         (!this.currentScopeVarTypes.has(nameUpper) &&

@@ -3257,6 +3257,7 @@ function runPipeline(
           tables,
           shared,
           libraryBaseLibraries(archive, archivesByName),
+          archive.dependencies,
         );
       }
       settleLibraryAliases(tables);
