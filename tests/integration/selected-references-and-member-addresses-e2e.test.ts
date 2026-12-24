@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * E2E: a library whose dependency is not loaded while the sources declare the
+ * missing name, and SEL and MUX of references to ARRAYs.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile, type CompileOptions } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+const messages = (
+  source: string,
+  options: Partial<CompileOptions> = {},
+): string[] => compile(source, options).errors.map((e) => e.message);
+
+describe("a dependency that is not loaded", () => {
+  const library = (
+    name: string,
+    source: string,
+    dependencies: StlibArchive[] = [],
+  ): StlibArchive => {
+    const built = compileStlib([{ source, fileName: `${name}.st` }], {
+      name,
+      version: "1.0.0",
+      namespace: name,
+      dependencies,
+    });
+    expect(built.errors).toEqual([]);
+    return built.archive;
+  };
+  const base = library(
+    "L1",
+    `FUNCTION FK : INT FK := 3; END_FUNCTION
+FUNCTION_BLOCK BaseB VAR_OUTPUT q : INT; END_VAR q := 1; END_FUNCTION_BLOCK
+TYPE Rec : STRUCT a : INT; END_STRUCT; END_TYPE`,
+  );
+  const user = library(
+    "L3",
+    `FUNCTION FD : INT FD := FK(); END_FUNCTION
+FUNCTION FR : INT VAR r : Rec; END_VAR FR := r.a; END_FUNCTION
+FUNCTION_BLOCK Der EXTENDS BaseB VAR z : INT; END_VAR z := q; END_FUNCTION_BLOCK
+FUNCTION Free : INT Free := 7; END_FUNCTION`,
+    [base],
+  );
+  const main = (vars: string, body: string): string =>
+    `PROGRAM Main VAR ${vars} END_VAR ${body} END_PROGRAM`;
+  const refusal = (name: string): string =>
+    `Library 'L3', which this program uses, needs '${name}' of library 'L1', which is not loaded: ` +
+    `load 'L1' too, and rename the '${name}' declared here, which is not the library's`;
+
+  it.each([
+    [
+      "FK",
+      "FUNCTION FK : INT FK := 9; END_FUNCTION",
+      main("i : INT;", "i := FD();"),
+    ],
+    [
+      "BaseB",
+      "FUNCTION_BLOCK BaseB VAR_OUTPUT q : INT; END_VAR q := 4; END_FUNCTION_BLOCK",
+      main("d : Der;", "d();"),
+    ],
+    [
+      "Rec",
+      "TYPE Rec : STRUCT a : DINT; b : INT; END_STRUCT; END_TYPE",
+      main("i : INT;", "i := FR();"),
+    ],
+  ])("does not take the sources' %s for it", (name, declaration, program) => {
+    expect(
+      messages(`${declaration}\n${program}`, { libraries: [user] }),
+    ).toEqual([refusal(name)]);
+  });
+
+  it("names the name the sources declare before another one", () => {
+    const source = `FUNCTION_BLOCK BaseB VAR_OUTPUT q : INT; END_VAR q := 4; END_FUNCTION_BLOCK
+${main("i : INT; d : Der;", "i := FD(); d();")}`;
+    expect(messages(source, { libraries: [user] })).toEqual([refusal("BaseB")]);
+  });
+
+  it("does not ask for a dependency no used declaration needs", () => {
+    const source = `FUNCTION FK : INT FK := 9; END_FUNCTION
+${main("i : INT;", "i := Free() + FK();")}`;
+    expect(messages(source, { libraries: [user] })).toEqual([]);
+  });
+});
+
+describe("SEL and MUX of references to ARRAYs", () => {
+  const TYPES =
+    "TYPE AR : ARRAY[0..2] OF INT; AR3 : ARRAY[0..3] OF INT; END_TYPE\n";
+  const errors = (vars: string, body: string): string[] =>
+    messages(
+      `${TYPES}PROGRAM Main VAR g : BOOL; ${vars} END_VAR ${body} END_PROGRAM`,
+    );
+
+  it.each([
+    [
+      "other bounds",
+      "a : ARRAY[0..3] OF INT; r : REF_TO ARRAY[0..2] OF INT;",
+      "r := SEL(g, r, REF(a));",
+      "'SEL' mixes REF_TO ARRAY[0..2] OF INT and REF_TO ARRAY[0..3] OF INT; a selection takes one type",
+    ],
+    [
+      "another element type",
+      "a : ARRAY[0..2] OF DINT; r : REF_TO ARRAY[0..2] OF INT;",
+      "r := SEL(g, r, REF(a));",
+      "'SEL' mixes REF_TO ARRAY[0..2] OF INT and REF_TO ARRAY[0..2] OF DINT; a selection takes one type",
+    ],
+    [
+      "two REF of other bounds",
+      "a : ARRAY[0..2] OF INT; b : ARRAY[0..3] OF INT; r : REF_TO ARRAY[0..2] OF INT;",
+      "r := SEL(g, REF(a), REF(b));",
+      "'SEL' mixes REF_TO ARRAY[0..2] OF INT and REF_TO ARRAY[0..3] OF INT; a selection takes one type",
+    ],
+    [
+      "a pointer",
+      "a : ARRAY[0..2] OF INT; r : REF_TO ARRAY[0..2] OF INT; p : POINTER TO ARRAY[0..2] OF INT;",
+      "r := MUX(1, REF(a), p);",
+      "'MUX' mixes REF_TO ARRAY[0..2] OF INT and POINTER TO ARRAY[0..2] OF INT; a selection takes one type",
+    ],
+    [
+      "aliases of other bounds",
+      "r : REF_TO AR; s : REF_TO AR3;",
+      "r := SEL(g, r, s);",
+      "'SEL' mixes REF_TO AR and REF_TO AR3; a selection takes one type",
+    ],
+    [
+      "a selection for other bounds",
+      "a : ARRAY[0..2] OF INT; r : REF_TO ARRAY[0..3] OF INT;",
+      "r := SEL(g, REF(a), REF(a));",
+      "Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO ARRAY[0..3] OF INT: a REF_TO can only hold a reference to its declared type",
+    ],
+  ])("refuses %s", (_name, vars, body, message) => {
+    expect(errors(vars, body)).toEqual([message]);
+  });
+});
+
+describe.skipIf(!hasGpp)("the built programs", () => {
+  let tempDir = "";
+  let pchPath = "";
+  beforeAll(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-selected-"));
+    pchPath = createPCH(tempDir);
+  }, 60000);
+  afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  /** Builds `source` with `mainCode`'s statements as main() and returns its output lines. */
+  function run(
+    source: string,
+    mainCode: string,
+    testName: string,
+    options: Partial<CompileOptions> = {},
+  ): string[] {
+    const result = compile(source, {
+      headerFileName: "generated.hpp",
+      ...options,
+    });
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    return compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      mainCode: `#include "generated.hpp"
+#include <iostream>
+using namespace strucpp;
+int main() { ${mainCode} }`,
+      testName,
+    }).split(/\r?\n/);
+  }
+  const printed = (count: number): string =>
+    `Program_MAIN p; p.run(); ${Array.from({ length: count }, (_, i) => `std::cout << static_cast<long long>(p.O${i + 1}.get()) << "\\n";`).join(" ")}`;
+
+  it("select a reference to an ARRAY", () => {
+    const source = `TYPE AR : ARRAY[0..2] OF INT; S : STRUCT r : REF_TO ARRAY[0..2] OF INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK Counter VAR_OUTPUT x : INT; END_VAR x := x + 1; END_FUNCTION_BLOCK
+FUNCTION Sum : INT VAR_INPUT r : REF_TO ARRAY[0..2] OF INT; END_VAR Sum := r^[0] + r^[1] + r^[2]; END_FUNCTION
+FUNCTION Pick : INT VAR_INPUT g : BOOL; END_VAR
+VAR a : ARRAY[0..2] OF INT := [1, 2, 3]; b : AR := [4, 5, 6]; r : REF_TO ARRAY[0..2] OF INT; END_VAR
+r := REF(a); r := SEL(g, r, REF(b)); Pick := r^[2]; END_FUNCTION
+PROGRAM Main VAR
+a : ARRAY[0..2] OF INT := [1, 2, 3]; b : AR := [4, 5, 6]; ra : REF_TO ARRAY[0..2] OF INT; rn : REF_TO AR; g : BOOL := TRUE; s1 : S;
+m1 : ARRAY[0..1, 1..2] OF INT := [1, 2, 3, 4]; m2 : ARRAY[0..1, 1..2] OF INT := [5, 6, 7, 8]; rm : REF_TO ARRAY[0..1, 1..2] OF INT;
+f1 : ARRAY[0..1] OF Counter; f2 : ARRAY[0..1] OF Counter; rf : REF_TO ARRAY[0..1] OF Counter;
+t1 : ARRAY[0..1] OF STRING[10] := ['a', 'bcd']; t2 : ARRAY[0..1] OF STRING[10] := ['a', 'bcde']; rt : REF_TO ARRAY[0..1] OF STRING[10];
+aa : ARRAY[0..1] OF ARRAY[0..2] OF INT := [[1, 2, 3], [7, 8, 9]];
+i2 : INT := 77; p1 : ARRAY[0..1] OF POINTER TO INT; p2 : ARRAY[0..1] OF POINTER TO INT; rp : REF_TO ARRAY[0..1] OF POINTER TO INT;
+o1 : INT; o2 : INT; o3 : INT; o4 : INT; o5 : INT; o6 : INT; o7 : INT; o8 : INT; o9 : INT; o10 : INT; o11 : INT; o12 : INT; o13 : BOOL; o14 : INT;
+END_VAR
+ra := REF(a); ra := SEL(g, ra, REF(b)); o1 := ra^[1];
+ra := MUX(1, REF(a), REF(b), ra); o2 := ra^[2];
+rn := SEL(NOT g, REF(a), ra); o3 := rn^[0];
+s1.r := REF(a); ra := SEL(g, ra, s1.r); o4 := ra^[2];
+rm := REF(m1); rm := SEL(g, rm, REF(m2)); o5 := rm^[1, 2];
+rf := REF(f1); rf := SEL(g, rf, REF(f2)); rf^[1](); rf^[1](); o6 := f2[1].x;
+rt := REF(t1); rt := SEL(g, rt, REF(t2)); o7 := LEN(rt^[1]);
+ra := SEL(g, ra, REF(aa[1])); o8 := ra^[1];
+p2[1] := ADR(i2); rp := REF(p1); rp := SEL(g, rp, REF(p2)); o9 := rp^[1]^;
+o10 := Sum(SEL(g, ra, REF(b))); o11 := Pick(TRUE) * 10 + Pick(FALSE);
+s1.r := SEL(g, NULL, SEL(g, ra, REF(a))); o12 := s1.r^[2];
+o13 := SEL(g, ra, NULL) = NULL;
+ra := SEL(g, REF(a), ADR(b)); o14 := ra^[0];
+END_PROGRAM`;
+    expect(run(source, printed(14), "arrays").map(Number)).toEqual([
+      5, 6, 1, 3, 8, 2, 4, 8, 77, 15, 63, 3, 1, 4,
+    ]);
+  }, 60000);
+
+  it("select a reference from a nested selection", () => {
+    const source = `PROGRAM Main VAR a : INT := 4; b : INT := 5; r : REF_TO INT; g : BOOL := TRUE; o1 : INT; o2 : INT; o3 : INT; END_VAR
+r := SEL(g, NULL, SEL(g, r, REF(a))); o1 := r^;
+r := MUX(1, r, SEL(g, r, REF(b)), REF(a)); o2 := r^;
+r := SEL(g, REF(b), SEL(g, REF(b), ADR(a))); o3 := r^;
+END_PROGRAM`;
+    expect(run(source, printed(3), "nested")).toEqual(["4", "5", "4"]);
+  }, 60000);
+});
