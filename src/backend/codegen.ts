@@ -15940,7 +15940,9 @@ export class CodeGenerator {
       // The C++ name: another one for a variable named as its own type, an in/out or a VAR_INST
       varName = this.generateVariableExpression(variable);
     }
-    const start = this.sharedReadsOnce(stmt.start);
+    const startValue = this.sharedReadsOnce(stmt.start);
+    const start =
+      this.subrangeStore(variable, startValue, stmt.start) ?? startValue;
     const endValue = this.sharedReadsOnce(stmt.end);
     // An integer that counts up to an address compares with its number
     const end =
@@ -16028,6 +16030,11 @@ export class CodeGenerator {
       used: false,
     };
     this.loopExitLabelStack.push(exitLabel);
+    // The step may pass a subrange's end, but the body sees no such value
+    const seen = this.subrangeStore(variable, now);
+    if (seen !== undefined) {
+      this.emit(`${indent}${this.options.indent}static_cast<void>(${seen});`);
+    }
     this.generateStatements(stmt.body, indent + this.options.indent);
     this.loopExitLabelStack.pop();
     this.emitLineDirective(stmt.sourceSpan.endLine);

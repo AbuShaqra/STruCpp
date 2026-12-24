@@ -133,3 +133,63 @@ END_PROGRAM`);
     );
   });
 });
+
+describe("a FOR over a subrange", () => {
+  const S = `TYPE S : INT (2..9); END_TYPE\n`;
+
+  it("refuses a constant start or end outside it", () => {
+    const loop = (head: string): string[] =>
+      check(`${S}VAR_GLOBAL CONSTANT Z : INT := 0; END_VAR
+PROGRAM Main VAR s1 : S; n : INT; END_VAR
+FOR s1 := ${head} DO n := n + s1; END_FOR
+END_PROGRAM`).errors;
+    const outside = (v: number): string =>
+      `The value ${v} is outside the subrange 2..9 of 's1'`;
+    expect(loop("0 TO 12")).toEqual([outside(0), outside(12)]);
+    expect(loop("2 TO 10")).toEqual([outside(10)]);
+    expect(loop("9 TO 1 BY -1")).toEqual([outside(1)]);
+    // The body sees 2 and 9 only, or nothing
+    expect(loop("2 TO 10 BY 7")).toEqual([]);
+    expect(loop("2 TO Z")).toEqual([]);
+    expect(loop("2 TO 9")).toEqual([]);
+    expect(loop("9 TO 2 BY -1")).toEqual([]);
+  });
+
+  it.skipIf(!hasGpp)(
+    "may step past its end, and faults on a value the body sees",
+    () => {
+      const source = (last: string): string => `${S}VAR_GLOBAL g : S; END_VAR
+FUNCTION F : S VAR_INPUT z : INT; END_VAR
+FOR F := 2 TO z DO ; END_FOR F := 3;
+END_FUNCTION
+FUNCTION_BLOCK FB VAR s : S; x : INT; END_VAR
+METHOD PUBLIC M VAR_INPUT z : INT; END_VAR
+FOR s := 9 TO z BY -1 DO x := x + s; END_FOR
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR s1 : S; n, k, f1, x : INT; r : REFERENCE TO S; b : FB; one : INT := 1; END_VAR
+VAR_EXTERNAL g : S; END_VAR
+FOR s1 := 2 TO 9 DO n := n + s1; END_FOR
+FOR s1 := 9 TO 2 BY -1 DO n := n + s1; END_FOR
+FOR s1 := 2 TO one DO n := 99; END_FOR
+FOR g := 2 TO 9 DO k := k + g; END_FOR
+r REF= s1; FOR r := 2 TO 9 BY 1 DO k := k + r; END_FOR
+f1 := F(9); b.M(${last}); x := b.x;
+END_PROGRAM`;
+      const names = ["n", "k", "f1", "x"];
+      expect(run(source("2"), names)).toBe("88 88 3 44");
+      expect(run(source("1"), names)).toMatch(
+        /^fault: Value 1 outside 2\.\.9 stored in s in FB\.M/i,
+      );
+      expect(
+        run(
+          `${S}PROGRAM Main VAR s1 : S; a : INT; n : INT; END_VAR
+FOR s1 := a TO 9 DO n := n + 1; END_FOR
+END_PROGRAM`,
+          ["n"],
+        ),
+      ).toMatch(/^fault: Value 0 outside 2\.\.9 stored in s1/i);
+    },
+  );
+});

@@ -28231,6 +28231,7 @@ export class TypeChecker {
             this.warnEndlessFor(stmt, spelled, ctrlType, scope);
           }
         }
+        this.refuseLoopOutsideSubrange(stmt, scope);
         this.checkLoopBody(stmt.body, scope);
         this.checkForAlterations(stmt, scope);
         break;
@@ -30722,6 +30723,46 @@ export class TypeChecker {
       span.startCol,
       span.file,
     );
+  }
+
+  /**
+   * The constant start of a FOR over a subrange, and a constant end the body
+   * sees a value at or before that lies outside (`2 TO 10 BY 7` sees 2 and 9).
+   */
+  private refuseLoopOutsideSubrange(stmt: ForStatement, scope: Scope): void {
+    const control: VariableExpression = {
+      kind: "VariableExpression",
+      sourceSpan: stmt.sourceSpan,
+      name: stmt.controlVariable,
+      subscripts: [],
+      fieldAccess: [],
+      isDereference: false,
+    };
+    const type =
+      this.accessedDeclaredType(control, scope) ??
+      this.resultVariableType(stmt.controlVariable);
+    const range = subrangeBounds(
+      type?.name,
+      (upper) => this.symbolTables.lookupType(upper)?.declaration,
+    );
+    if (range === undefined) return;
+    this.refuseOutsideSubrange(type, control, stmt.start, scope);
+    const constant = (e: Expression): bigint | undefined =>
+      foldIntegerConstant(e, scope, true);
+    const step = stmt.step === undefined ? 1n : constant(stmt.step);
+    const end = constant(stmt.end);
+    if (step === undefined || step === 0n || end === undefined) return;
+    const start = constant(stmt.start);
+    let last = end;
+    if (start !== undefined) {
+      if (step > 0n ? start > end : start < end) return;
+      last = start + ((end - start) / step) * step;
+    } else if (step !== 1n && step !== -1n) {
+      return;
+    }
+    if (step > 0n ? last > range.hi : last < range.lo) {
+      this.refuseOutsideSubrange(type, control, stmt.end, scope);
+    }
   }
 
   /**
