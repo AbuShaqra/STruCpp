@@ -2051,7 +2051,7 @@ function buildFBEntry(
     varBlocks: Array<{
       blockType: string;
       isConstant?: boolean;
-      declarations: Array<{ names: string[]; type: TypeReference }>;
+      declarations: VarDeclaration[];
     }>;
   },
   ctx?: MemberManglingContext,
@@ -2070,6 +2070,9 @@ function buildFBEntry(
             if (cppName !== n) entry.cppName = cppName;
             if (blockType !== "VAR_OUTPUT" && b.isConstant === true) {
               entry.readOnly = true;
+              const value =
+                blockType === "VAR_INPUT" ? localConstantValue(d) : undefined;
+              if (value !== undefined) entry.value = value;
             }
             return entry;
           }),

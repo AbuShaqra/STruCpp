@@ -140,6 +140,35 @@ describe("a constant of a library's type in an ARRAY bound", () => {
   });
 });
 
+const DERIVED = `VAR_GLOBAL CONSTANT ic : INT := 9; END_VAR
+FUNCTION_BLOCK D EXTENDS B
+VAR a : ARRAY[0..ic] OF INT; b : ARRAY[0..jc] OF INT; END_VAR
+VAR_OUTPUT o, p : DINT; END_VAR
+o := UPPER_BOUND(a, 1); p := UPPER_BOUND(b, 1);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d : D; r : ARRAY[0..9] OF DINT; END_VAR
+d(); r[0] := d.o; r[1] := d.p;
+END_PROGRAM
+`;
+const BLOCK = `FUNCTION_BLOCK B
+VAR CONSTANT kc : INT := 3; END_VAR
+VAR_INPUT CONSTANT ic : INT := 2; jc : INT := kc + 1; END_VAR
+END_FUNCTION_BLOCK
+`;
+
+describe("a library base's VAR_INPUT CONSTANT in a derived block's bound", () => {
+  it("hides a global, also where the archive has no value", () => {
+    const lib = library("LA", BLOCK);
+    for (const input of lib.manifest.functionBlocks[0]!.inputs) {
+      delete input.value;
+    }
+    const note = (name: string): string =>
+      `The bounds of an ARRAY must be integer constants: '${name}' is a constant of a library FUNCTION_BLOCK, which carries no value here`;
+    expect(messages(build(DERIVED, [lib]))).toEqual([note("ic"), note("jc")]);
+  });
+});
+
 describe.skipIf(!hasGpp)("constants in ARRAY bounds (g++)", () => {
   let tempDir = "";
   let pchPath = "";
@@ -172,6 +201,16 @@ int main() {
     });
     return out.trim().split(/\s+/).map(Number);
   };
+
+  it("takes a library base's VAR_INPUT CONSTANT as a source base's", () => {
+    const own = build(BLOCK + DERIVED);
+    const lib = build(DERIVED, [library("LA", BLOCK)]);
+    expect(lib.warnings.map((w) => w.message)).toEqual(
+      own.warnings.map((w) => w.message),
+    );
+    expect(run(own, "input_constant_own", 2)).toEqual([2, 4]);
+    expect(run(lib, "input_constant_library", 2)).toEqual([2, 4]);
+  });
 
   it("takes elements and members of a library's types", () => {
     const dims = [

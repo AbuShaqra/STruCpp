@@ -2910,7 +2910,7 @@ function runPipeline(
                 ...(fb.temps ?? []),
               ].map((m) => m.name);
               const constants = new Map(
-                (fb.locals ?? [])
+                [...fb.inputs, ...(fb.locals ?? [])]
                   .filter((m) => m.readOnly === true)
                   .map((m) => [m.name.toUpperCase(), m.value]),
               );

@@ -168,7 +168,7 @@ export interface LibraryVarType {
   /** The declaring block was `VAR CONSTANT`, or the parameter `VAR_INPUT CONSTANT` or `VAR_IN_OUT CONSTANT`: read-only. */
   readOnly?: true;
   /**
-   * An integer `VAR CONSTANT`'s value, when its initial value folds to one (a
+   * An integer `VAR CONSTANT`'s or `VAR_INPUT CONSTANT`'s value, when its initial value folds to one (a
    * derived block's ARRAY bounds and STRING lengths may name it). Optional, no
    * format bump: absent in older archives and on any other variable.
    */
