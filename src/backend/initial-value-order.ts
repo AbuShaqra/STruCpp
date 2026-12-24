@@ -5,7 +5,7 @@
  * block are stored: a variable after the ones its value reads.
  */
 
-import { leftChain, walkAST } from "../ast-utils.js";
+import { accessIndices, leftChain, walkAST } from "../ast-utils.js";
 import type {
   ASTNode,
   Expression,
@@ -148,10 +148,7 @@ function namesReadToBind(target: Expression, names: InitialNames): Set<string> {
     return out;
   }
   if (dereferences(target) > 0) out.add(target.name.toUpperCase());
-  target.subscripts.forEach(add);
-  for (const step of target.accessChain ?? []) {
-    if (step.kind === "subscript") step.indices.forEach(add);
-  }
+  accessIndices(target).forEach(add);
   return out;
 }
 

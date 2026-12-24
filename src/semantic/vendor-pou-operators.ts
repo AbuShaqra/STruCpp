@@ -370,8 +370,10 @@ export function lowerPouOperators(
     return pouName === undefined ? undefined : stringLiteral(pouName, span);
   };
 
+  const seen = new Set<object>();
   const rewrite = (node: unknown, ctx: Context): void => {
-    if (typeof node !== "object" || node === null) return;
+    if (typeof node !== "object" || node === null || seen.has(node)) return;
+    seen.add(node);
     if (Array.isArray(node)) {
       for (const item of node) rewrite(item, ctx);
       return;
@@ -567,8 +569,10 @@ export function lowerTestPouOperators(
     );
   const setupNames = localNames(testFile.setup?.varBlocks);
   let locals: ReadonlySet<string> = setupNames;
+  const seen = new Set<object>();
   const rewrite = (node: unknown, section: "Decl" | "Impl"): void => {
-    if (typeof node !== "object" || node === null) return;
+    if (typeof node !== "object" || node === null || seen.has(node)) return;
+    seen.add(node);
     if (Array.isArray(node)) {
       for (const item of node) rewrite(item, section);
       return;

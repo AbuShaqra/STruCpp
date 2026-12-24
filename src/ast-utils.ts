@@ -682,16 +682,8 @@ export function getChildren(node: ASTNode): ASTNode[] {
 
     case "VariableExpression": {
       const ve = node as VariableExpression;
-      // `accessChain` holds its own clones of the indices — walking both visits each twice.
-      if (ve.accessChain) {
-        for (const step of ve.accessChain) {
-          if (step.kind === "subscript") {
-            children.push(...step.indices);
-          }
-        }
-      } else {
-        children.push(...ve.subscripts);
-      }
+      // `subscripts` and `accessChain` hold the same index nodes: visit each once.
+      children.push(...accessIndices(ve));
       break;
     }
 
@@ -776,6 +768,14 @@ export function getChildren(node: ASTNode): ASTNode[] {
   }
 
   return children;
+}
+
+/** The index expressions of a variable access, each once and in order (`a[i].b[j]`: i and j). */
+export function accessIndices(expr: VariableExpression): Expression[] {
+  if (expr.accessChain === undefined) return expr.subscripts;
+  return expr.accessChain.flatMap((step) =>
+    step.kind === "subscript" ? step.indices : [],
+  );
 }
 
 /** `e` without the parentheses around it. */

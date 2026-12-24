@@ -176,6 +176,7 @@ import {
   type SpelledName,
 } from "./enum-name-clash.js";
 import {
+  accessIndices,
   dividesMixedSigns,
   isEnEnoArgument,
   isEnoArgument,
@@ -1412,14 +1413,6 @@ const BOUND_CALLS: ReadonlySet<string> = new Set([
   "LOWER_BOUND",
   "UPPER_BOUND",
 ]);
-
-/** The index expressions of a variable access (`a[i].b[j]`: i and j). */
-function accessIndices(expr: VariableExpression): Expression[] {
-  if (expr.accessChain === undefined) return expr.subscripts;
-  return expr.accessChain.flatMap((s) =>
-    s.kind === "subscript" ? s.indices : [],
-  );
-}
 
 /** A call's parameters in declaration order, outputs marked; a library METHOD's flagged. */
 type OutputParams = Array<{
@@ -3381,6 +3374,11 @@ export class TypeChecker {
       if (cached !== undefined) expr.resolvedType = cached;
       return cached;
     }
+    const typed = this.typedOperands?.get(expr);
+    if (typed !== undefined) {
+      expr.resolvedType = typed;
+      return typed;
+    }
     const inferred = this.inferType(expr, scope);
     // A TYPE alias of REFERENCE TO T reads and writes T, as the inline spelling
     const type = inferred && (this.referencedType(inferred) ?? inferred);
@@ -3388,6 +3386,37 @@ export class TypeChecker {
       expr.resolvedType = type;
     }
     return type;
+  }
+
+  /** Operands typed as a call's arguments, while the operator that stands for the call is typed. */
+  private typedOperands: Map<Expression, IECType> | undefined;
+
+  /**
+   * The type of `operator`, built on `operands`, the typed arguments of a call.
+   * An argument that is itself a call or an operation is not typed again: that
+   * would double the work at every level of `ADD(1, ADD(1, ...))`.
+   */
+  private typeOfOperator(
+    operator: Expression,
+    operands: readonly Expression[],
+    scope: Scope,
+  ): IECType | undefined {
+    const saved = this.typedOperands;
+    this.typedOperands = new Map();
+    for (const operand of operands) {
+      if (
+        operand.resolvedType !== undefined &&
+        operand.kind !== "LiteralExpression" &&
+        operand.kind !== "VariableExpression"
+      ) {
+        this.typedOperands.set(operand, operand.resolvedType);
+      }
+    }
+    try {
+      return this.resolveExprType(operator, scope);
+    } finally {
+      this.typedOperands = saved;
+    }
   }
 
   /** Left-spine results already typed while folding a long binary chain. */
@@ -15137,18 +15166,17 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const binary = args
-      .map((a) => a.value)
-      .reduce(
-        (left, right): Expression => ({
-          kind: "BinaryExpression",
-          operator,
-          left,
-          right,
-          sourceSpan: expr.sourceSpan,
-        }),
-      ) as BinaryExpression;
-    const type = this.resolveExprType(binary, scope);
+    const operands = args.map((a) => a.value);
+    const binary = operands.reduce(
+      (left, right): Expression => ({
+        kind: "BinaryExpression",
+        operator,
+        left,
+        right,
+        sourceSpan: expr.sourceSpan,
+      }),
+    ) as BinaryExpression;
+    const type = this.typeOfOperator(binary, operands, scope);
     if (type === undefined) return undefined;
     expr.comparisonOperator = binary;
     expr.resolvedType = type;
@@ -49746,9 +49774,8 @@ export class TypeChecker {
       return;
     }
     // A pointer's type may be named by its target: an address converts
-    const what = this.compositeOperand(
-      arg.value.resolvedType ?? this.resolveExprType(arg.value, scope),
-    );
+    const argType = arg.value.resolvedType;
+    const what = this.compositeOperand(argType);
     if (what !== undefined && !this.yieldsAddress(arg.value, scope)) {
       if (this.refusedConversions.has(expr)) return;
       this.refusedConversions.add(expr);
@@ -49760,7 +49787,7 @@ export class TypeChecker {
       );
       return;
     }
-    if (!this.isArrayValue(arg.value, scope)) return;
+    if (!this.isArrayValue(arg.value, scope, argType)) return;
     this.addError(
       `Argument 'IN' of '${upper}' is an ARRAY: a conversion takes one value; convert each element`,
       arg.value.sourceSpan.startLine,
@@ -49770,8 +49797,11 @@ export class TypeChecker {
   }
 
   /** `value` is a whole ARRAY: by its declaration (through `p^`, fields) or its resolved type. */
-  private isArrayValue(value: Expression, scope: Scope): boolean {
-    const type = this.resolveExprType(value, scope);
+  private isArrayValue(
+    value: Expression,
+    scope: Scope,
+    type: IECType | undefined,
+  ): boolean {
     if (type?.typeKind === "array") return true;
     let name =
       type?.typeKind === "elementary"
@@ -50010,7 +50040,7 @@ export class TypeChecker {
     for (const node of chain) this.mixedSignDivisionReported.add(node);
     const errors = this.errors.length;
     const warnings = this.warnings.length;
-    const type = this.resolveExprType(binary, scope);
+    const type = this.typeOfOperator(binary, operands, scope);
     // The operands were checked as arguments already
     this.warnings.length = warnings;
     if (this.errors.length > errors || type === undefined) {
@@ -50116,7 +50146,7 @@ export class TypeChecker {
     };
     const errors = this.errors.length;
     const warnings = this.warnings.length;
-    const type = this.resolveExprType(negation, scope);
+    const type = this.typeOfOperator(negation, [operand.value], scope);
     this.warnings.length = warnings;
     if (this.errors.length > errors || type === undefined) {
       this.errors.length = errors;
@@ -51698,9 +51728,11 @@ function ownParts(stmt: Statement): Statement {
 /** True when a `p^`-like dereference occurs anywhere in the AST subtree. */
 function containsDereference(root: unknown): boolean {
   const stack: unknown[] = [root];
+  const seen = new Set<object>();
   while (stack.length > 0) {
     const node = stack.pop();
-    if (typeof node !== "object" || node === null) continue;
+    if (typeof node !== "object" || node === null || seen.has(node)) continue;
+    seen.add(node);
     if (Array.isArray(node)) {
       for (const value of node) stack.push(value);
       continue;

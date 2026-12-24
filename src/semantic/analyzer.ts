@@ -238,6 +238,7 @@ import {
   isTypeInCategory,
 } from "./type-utils.js";
 import {
+  accessIndices,
   isEnArgument,
   isEnEnoArgument,
   isEnoArgument,
@@ -2075,8 +2076,6 @@ export class SemanticAnalyzer {
         ) {
           delete v.ownList;
         }
-        // The walk reaches the access chain's copies of the indices only
-        if (v.accessChain) v.subscripts.forEach(settleQualified);
       });
     };
     const blocks = new FbInitPlan(
@@ -8713,7 +8712,7 @@ export class SemanticAnalyzer {
     varTypeMap: ReadonlyMap<string, TypeReference>,
   ): void {
     if (hasFeature(this.features, FEATURES.pointer_to)) return;
-    for (const index of indexExpressions(expr)) {
+    for (const index of accessIndices(expr)) {
       walkAST(index, (node) => {
         if (node.kind !== "FunctionCallExpression") return;
         const call = node as FunctionCallExpression;
@@ -10156,7 +10155,7 @@ export class SemanticAnalyzer {
         for (const el of expr.elements) this.requireAdrFeatureIn(el.value);
         break;
       case "VariableExpression":
-        for (const index of indexExpressions(expr)) {
+        for (const index of accessIndices(expr)) {
           this.requireAdrFeatureIn(index);
         }
         break;
@@ -16179,15 +16178,6 @@ function callResultIndices(expr: CallResultAccessExpression): Expression[] {
   return expr.accessChain.flatMap((step) =>
     step.kind === "subscript" ? step.indices : [],
   );
-}
-
-/** The index expressions of a variable access, each once (`a[i].b[j]`: i, j). */
-function indexExpressions(expr: VariableExpression): Expression[] {
-  return expr.accessChain
-    ? expr.accessChain.flatMap((step) =>
-        step.kind === "subscript" ? step.indices : [],
-      )
-    : expr.subscripts;
 }
 
 /** `(INT, VAR_IN_OUT REAL) : BOOL`: a METHOD's parameters, inputs without their kind, and result. */

@@ -21,7 +21,7 @@ import type {
   VarDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
-import { walkAST } from "../ast-utils.js";
+import { accessIndices, walkAST } from "../ast-utils.js";
 import { exactIntegerLiteralValue } from "../literal-utils.js";
 import { declarationNamed } from "../frontend/declaration-index.js";
 
@@ -399,14 +399,6 @@ function topLevelStores(
     for (const ix of accessIndices(target)) read(ix);
   }
   return out;
-}
-
-/** The indices of `v`, in order. */
-function accessIndices(v: VariableExpression): Expression[] {
-  if (v.accessChain === undefined) return v.subscripts;
-  return v.accessChain.flatMap((s) =>
-    s.kind === "subscript" ? s.indices : [],
-  );
 }
 
 /** `path`, the access path of `v`, with the text of each non-constant index (see FbInitStore.spelled). */

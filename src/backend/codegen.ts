@@ -71,6 +71,7 @@ import {
   untypedIntegerConstant,
 } from "../literal-utils.js";
 import {
+  accessIndices,
   dividesMixedSigns,
   getChildren,
   isEnArgument,
@@ -12283,14 +12284,8 @@ export class CodeGenerator {
 
   /** An index of `expr` calls a function or method: evaluating the access twice repeats the call. */
   private indexCalls(expr: VariableExpression): boolean {
-    const indices = [
-      ...expr.subscripts,
-      ...(expr.accessChain ?? []).flatMap((st) =>
-        st.kind === "subscript" ? st.indices : [],
-      ),
-    ];
     let calls = false;
-    for (const idx of indices) {
+    for (const idx of accessIndices(expr)) {
       walkAST(idx, (node) => {
         if (
           node.kind === "FunctionCallExpression" ||
