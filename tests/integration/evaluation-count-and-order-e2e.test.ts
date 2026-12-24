@@ -390,4 +390,45 @@ PROGRAM Main VAR b : B; r, q : DINT; END_VAR r := b.M(); q := b.M() - r; END_PRO
       ),
     ).toBe("6104957 1000000");
   });
+
+  it.each(ALL)(
+    "reaches a bit of a CONFIGURATION global's element once: %s",
+    (set) => {
+      const list = [
+        "aw[N(c)].3 := TRUE;",
+        "s[N(c)].w.3 := TRUE; aw[0] := s[0].w; aw[1] := 16 + s[1].w;",
+        "r := O(EN := TRUE, ENO => aw[N(c)].3);",
+        "b(q => aw[N(c)].3);",
+        "a2[N(c), c].3 := TRUE; aw[0] := a2[0, 1]; aw[1] := 16 + a2[1, 0];",
+        "a2[c, N(c)].3 := TRUE; aw[0] := a2[0, 0]; aw[1] := 16 + a2[1, 0];",
+      ];
+      for (const step of list) {
+        expect(
+          values(
+            `TYPE S : STRUCT w : WORD; END_STRUCT END_TYPE
+FUNCTION N : INT VAR_IN_OUT c : INT; END_VAR N := c; c := c + 1; END_FUNCTION
+FUNCTION O : INT O := 1; END_FUNCTION
+FUNCTION_BLOCK B VAR_OUTPUT q : BOOL := TRUE; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL aw : ARRAY[0..5] OF WORD; s : ARRAY[0..5] OF S; a2 : ARRAY[0..5, 0..5] OF WORD; END_VAR
+VAR c, r : INT; b : B; w0, w1 : WORD; END_VAR
+aw[1] := 16#10;
+${step}
+w0 := aw[0]; w1 := aw[1];
+END_PROGRAM
+CONFIGURATION Cfg
+VAR_GLOBAL aw : ARRAY[0..5] OF WORD; s : ARRAY[0..5] OF S; a2 : ARRAY[0..5, 0..5] OF WORD; END_VAR
+RESOURCE Res ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM P1 WITH T : Main; END_RESOURCE
+END_CONFIGURATION
+`,
+            ["c", "w0", "w1"],
+            set,
+            [],
+            "strucpp::Configuration_CFG cfg; auto& m = cfg.P1;",
+          ),
+          step,
+        ).toBe("1 8 16");
+      }
+    },
+  );
 });

@@ -11704,14 +11704,23 @@ export class CodeGenerator {
   ): string {
     // An index reaching another lock's getter or reference: read here, before
     // this lock is taken, not at the statement start (item 139)
-    const early = this.accessSteps(target)
+    const indices = this.accessSteps(target)
       .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
       .filter(
         (ix) =>
-          !this.isConstantExpression(ix) &&
-          !this.argumentSnapshots.has(ix) &&
-          this.indexTakesOtherLock(ix, target.name.toUpperCase()),
+          !this.isConstantExpression(ix) && !this.argumentSnapshots.has(ix),
       );
+    // With the ones before it, as written; one that runs code runs once
+    const early = indices.slice(
+      0,
+      indices
+        .map(
+          (ix) =>
+            this.runsCode(ix) ||
+            this.indexTakesOtherLock(ix, target.name.toUpperCase()),
+        )
+        .lastIndexOf(true) + 1,
+    );
     if (early.length > 0) {
       const reads = early.map((ix) => {
         const name = `__gri_${this.tempVarCounter++}`;
