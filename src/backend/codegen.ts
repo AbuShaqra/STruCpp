@@ -22400,11 +22400,7 @@ export class CodeGenerator {
       expr.fieldAccess.length > 0 ||
       expr.isDereference ||
       (expr.accessChain !== undefined && expr.accessChain.length > 0);
-    const root = this.currentScopeVarTypeRefs.get(expr.name.toUpperCase());
-    if (root === undefined) return undefined;
-    const type = hasAccess
-      ? resolveAccessType(root, expr, this.accessLookup)
-      : root;
+    const type = this.declaredStoreType(expr);
     if (type === undefined || type.arrayDimensions !== undefined) {
       return undefined;
     }

@@ -318,3 +318,21 @@ END_PROGRAM`,
     ).toBe("1 1");
   });
 });
+
+describe.skipIf(!hasGpp)("STRUCTs behind two levels of a pointer", () => {
+  it("are compared by their fields with a file-level pointer", () => {
+    const globals = `TYPE S : STRUCT a : INT; END_STRUCT; ST : STRUCT q : POINTER TO POINTER TO S; END_STRUCT; AA : ARRAY[0..1] OF S; END_TYPE
+VAR_GLOBAL s : AA := [(a := 1), (a := 2)]; p : POINTER TO S := ADR(s[0]); p2 : POINTER TO S := ADR(s[1]);
+q : POINTER TO POINTER TO S := ADR(p); w : POINTER TO POINTER TO S := ADR(p2); g : ST := (q := ADR(p));
+aq : ARRAY[0..1] OF POINTER TO POINTER TO S := [ADR(p), ADR(p2)];
+pa : POINTER TO AA := ADR(s); qa : POINTER TO POINTER TO AA := ADR(pa); END_VAR
+`;
+    const main = `PROGRAM Main VAR r : ARRAY[0..5] OF DINT; END_VAR
+r[0] := BOOL_TO_DINT(q^^ = q^^); r[1] := BOOL_TO_DINT(q^^ <> w^^); r[2] := BOOL_TO_DINT(q^^ = w^^);
+r[3] := BOOL_TO_DINT(g.q^^ = q^^); r[4] := BOOL_TO_DINT(aq[0]^^ = aq[1]^^);
+r[5] := BOOL_TO_DINT(qa^^[1] <> qa^^[0]);
+END_PROGRAM`;
+    expect(run(globals + main)).toBe("1 1 0 1 0 1");
+    expect(run(main, {}, globals)).toBe("1 1 0 1 0 1");
+  });
+});
