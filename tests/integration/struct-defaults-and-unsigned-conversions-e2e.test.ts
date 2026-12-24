@@ -327,3 +327,81 @@ END_PROGRAM`;
     );
   });
 });
+
+describe("an unsigned difference that wraps below 0", () => {
+  const LOOP =
+    "The end value of the FOR loop is an unsigned difference: below 0 it wraps to a large number, and the loop does not end there; test for that before the loop or count with a signed type";
+  const OFFSET =
+    "The offset of the address is an unsigned 32-bit difference: below 0 it wraps to a large number, not back; write 'p + a - b' without the parentheses";
+  const program = (body: string): string =>
+    `VAR_GLOBAL CONSTANT KC : UINT := 5; KE : UINT := 2; END_VAR
+PROGRAM Main VAR CONSTANT LC : UDINT := 4; END_VAR
+VAR u : UINT := 4; v : UINT := 2; b : BYTE; ud : UDINT; ul : ULINT; i, n : INT; k : UINT; kd : UDINT; l : LINT;
+a : ARRAY[0..9] OF BYTE; p, q : POINTER TO BYTE; END_VAR
+${body}
+END_PROGRAM`;
+  const told = (body: string, options: Options): string[] => {
+    const result = compile(program(body), options);
+    expect(result.errors).toEqual([]);
+    return result.warnings
+      .map((w) => w.message)
+      .filter((m) => m === LOOP || m === OFFSET);
+  };
+  const loop = (header: string, inner = ""): string =>
+    `FOR ${header} DO n := n + 1; ${inner} END_FOR`;
+
+  it.each([
+    "k := 0 TO u - 1",
+    "k := 1 TO (b - 1)",
+    "k := 0 TO u - v + 1",
+    "k := 0 TO u - KC",
+    "kd := 0 TO ud - 1",
+    "kd := 0 TO ul - 1",
+    "l := 0 TO u - 1",
+  ])("warns of the end of FOR %s", (header) => {
+    expect(told(loop(header), TWINCAT)).toEqual([LOOP]);
+    expect(told(loop(header), DEFAULT)).toEqual([]);
+  });
+
+  it.each([
+    "k := 0 TO 5 - 1",
+    "k := 0 TO KC - 1",
+    "k := 0 TO KC - KE",
+    "kd := 0 TO LC - 1",
+    "k := 0 TO UINT#5 - 1",
+    "k := 1 TO u",
+    "k := 0 TO u + 1",
+    "k := 0 TO MAX(u, 1) - 1",
+    "i := 0 TO u - 1",
+    "k := 0 TO u - i",
+    "k := 5 TO u - 1 BY -1",
+  ])("does not warn of the end of FOR %s", (header) => {
+    expect(told(loop(header), TWINCAT)).toEqual([]);
+  });
+
+  it("does not warn of a loop that is left by EXIT", () => {
+    expect(
+      told(loop("k := 0 TO u - 1", "IF n > 9 THEN EXIT; END_IF"), TWINCAT),
+    ).toEqual([]);
+  });
+
+  it.each([
+    "q := p + (u - v);",
+    "q := (u - v) + p;",
+    "q := p - (ud - 1);",
+    "q := ADR(a) + (u - 1);",
+  ])("warns of the offset in %s", (body) => {
+    expect(told(body, TWINCAT)).toEqual([OFFSET]);
+    expect(told(body, DEFAULT)).toEqual([]);
+  });
+
+  it.each([
+    "q := p + u - v;",
+    "q := p + (KC - KE);",
+    "q := p + (u + v);",
+    "q := p + (u - i);",
+    "q := p + (ul - 1);",
+  ])("does not warn of the offset in %s", (body) => {
+    expect(told(body, TWINCAT)).toEqual([]);
+  });
+});

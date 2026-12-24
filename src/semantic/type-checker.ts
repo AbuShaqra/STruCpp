@@ -10184,6 +10184,7 @@ export class TypeChecker {
       [expr.left, expr.right].some((e) => this.isAddressOperand(e, scope))
     ) {
       expr.addressArithmetic = true;
+      this.warnUnsignedOffset(expr, scope);
     }
     this.checkMixedSignDivision(expr);
     if (expr.operator === "/" || expr.operator === "MOD") {
@@ -29504,7 +29505,19 @@ export class TypeChecker {
       );
       return;
     }
-    if (end === undefined) return;
+    if (end === undefined) {
+      const bits = down ? undefined : this.wrapsBelowZero(stmt.end);
+      if (
+        bits !== undefined &&
+        (UNSIGNED_BITS[base] !== undefined || (base === "LINT" && bits === 32))
+      ) {
+        warn(
+          "The end value of the FOR loop is an unsigned difference: below 0 it wraps to a large number, and the loop does not end there; test for that before the loop or count with a signed type",
+          stmt.end,
+        );
+      }
+      return;
+    }
     // Compared as LINT, a 64-bit unsigned end from 2**63 on is negative
     if (range.max > 0x7fffffffffffffffn && end > 0x7fffffffffffffffn) return;
     if (down ? end > range.min : end < range.max) return;
@@ -47459,6 +47472,69 @@ export class TypeChecker {
     if (!signed || widest === 0) return;
     expr.computeAs = "UDINT";
     if (widest <= 16) expr.narrowBitwise = true;
+  }
+
+  /**
+   * The width a difference in `e` wraps in below 0 (`u - 1` of a UINT) with
+   * the feature unsigned_arithmetic; undefined for a constant, a signed
+   * difference or one of a MAX or LIMIT.
+   */
+  private wrapsBelowZero(e: Expression): 32 | 64 | undefined {
+    const inner = unparenthesized(e);
+    if (
+      inner.kind !== "BinaryExpression" ||
+      !hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
+      inner.addressArithmetic === true ||
+      inner.narrowUnsignedAs === "DINT" ||
+      inner.divideAs !== undefined ||
+      this.constantOperands(inner)
+    ) {
+      return undefined;
+    }
+    if (["+", "*", "/"].includes(inner.operator)) {
+      return (
+        this.wrapsBelowZero(inner.left) ??
+        (inner.operator === "/" ? undefined : this.wrapsBelowZero(inner.right))
+      );
+    }
+    if (inner.operator !== "-" || inner.resolvedType === undefined) {
+      return undefined;
+    }
+    const left = unparenthesized(inner.left);
+    if (
+      left.kind === "FunctionCallExpression" &&
+      /^(MAX|LIMIT)$/i.test(left.functionName)
+    ) {
+      return undefined;
+    }
+    if (isNarrowUnsigned(inner)) return 32;
+    const base = this.integerOrBitBase(inner.resolvedType);
+    const bits = base === undefined ? undefined : UNSIGNED_BITS[base];
+    return bits === 32 || bits === 64 ? bits : undefined;
+  }
+
+  /** Offsets already reported by {@link warnUnsignedOffset}. */
+  private unsignedOffsetReported = new WeakSet<Expression>();
+
+  /** `p + (u - v)`: a 32-bit unsigned difference below 0 moves the 64-bit address up by about 4 GB. */
+  private warnUnsignedOffset(expr: BinaryExpression, scope: Scope): void {
+    for (const side of [expr.left, expr.right]) {
+      if (
+        this.isAddressOperand(side, scope) ||
+        this.unsignedOffsetReported.has(side) ||
+        this.wrapsBelowZero(side) !== 32
+      ) {
+        continue;
+      }
+      this.unsignedOffsetReported.add(side);
+      const { startLine, startCol, file } = side.sourceSpan;
+      this.addWarning(
+        "The offset of the address is an unsigned 32-bit difference: below 0 it wraps to a large number, not back; write 'p + a - b' without the parentheses",
+        startLine,
+        startCol,
+        file,
+      );
+    }
   }
 
   /** `u * u2` of two 16-bit unsigned factors, which the DINT of narrow arithmetic does not hold. */
