@@ -1048,11 +1048,6 @@ This file is the summary; that file is the detail.
     with the same claimed/free rule. Tests: 8 semantic in
     `tests/semantic/s21-item-110-argument-binding.test.ts` and 1 g++ e2e in
     `tests/integration/s21-item-110-argument-binding-e2e.test.ts` (the mixed call prints `10`).
-    Left: method calls (`f.M(q := TRUE, s)`) are not threaded (codegen binds them by name; the checker still uses the
-    index), pre-existing; `o := 5` on a VAR_OUTPUT is accepted and emits invalid C++, pre-existing; an FB invocation's
-    positional arguments use the raw positional index and do not skip a slot a named argument claimed
-    (`codegen.ts:19040`, the checker's `fbPositionalParameters` mirrors it), so `b(a := 1, x)` assigns `a` twice and
-    leaves an ANY input unbound, and `b(1)` silently omits it — pre-existing in codegen and checker alike.
   - **Test infrastructure merged (#476, `fix/test-program-timeouts`): every compiled test program runs under a hard
     timeout.** `compileAndRunStandalone` ran each binary through `execSync`, whose timeout kills only the shell: three
     item-124 test programs kept looping after their tests ended (15–18 h, stopped by hand). `tests/integration/test-helpers.ts`
@@ -1110,8 +1105,7 @@ This file is the summary; that file is the detail.
     last-step POINTER chain stays untyped as before, the untyped re-check used by the S17 softening stays untyped, and a
     nested reference counts like the single-level one so its severities match. Tests
     `tests/semantic/s21-item-125-deref-types.test.ts` (15) and `tests/integration/s21-item-125-deref-types-e2e.test.ts` (2,
-    g++ runs). Left: `rr^.x` after a nested reference is still untyped and emits C++ that does not compile (`IEC_REF_TO<S>`
-    has no member X); a `TYPE PA : POINTER TO ARRAY[...]` STRUCT member (`t.pa^`) is not expanded; the exactness rule
+    g++ runs). Left: a `TYPE PA : POINTER TO ARRAY[...]` STRUCT member (`t.pa^`) is not expanded; the exactness rule
     covers member, subscript and by-value input forms of a dereferenced ARRAY.
   - **Item 142 merged (#501): block calls through pointers, defaults and interface arguments.** `standard-parameter-names.ts`
     rejects duplicate named inputs on FB/method/function calls alongside standard blocks/functions. Named block calls resolve
@@ -1127,8 +1121,7 @@ This file is the summary; that file is the detail.
     its chunk; global `POINTER TO` initializers may read a property getter (`global-initial-order-e2e` fixed). Tests 5 semantic
     in `tests/semantic/s21-item-142-pointer-calls.test.ts`, 16 g++ e2e in
     `tests/integration/s21-item-142-pointer-calls-e2e.test.ts`; related 37-file suite 277 tests passed; lint/format/typecheck/
-    purity/build clean; independent reviewer CLEAN after six rounds. Left (pre-existing/unrelated): duplicate `EN` named inputs,
-    `[z,z]` blocks into ARRAY OF interface literals, method calls on alias-interface array elements, false instance match for
+    purity/build clean; independent reviewer CLEAN after six rounds. Left (pre-existing/unrelated): `[z,z]` blocks into ARRAY OF interface literals, method calls on alias-interface array elements, false instance match for
     library METHOD `Calc` default `Calc(4)`.
   - **Item 140 merged (#500): pointer elements, string characters and temporal outputs.** `AccessStep` subscripts carry
     type-checker annotations (`pointerElement`, `pointerTarget`, `pointerWrapped`, `stringElement`, `rawStringBase`).
@@ -1145,8 +1138,7 @@ This file is the summary; that file is the detail.
     `tests/integration/s21-item-140-pointer-elements-e2e.test.ts`; focused suites 44 files / 597 tests (596 passed, one
     pre-existing failure in `s20-ref-member-locks-rest-e2e` also at `f514c8c6`) and 20 in-out/self files / 268 tests
     passed; lint/format/typecheck/purity/build clean; independent reviewer CLEAN after three rounds (THIS/SUPER member
-    annotations, CHAR literal adaptation, VAR_IN_OUT pointer dereference fixed). Left (pre-existing): alias `MI` ADD
-    pattern (also fails for scalar alias variables).
+    annotations, CHAR literal adaptation, VAR_IN_OUT pointer dereference fixed).
   - **Item 139 merged (#469): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
     index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
     first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
@@ -1172,8 +1164,7 @@ This file is the summary; that file is the detail.
     their copies out of the deferral). A third review found one regression, fixed, and a fourth found the first fix too broad, corrected: an
     FB in-out bound to an indexed reference element (`fa(io := lr.arr[gb[0]])`) failed g++; `callWrittenArgs` now resolves an
     FB instance's VAR_IN_OUT names (`fbInOutNames`, from this unit or a library) through named or positional arguments
-    (`fbPositionalParams`), so only in-out arguments count as written and an FB input's index stays where it stands. Older and not fixed: an output into an indexed REFERENCE TO element in a compound statement's condition
-    (`IF OutD(o => lr.arr[Tick()]) = 7 THEN`) fails g++, in every tree; EN FALSE still runs an index of an output into a
+    (`fbPositionalParams`), so only in-out arguments count as written and an FB input's index stays where it stands. Older and not fixed: EN FALSE still runs an index of an output into a
     local or member reference (`o => lr.arr[gb[0]]`) and of an FB VAR_IN_OUT binding (`fa(io := gq[gb[Tick()]]^)`), in
     every tree too; a mixed named-then-positional FB call (`fa(x := 1, gv)`) binds the positional to the first parameter
     again, leaving a VAR_IN_OUT unbound (runtime null-reference fault, no diagnostic), and positional arguments to a local FB
@@ -1255,9 +1246,8 @@ TEST variables their type default and completes their lists. Its review found th
     (the test pipeline without `passSourceAst`) is padded by the same depth rule, scalar elements only and exactly as deep
     as the array (an over-deep list still fails g++; test files otherwise accept an over-long row as the AST path does). Tests
     `tests/integration/s21-item-123-defaults-e2e.test.ts` (8, g++ and test-file runs). Left: a rank-4 nested list is not
-    padded (dimensions above three), an array-of-array-of-STRUCT row list without the source AST fails g++ (both trees), a
-    library STRUCT or FUNCTION_BLOCK initializer's array fields (both trees), and a library array of another library array
-    type (pre-existing, both trees).
+    padded (dimensions above three), an array-of-array-of-STRUCT row list without the source AST fails g++ (both trees), and a
+    library STRUCT or FUNCTION_BLOCK initializer's array fields (both trees).
   - **Item 124 merged (#473): other silent wrong values.** A METHOD's `VAR_INST` of a
     subrange was a raw type with no initial value: `collectVarInstMembers` gives it `scalarTypeInit` (lower bound). `ADR`/`REF`
     of a REFERENCE TO member of a shared STRUCT global gave the reference object's address: `addressedOperandBody` reads it
@@ -1389,8 +1379,7 @@ TEST variables their type default and completes their lists. Its review found th
          warning. Tests: 6 semantic in `tests/semantic/s21-item-157-toolkit-declarations.test.ts` (including inherited FB member and library STRUCT field checks), 1 g++ e2e in
          `tests/integration/s21-item-157-toolkit-declarations-e2e.test.ts`. Left: a PROPERTY named like an
          enumeration TYPE hides enum-qualified access (`E.Member`) in codegen (pre-existing, `selfPropertyAccess`
-         runs before the enum branch); an enum-typed value stored in a base integer casts through the enum class
-         (`static_cast<Base>(static_cast<E>(v))`), and raw enum variables/array elements work.
+         runs before the enum branch).
     158. **Done (#515).** **TwinCAT call-argument and literal syntax (user projects, 2026-12-17).** Omitted named-argument
          values, trailing commas, empty FB init parentheses and empty array literals now parse and compile; omitted names
          are validated and malformed forms refused.
@@ -1566,10 +1555,8 @@ TEST variables their type default and completes their lists. Its review found th
     `tests/semantic/s20-severity.test.ts` (with and without the bundled libraries), g++
     `tests/integration/s20-severity-e2e.test.ts`, CLI with default libraries and g++
     `tests/cli/cli-s20-severity.test.ts`, and the matrix `tests/cli/cli-s20-selection-matrix.test.ts` (below).
-    Limit: a library STRUCT's STRING member with no length recorded is taken as 254 (default mode). Open, predate
-    item 7: `ADR(x) + n` beside a pointer is
-    refused "mixes __XWORD and POINTER TO DINT"; `po := r + 0` (r REF_TO) passes and fails g++ (no `operator+`);
-    `pi := pp^` (pp POINTER TO POINTER TO DINT, pi POINTER TO INT) gets no diagnostic.
+    Limit: a library STRUCT's STRING member with no length recorded is taken as 254 (default mode). Open, predates
+    item 7: `pi := pp^` (pp POINTER TO POINTER TO DINT, pi POINTER TO INT) gets no diagnostic.
   - **Item 27 merged (#384, `5baa4b9`):** `SEL(g, pai, ADR(ai))^[1]` (pai POINTER TO
     an inline ARRAY) builds and reads/writes the selected element: after `^` one subscript with an index per
     dimension takes the element type (`inlineArrayPointeeIndexed`). Other bounds or element types stay one "mixes"
@@ -1579,11 +1566,10 @@ TEST variables their type default and completes their lists. Its review found th
     call returning POINTER TO/REF_TO is no STRING argument in `checkStringStdArguments` (`callReturnsPointer`), so
     a length mismatch is one error (was two). Corpus and matrix unchanged. Tests:
     `tests/semantic/s20-selection-limits.test.ts`, g++ `tests/integration/s20-selection-limits-e2e.test.ts`. Left:
-    `REF_TO ARRAY[..] OF T` does not parse ("Expected Identifier, found ARRAY"), so a REF_TO inline-ARRAY selection
-    is untested; a whole-array read `arr := SEL(g, pai, ADR(ai))^` stays refused.
-    Limit: a library STRUCT's STRING member with no length recorded is taken as 254 (default mode). Not fixed:
-    `SEL(g, pai, ADR(ai))^[1]` (POINTER TO an inline ARRAY) is refused "A dereference of a call result needs a
-    POINTER TO or REF_TO a named type" (the access check needs a named ARRAY type). Open, predates item 7 (items
+    `SEL(g, ra, REF(ai))` (ra REF_TO an inline ARRAY) is refused ("'SEL' mixes REF_TO ARRAY[0..2] OF INT and REF_TO
+    ARRAY OF INT"); with `ADR(ai)` it builds.
+    Limit: a library STRUCT's STRING member with no length recorded is taken as 254 (default mode).
+    Open, predates item 7 (items
     26's three are below): `SEL(TRUE, FS(ADR(s2)),
     ADR(s))` with FS returning POINTER TO STRING is refused twice ("mixes POINTER TO STRING and POINTER TO
     STRING(254)" and "Argument of 'SEL' is __XWORD where the others are STRING": a call's STRING pointee has no
@@ -1632,11 +1618,7 @@ TEST variables their type default and completes their lists. Its review found th
     (`UPDATE_S20_MATRIX_BASELINE=1` rewrites it). Classes: (a) a selection of ADRs only, or ADR beside an integer,
     is an `__XWORD` passed to a POINTER TO or REF_TO input, e.g. `FPD(SEL(g, ADR(x), ADR(s.x)))`, g++ "could not
     convert 'SEL<long unsigned int>(...)' from unsigned long to IEC_Ptr<int>" (60 per mode into POINTER TO, 48
-    into REF_TO); (c) ADRs of different types into a REF_TO depend on the order, `rd := SEL(g, ADR(x), ADR(i))`
-    accepted, `rd := SEL(g, ADR(i), ADR(x))` refused (the reference check reads only the first ADR; 24 per mode), and the accepted order type-puns: with
-    `i : INT := -1`, `rd^` reads 3342335. Not in the
-    matrix: an enum declared `e1 : TE := E2` on a line with other declarations does not read as E2 at run time (no
-    SEL involved; found by item 7's final check). The matrix checks only the
+    into REF_TO). The matrix checks only the
     verdict for (c), not g++ or run-time values; write, member, STRING/STRUCT/enum contexts are probed by hand.
   - **Item 24 merged (#380, `d336680`):** the selection matrix
     (`tests/cli/cli-s20-selection-matrix.test.ts`: 3,360 SEL/MUX statements per mode, accepted ones built with
@@ -1651,9 +1633,7 @@ TEST variables their type default and completes their lists. Its review found th
     TO *input* (`FPD(SEL(g, ADR(x), ADR(i)))`) is accepted and builds, as `FPD(ADR(i))` is; REF_TO stays typed.
     Tests: `tests/integration/s20-selection-pointers-e2e.test.ts`. Left: assignments keep their
     rules (`pd := SEL(g, ADR(x), ADR(i))`, `pd := ADR(i)` and `FPD(ADR(i))` accepted: POINTER TO takes any
-    address; `rd := SEL(g, ADR(x), n)` accepted silently while `rd := n` warns); `FPD(MAX(ADR(x), ADR(y)))`
-    (MAX/MIN/LIMIT) and `FRD(ADR(px^))` / `rd := ADR(px^)` pass and fail g++. Not in the matrix: an enum declared
-    `e1 : TE := E2` on a line with other declarations does not read as E2 at run time (found by item 7's check).
+    address; `rd := SEL(g, ADR(x), n)` accepted silently while `rd := n` warns).
   - **Item 15 merged (#288, `03efe2f`):** after a fault in SETUP or the body, TEARDOWN runs through
     `strucpp::teardown_after_fault` (`iec_test.hpp`): a fault of its own is recorded (`record_fault`, an EXCEPTION
     entry) and the first fault is rethrown and reported. The JSON runner now keeps the failure records on the
@@ -1709,8 +1689,6 @@ TEST variables their type default and completes their lists. Its review found th
     dereferenced member and an expression all truncate toward zero (`ps^.di + ps^.r` with 3 and 4.6 gives 7, `rv`
     4.6 gives 4, -4.6 gives -4), `REAL_TO_DINT` rounds (5): the documented open question in
     `docs/IEC_COMPLIANCE.md` ("kept as it is"). Pinned by g++ `tests/integration/s20-implicit-real-e2e.test.ts`.
-  - **Item 28 (open; found by item 8; predates it):** `REF(THIS^)` is a parse error ("Unexpected `THIS` after
-    `(`") and `o := ADR(THIS^)` into a `REF_TO FDer` output reads "Cannot assign __XWORD to FDer".
   - **Items 29–31 merged (#394, `6e05be8`).** 29: TwinCAT/CODESYS refuse any
     REFERENCE TO output (CODESYS C0222), so it is refused, not made to work: capturing a FUNCTION's/METHOD's
     with `=>` (failed g++) is an error and its declaration warns (error under --strict). Decided (user,
@@ -1721,8 +1699,7 @@ TEST variables their type default and completes their lists. Its review found th
     (`callMethodParametersOf`), so mismatched REF_TO/POINTER TO/REFERENCE TO captures are refused and value
     outputs (USINT→INT, DINT→INT, LTIME→TIME; failed g++) build with an in-unit METHOD's diagnostics. Tests
     `tests/semantic/s20-reference-outputs.test.ts`, g++ `tests/integration/s20-reference-outputs-e2e.test.ts`.
-    Left: a POINTER TO alias output into a DINT builds without the non-alias form's "64-bit address" error; an
-    older archive without recorded shapes stays unchecked.
+    Left: an older archive without recorded shapes stays unchecked.
   - **Item 28 merged (#388, `8d576ad`):** `REF(THIS^)`, `REF(THIS.x)` and
     `r REF= THIS^` (also `THIS.r`/`SUPER.r REF=`) were parse errors; they now parse (`refSource`, `parser.ts`) and
     build as `REF(fb)` does into a REF_TO of the block or a base. `r := ADR(THIS^)`, `ADR(THIS)` and `ADR(fb)` into
@@ -1749,7 +1726,7 @@ TEST variables their type default and completes their lists. Its review found th
     already built. Corpus (165 files x 3 modes) differ=0. Tests `tests/semantic/s20-instance-ref-operands.test.ts`,
     `tests/integration/s20-instance-ref-operands-e2e.test.ts`. **Left (predate it, fail g++ unrefused):** a REF_TO
     compared with a REF_TO, POINTER TO or address of another type (item 78, below); REF_TO ordering (`rb > ADR(f)`,
-    item 76, merged); `rb = SEL(c, ADR(d), ADR(d))` (an integer; item 71 builds it).
+    item 76, merged).
   - **Item 78 merged (#406, `08b0dba`):** a REF_TO compared by `=`,
     `<>`, `EQ` or `NE` with a REF_TO, POINTER TO, `ADR(...)` or `REF(...)` of an unrelated target (`rb = ro`,
     `rb = ADR(i)`, `rb = pb`, `rb = REF(i)`, `ri = rdi`, `rs10 = rs20`, a member, element, call result or
@@ -1796,8 +1773,7 @@ TEST variables their type default and completes their lists. Its review found th
     ARRAY OF UINT) was accepted and is now refused, as `rdw := REF(ud)` already was; corpus not re-run for this
     follow-up (coordinator gate). POINTER TO beside POINTER TO is not judged. Tests
     `tests/semantic/s20-ref-compare-rest.test.ts`, `tests/semantic/s20-ref-compare-types.test.ts`,
-    `tests/integration/s20-ref-compare-rest-e2e.test.ts`, `tests/integration/s20-ref-compare-types-e2e.test.ts`. **Left (predate it, fail g++ unrefused):** `rf = ADR(itf)`
-    (REF_TO FB beside ADR of an interface variable); `ADR(itf) = ADR(it2)` (two POINTERs, no REF_TO); an ARRAY of
+    `tests/integration/s20-ref-compare-rest-e2e.test.ts`, `tests/integration/s20-ref-compare-types-e2e.test.ts`. **Left:** an ARRAY of
     subrange elements and a library subrange target are not judged; `rai := rai3b` (same bounds, other ARRAY name) is
     refused although both are one C++ type (predates it).
   - **Item 88 merged (#428, `3ae32f0`):** a dereference past a subscript was untyped:
@@ -1814,12 +1790,7 @@ TEST variables their type default and completes their lists. Its review found th
     softened condition warning, narrowing warnings / --strict errors). Only STRING targets failed g++ before; an INT
     target given a STRING (`ai[i]^ := 'abc'`, `pai^[i] := 'abc'`, `ars[i]^.v := 'abc'`) built at `95d7596` and is now
     refused, as `ri^ := 'abc'` is. Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. Tests
-    `tests/semantic/s20-ar-deref-typing.test.ts`, `tests/integration/s20-ar-deref-typing-e2e.test.ts`. **Left:**
-    `^^` (`arr[i]^^`, and plain `rr^^` with `rr : REF_TO REF_TO INT`) stays untyped (predates it); `pa^` as a whole
-    ARRAY is not typed; `ARRAY[..] OF ARRAY[..] OF T` does not parse ("Expected `Identifier`, found `ARRAY`"): not
-    IEC 61131-3 (an element is a type name) but TwinCAT/CODESYS accept it ("Array of arrays", Beckhoff InfoSys
-    tc3_plc_intro, access `a[i][j]`); left as a separate demand (parser, AST, `elementTypeName` users, codegen). A
-    named inner ARRAY type works today, and `ab[1][0]^` through one is typed by this fix.
+    `tests/semantic/s20-ar-deref-typing.test.ts`, `tests/integration/s20-ar-deref-typing-e2e.test.ts`.
   - **Item 93 merged (#434, `ea3e5fe`):** `VAR_INPUT v : ANY;` / `ANY_NUM` in a user
     FUNCTION was "Undefined type 'ANY'". Now (user 2026-12-08: the full descriptor) the input is
     `__SYSTEM.AnyType` (`pvalue : POINTER TO BYTE`, `diSize : DINT`, `typeclass : __SYSTEM.TYPE_CLASS`) in the
@@ -1849,10 +1820,8 @@ TEST variables their type default and completes their lists. Its review found th
     `__SYSTEM.TYPE_CLASS` (verified); 39..48 follow CODESYS's Base Interfaces `TypeClass` (not verified for
     TwinCAT). Tests `tests/semantic/s20-any-inputs.test.ts`, `tests/backend/s20-any-inputs-codegen.test.ts`,
     `tests/integration/s20-any-inputs-e2e.test.ts` (sources and `.stlib`, g++). Corpus differ=0, `.stlib`s
-    byte-identical (re-run after the review fixes). **Left:** ANY in a FUNCTION_BLOCK, METHOD (item 95, below) or PROGRAM input, in VAR_OUTPUT / VAR_IN_OUT /
-    locals / results (refused with a clear error); enumeration, STRUCT, ARRAY, pointer, FB and CHAR/WCHAR
-    arguments (refused); a call from a `--test` file to such a FUNCTION is not wrapped; `=` of two descriptors
-    has no C++ operator. The non-CONSTANT `VAR_EXTERNAL` of a constant and `ADR(kc)` are item 96 (below).
+    byte-identical (re-run after the review fixes). **Left:** ANY in a PROGRAM input, in VAR_OUTPUT / VAR_IN_OUT /
+    locals / results (refused with a clear error); CHAR and WCHAR arguments (refused). The non-CONSTANT `VAR_EXTERNAL` of a constant and `ADR(kc)` are item 96 (below).
     Also left: ANY_BIT here includes BOOL and ANY_DATE includes TIME/LTIME (the compiler's
     categories; Beckhoff lists ANY_BIT without BOOL).
   - **Item 95 merged (#442, `d491b1f`):** item 93's ANY input, now on a
@@ -1902,12 +1871,10 @@ TEST variables their type default and completes their lists. Its review found th
     descriptor-type heuristic, a regression against d98 for `LPTR(0)`); test-any-inputs.ts follows type aliases
     (`resolveType`: `TYPE FAL : FBA;`, `TYPE STA : ST;`) and walks `call.instance` (`s.fbs[1](v := i)`); the message
     reads "only when the sources use an ANY input or any __SYSTEM type". Not reached:
-    `f.Self().M(i)` (an older error first) and `tl.LF(i)` (a namespace in a test file, pre-existing). Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
+    `tl.LF(i)` (a namespace in a test file, pre-existing). Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
     `tests/semantic/s20-any-test-file-refusals.test.ts`,
     `tests/backend/s20-any-fb-inputs-codegen.test.ts`, `tests/integration/s20-any-fb-inputs-e2e.test.ts`
-    (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a
-    `--test` file cannot pass a value to an ANY input (refused, above); a message names a library input or
-    method as the manifest spells it (`'V' of 'd'`, `'it.SHOW'`).
+    (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical.
   - **Item 100 merged (#448, `58713fd`):** a library chunk's dependencies leave out the names it declares. A
     block's input named like a FUNCTION of its library (LQD's `FB_Q_d` with `VAR_INPUT G_S`) made its chunk
     depend on that FUNCTION (`collectReferencedNames`, library-chunks.ts), so a program using LQC's bare `G_S` and
