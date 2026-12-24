@@ -48338,12 +48338,20 @@ export class TypeChecker {
   ): { unsigned: string; signed: string; at: Expression } | undefined {
     const pair = this.mixedSignPair(left, right);
     if (pair !== undefined) {
-      // `ul / K` of a constant K that is not negative: divided unsigned, by value
+      // `ul / K`, `ul / (K * 2)` of constants that are not negative: divided unsigned, by value
       const known =
-        unparenthesized(pair.at).kind !== "VariableExpression"
-          ? undefined
-          : this.constantOrdinal(pair.at);
-      return typeof known === "number" && known >= 0 ? undefined : pair;
+        unparenthesized(pair.at).kind === "VariableExpression"
+          ? this.constantOrdinal(pair.at)
+          : foldIntegerConstant(
+              pair.at,
+              this.initializerScope ??
+                this.lastResolvedScope ??
+                this.symbolTables.globalScope,
+              true,
+            );
+      return typeof known !== "object" && known !== undefined && known >= 0
+        ? undefined
+        : pair;
     }
     for (const [constant, other] of [
       [left, right],

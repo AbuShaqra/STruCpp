@@ -345,3 +345,37 @@ S : STRUCT n : INT; q : REAL; a : A2; m : ARRAY[0..1, 1..2] OF INT; t : ARRAY[0.
     ]);
   });
 });
+
+describe("a ULINT divided by an expression of signed constants", () => {
+  const SOURCE =
+    "VAR_GLOBAL CONSTANT KI : INT := 10; KN : INT := -10; KD : DINT := 2000000000; END_VAR\n" +
+    `PROGRAM Main VAR CONSTANT LI : INT := 5; END_VAR
+VAR c : ULINT := 10000000000000000000; r : ARRAY[0..4] OF ULINT; END_VAR
+r[0] := c / (KI * 2); r[1] := c / (KI + LI); r[2] := c / -KN; r[3] := c MOD (KI * 2 - 3); r[4] := DIV(c, KI * 2);
+END_PROGRAM`;
+
+  it.skipIf(!hasGpp).each(EVERY)("is divided by value (%s)", (_s, o) => {
+    expect(warningsOf(SOURCE, o)).toEqual([]);
+    expect(run(SOURCE, o)).toBe(
+      "500000000000000000 666666666666666666 1000000000000000000 14 500000000000000000",
+    );
+  });
+
+  it("is told where the divisor is negative or leaves its type", () => {
+    for (const divisor of ["(KN + 5)", "(KD * 2)", "(KI * i)"]) {
+      const warnings = warningsOf(
+        SOURCE.replace("r : ARRAY", "i : INT; r : ARRAY").replace(
+          "(KI * 2);",
+          `${divisor};`,
+        ),
+        TC,
+      );
+      expect([divisor, warnings]).toEqual([
+        divisor,
+        [
+          `'/' mixes unsigned ULINT and signed ${divisor.includes("KD") ? "DINT" : "INT"}: divided as LINT, not by value; convert one of them`,
+        ],
+      ]);
+    }
+  });
+});
