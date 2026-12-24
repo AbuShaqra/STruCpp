@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * A PROPERTY read runs code as a call does: an index or argument that reads
+ * one runs once, and in the order the source gives.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { fileURLToPath } from "url";
+import { compile } from "../../src/index.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+const root = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../..",
+);
+const twincat = (
+  JSON.parse(
+    fs.readFileSync(path.join(root, "dialects/twincat3.json"), "utf8"),
+  ) as { features: string[] }
+).features;
+/** The feature sets by name; `default` leaves the option out. */
+const SETS = {
+  default: undefined,
+  twincat,
+  "iec-3": [],
+} as const;
+type SetName = keyof typeof SETS;
+const ALL = ["default", "twincat", "iec-3"] as const;
+/** The sets that take a PROPERTY. */
+const OOP = ["default", "twincat"] as const;
+
+/** P and M count from 0; F holds a WORD behind a PROPERTY. */
+const BLOCKS = `FUNCTION_BLOCK C VAR n : INT := -1; END_VAR
+PROPERTY PUBLIC P : INT GET n := n + 1; P := n; END_GET END_PROPERTY
+PROPERTY PUBLIC PS : CS GET n := n + 1; PS.i := n; END_GET END_PROPERTY
+METHOD PUBLIC M : INT n := n + 1; M := n; END_METHOD
+END_FUNCTION_BLOCK
+TYPE CS : STRUCT i : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK F VAR v : WORD; END_VAR VAR_OUTPUT w : WORD; END_VAR
+PROPERTY PUBLIC PW : WORD GET PW := v; END_GET SET v := PW; END_SET END_PROPERTY
+METHOD PUBLIC MV VAR_OUTPUT q : INT; END_VAR q := 7; END_METHOD
+END_FUNCTION_BLOCK
+`;
+
+describe.skipIf(!hasGpp)("built with g++", () => {
+  let dir: string;
+  let pch: string;
+  let count = 0;
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-evaluation-"));
+    pch = createPCH(dir);
+  }, 60_000);
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  /** The variables `names` of Main after one cycle. */
+  const values = (
+    source: string,
+    names: readonly string[],
+    set: SetName,
+    libraries: StlibArchive[] = [],
+    instance = "strucpp::Program_MAIN m;",
+  ): string => {
+    const features = SETS[set];
+    const r = compile(source, {
+      ...(features !== undefined ? { features: [...features] } : {}),
+      ...(libraries.length > 0 ? { libraries } : {}),
+    });
+    expect(r.errors).toEqual([]);
+    return compileAndRunStandalone({
+      tempDir: dir,
+      pchPath: pch,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: `t${count++}`,
+      mainCode: `#include "generated.hpp"
+#include <iostream>
+int main() {
+  ${instance}
+  m.run();
+  ${names.map((n) => `std::cout << +m.${n.toUpperCase()}.get() << " ";`).join("\n  ")}
+}
+`,
+    }).trim();
+  };
+
+  /**
+   * Main with `variables` run once for each of `steps`, whose digits follow:
+   * each step ends with the values of its expressions, in DINTs.
+   */
+  const steps = (
+    declarations: string,
+    variables: string,
+    list: ReadonlyArray<readonly [step: string, ...shown: string[]]>,
+    set: SetName,
+    libraries: StlibArchive[] = [],
+  ): string[] => {
+    const names = list.flatMap(([, ...shown], i) =>
+      shown.map((_, k) => `r${i}_${k}`),
+    );
+    const out = values(
+      `${declarations}PROGRAM Main
+VAR ${names.join(", ")} : DINT; ${list.map((_, i) => variables.replace(/@/g, String(i))).join("\n")} END_VAR
+${list.map(([step, ...shown], i) => `${step}\n${shown.map((e, k) => `r${i}_${k} := ${e};`).join(" ")}`.replace(/@/g, String(i))).join("\n")}
+END_PROGRAM
+`,
+      names,
+      set,
+      libraries,
+    ).split(" ");
+    return list.map(([, ...shown]) => out.splice(0, shown.length).join(" "));
+  };
+
+  it.each(ALL)("runs IN1 of a typed time function first: %s", (set) => {
+    const list = [
+      "TIME_TO_DINT(SUB_TIME(T(c@), T(c@)))",
+      "TIME_TO_DINT(MUL_TIME(T(c@), c@))",
+      "TIME_TO_DINT(DIV_TIME(T(c@), N(c@)))",
+      "TIME_TO_DINT(ADD_TIME(T(c@), INT_TO_TIME(c@)))",
+      "TIME_TO_DINT(SUB_TOD_TOD(O(c@), O(c@)) + T#5s)",
+      "TIME_TO_DINT(SUB_TOD_TIME(O(c@), INT_TO_TIME(c@)) - TOD#0:0:0)",
+      "TIME_TO_DINT(SUB_DT_DT(X(c@), X(c@)) + T#5s)",
+      "TIME_TO_DINT(SUB_DATE_DATE(Y(c@), Y(c@)) + T#3d)",
+    ];
+    expect(
+      steps(
+        `FUNCTION N : INT VAR_IN_OUT c : INT; END_VAR c := c + 1; N := c; END_FUNCTION
+FUNCTION T : TIME VAR_IN_OUT c : INT; END_VAR c := c + 1; T := INT_TO_TIME(c * 1000); END_FUNCTION
+FUNCTION O : TOD VAR_IN_OUT c : INT; END_VAR c := c + 1; O := TOD#0:0:0 + INT_TO_TIME(c * 1000); END_FUNCTION
+FUNCTION X : DT VAR_IN_OUT c : INT; END_VAR c := c + 1; X := DT#2020-1-1-0:0:0 + INT_TO_TIME(c * 1000); END_FUNCTION
+FUNCTION Y : DATE VAR_IN_OUT c : INT; END_VAR c := c + 1; IF c = 1 THEN Y := D#2020-1-1; ELSE Y := D#2020-1-2; END_IF END_FUNCTION
+`,
+        "c@ : INT;",
+        list.map((e) => ["", e] as const),
+        set,
+      ),
+    ).toEqual([
+      "-1000",
+      "1000",
+      "500",
+      "1001",
+      "4000",
+      "999",
+      "4000",
+      "172800000",
+    ]);
+  });
+});
