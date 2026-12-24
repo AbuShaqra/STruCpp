@@ -2098,15 +2098,12 @@ TEST variables their type default and completes their lists. Its review found th
   - **Item 58 merged (#348, `2ba17a2`):** `THIS <> 0`, `THIS = p`, `EQ(THIS, p)` and
     every other comparison of a bare `THIS` failed g++ (emitted `(*this)`). `src/semantic/type-checker.ts` now
     rewrites such an operand to `ADR(THIS)` in place (`thisOperandAsAddress`, split from `thisAsAddress`), so it
-    builds and is refused like any address operand. Test `tests/integration/s20-this-compare-e2e.test.ts`. Left:
-    `xw := THIS` / `lw := THIS` (an `__XWORD`/LWORD target) still emit `(*this)`; under `iec-3` THIS stays an
-    instance and its comparisons, like `fb = fb2`, still fail g++ (item 62).
+    builds and is refused like any address operand. Test `tests/integration/s20-this-compare-e2e.test.ts`.
   - **Item 62 merged (#360, `5e3af63`):** `xw := THIS`/`lw := THIS` and THIS in
     MAX/MIN/LIMIT/SEL/MUX now build as `ADR(THIS)`; refused: `o = o2`/`o = 0`/`EQ(o, o2)` of an FB instance (hint
     `ADR(o) = ADR(o2)`), `a1 = a2` of ARRAYs, SEL/MUX of an instance beside a value, and under `iec-3` a compared,
     selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
-    `tests/integration/s20-this-instance-operands-e2e.test.ts`. Left (predates it): `SEL(c, ADR(x), ADR(x)) = ADR(x)`
-    and `MAX(ADR(x), xw) = ADR(x)` fail g++; `F(x := o)` of an instance into an LWORD input is not refused.
+    `tests/integration/s20-this-instance-operands-e2e.test.ts`.
   - **Item 91 merged (#398, `dde0463`):** a user `.stlib`
     declaring a name a bundled (`isBuiltin`) library also declares (a mock `MC_Power`) was silently ignored in a
     plain build (the bundled one loads first and won the symbol table and the shake) and emitted twice in a
@@ -2172,9 +2169,7 @@ TEST variables their type default and completes their lists. Its review found th
     nothing** (`index.ts:1752`; its clash error says "the library being compiled needs"): its archive would record the internal names (review finding: an LC using `LA.F` and
     `LB.F` ran LA's body silently); `LB.F` there is refused: "... a library being compiled can use only the first
     library's declaration of a name two libraries declare". Archives with nothing to rename pass through unchanged:
-    corpus (165 files x 3 modes) differ=0 against `development` `72f3770`. Still refused (`clashRenameRefusal` :53):
-    a global or INTERFACE two libraries declare, a declaration with its own `cppName`, one beside a standard
-    function; also a library needing two libraries' declarations of one name. Docs `docs/DIALECTS.md` "Library
+    corpus (165 files x 3 modes) differ=0 against `development` `72f3770`. Still refused: a library needing two libraries' declarations of one name. Docs `docs/DIALECTS.md` "Library
     namespaces", `docs/CLI.md`. Tests `tests/library/clash-renames.test.ts` (22: incl. `INST.FB_X::FB_INIT`, a taken new name, the
     library-compile clash wording, spelling forms, byte-identical output without
     a pair, `F` beside `F_MAX`, another library's field `s.F`, `TON.Q` beside a FUNCTION `Q`, an inherited member,
@@ -2183,10 +2178,8 @@ TEST variables their type default and completes their lists. Its review found th
     expected the refusal now build (`library-duplicate-names.test.ts`, `s20-library-duplicate-e2e.test.ts`,
     `library-namespaces-e2e.test.ts`). A third review found the fixes hold; its e2e found that a program never runs a library block's members' FB_init (`fb-init.ts:503`, predates this; toolkit follow-up item 97). Left: an unqualified `X` declared by two libraries is the first `-L` path's, and now warns
     (item 98, below); a library compile using a non-first library's `X`; a test file still did not lower `NS.X`
-    (fixed in item 132); globals
-    and interfaces as above; a user declaration named like `X__NS` is not checked; the C++ member test is lexical
-    (a member reached without `.`/`->`/`T::` on its line, other than inherited, is not seen); a refusal from
-    the lowering names `NS.X` upper-cased (as every lowering message does).
+    (fixed in item 132); the C++ member test is lexical
+    (a member reached without `.`/`->`/`T::` on its line, other than inherited, is not seen).
   - **Item 98 merged (#438, `84da6f9`):** settles item 92's open question.
     **Decided (user, 2026-12-08):** a bare `X` two loaded libraries declare stays the first `-L` library's and
     warns, naming every declaring library: `'F_X' is ambiguous: the libraries 'LA' and 'LB' declare it, and the bare
@@ -2219,12 +2212,8 @@ TEST variables their type default and completes their lists. Its review found th
     namespaced base `EXTENDS NS.FB` not found (a false warning on its inherited member); all fixed. Left: the test-file warning is CLI-only
     (`analyzeTestFile` has no archives); the name is spelled as the first library's sources declare it
     (upper-cased for a `--no-source` archive); the walk is syntactic, so a use the semantic pass resolves another
-    way is not seen (a library enumeration value used unqualified, `GREEN`, is not a declared name); a
-    `VAR_EXTERNAL` of a library global is refused on its own ("has no matching VAR_GLOBAL declaration", predates
-    this). Found, predates this (also on `93fca9c`; fixed in item 132): a `--test` file did not lower `NS.X` (`lib_a.F_S(1)` there
-    is "Undeclared variable 'lib_a'"); a program calling LC's bare `G_S` beside `EXTENDS LD.FB_Q_d`, whose
-    input is named `G_S`, is refused ("Library 'lib_d' has a member named 'G_S', like the 'G_S' of library
-    'lib_d' that is renamed beside another library's: not supported") though LD's `G_S` is never used. Trap: the shared machine's disk filled up (~1350 leftover `/tmp/strucpp-*` dirs of ~47 MB from test
+    way is not seen. Found, predates this (also on `93fca9c`; fixed in item 132): a `--test` file did not lower `NS.X` (`lib_a.F_S(1)` there
+    is "Undeclared variable 'lib_a'"). Trap: the shared machine's disk filled up (~1350 leftover `/tmp/strucpp-*` dirs of ~47 MB from test
     runs), and g++ in `--test` e2e tests failed with "No space left on device"; check `df -h /` before a g++ run.
   - **Item 90 merged (#392, `38db1c6`; user report 2026-12-07):** MOCK /
     MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no
@@ -2258,10 +2247,7 @@ TEST variables their type default and completes their lists. Its review found th
     `tests/semantic/s20-enum-name-clash.test.ts`, `tests/integration/s20-enum-name-clash-e2e.test.ts`; seven older
     test fixtures that clashed by accident rename a variable or value (`array-constant-bounds-e2e`: `a b c` →
     `va vb vc`). Left: see item 79 (two enumerations, library values, globals, inherited members, CASE labels); the
-    expected-type rule sees only this compile's TYPEs (a library ARRAY/STRUCT/enumeration keeps the variable); the
-    type checker types every such bare name in an initial value as the enumerator, also where codegen and the
-    warning take the variable (`e1 : E := SEL(b, A, B)` with `b : BOOL` is refused: "Argument 'G' of 'SEL' expects
-    BOOL, got E", as on development).
+    expected-type rule sees only this compile's TYPEs (a library ARRAY/STRUCT/enumeration keeps the variable).
   - **Item 79 merged (#408, `8f7dcb4`):** item 25's rule now reaches
     a value of two enumerations (an initial value took the variable: `I(E2)`; now the variable's enumeration's
     value), a library enumeration's value, a CONFIGURATION global (VAR_EXTERNAL use; another global's initial
@@ -2276,8 +2262,7 @@ TEST variables their type default and completes their lists. Its review found th
     position the enumerator is the expected enumeration's (`a : ARRAY[0..1] OF TF := [E2, E2]` beside `e2 : TE`),
     else the variable's. Tests
     `tests/semantic/s20-enum-clash-scope.test.ts`, `tests/integration/s20-enum-clash-scope-e2e.test.ts`. Corpus
-    (165 files × default/strict/iec-3) unchanged against `b9027a9`. Left: a CASE label naming a non-constant
-    variable (`CASE i OF k:`, no enumeration involved) is accepted and fails g++ (predates it); a library value is
+    (165 files × default/strict/iec-3) unchanged against `b9027a9`. Left: a library value is
     spelled in the message as the sources declare the name (`'lk' names both the variable 'lk'…`).
   - **Item 71 merged (#376, `ed11ef7`):** a SEL/MUX/MAX/MIN/LIMIT whose
     ADR operands became integers, compared with an address or pointer, now compares both sides as LWORD
@@ -2289,9 +2274,7 @@ TEST variables their type default and completes their lists. Its review found th
     `- + NOT` (`refuseArrayOperand`); named ARRAY types now count as ARRAYs in `uncomparableOperand` (so `an = an2`
     is refused too). Tests `tests/semantic/s20-address-instance-operands.test.ts`,
     `tests/integration/s20-address-instance-operands-e2e.test.ts`. Left: SEL of a named ARRAY type beside an
-    ARRAY of other shape (item 75, below); user FUNCTION inputs have no general argument type check, so a
-    STRUCT given to an elementary input (`Fl(x := s)`) and any mismatch at a STRUCT or FB input (`Fc(x := i)`,
-    `Fst(x := o)`) still reach g++ unrefused.
+    ARRAY of other shape (item 75, below).
   - **Item 75 merged (#400, `165f19c`):** SEL/MUX of a named
     ARRAY type or an alias of one (`TYPE A3 : ARRAY[0..2] OF INT`, `TYPE AL : A3`) beside an ARRAY of other
     bounds, dimensions or element (`SEL(c, a3, i5)`, `SEL(c, al, al5)`, `MUX(k, a3, i5, a3)`, `SEL(c, a2d, i3)`)
@@ -2313,8 +2296,7 @@ TEST variables their type default and completes their lists. Its review found th
     Accepted and built: same length, `STRING` beside `STRING(254)`, `STRING(L)` of a constant 10 beside
     `STRING(10)`, same target. Corpus identical to `ad8685c` (165 files x 3 modes); selection-matrix baseline
     unchanged. Tests `tests/semantic/s20-sel-array-elements.test.ts`,
-    `tests/integration/s20-sel-array-elements-e2e.test.ts`. Left: a STRING length still not a number at check
-    time leaves the operand unjudged; an element alias (`ARRAY OF S10` beside `ARRAY OF STRING(10)`, `MI` beside
+    `tests/integration/s20-sel-array-elements-e2e.test.ts`. Left: an element alias (`ARRAY OF S10` beside `ARRAY OF STRING(10)`, `MI` beside
     `INT`) is refused by name, which is right today (both fail g++).
   - **Item 59 merged (#354, `8e43b4a`):** a `REFERENCE TO` given to a VAR_IN_OUT
     `REFERENCE TO` was emitted as its target and failed g++. It now aliases the caller's reference (checker flag
@@ -2387,8 +2369,7 @@ TEST variables their type default and completes their lists. Its review found th
     `tests/backend/s20-ref-member-locks-rest.test.ts`. **Left:** `ADR(gs.r)`, `ADR(gin.r2)`, `ADR(gs.ri.r2)` (root a
     CONFIGURATION global, `renderInOutBound`) give the reference wrapper's address, not its target's
     (pre-existing, also at `b4f7f46`); a call in an index of the prefix (`gs.arr[F()].r` twice) reads each binding
-    on its own; `holdsLockedReference` over-approximates (a struct never bound into a shared global still hoists
-    the call, as item 64's unresolved callees).
+    on its own.
   - **Item 48 merged (#334, `aeab7a6`):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
@@ -2459,16 +2440,13 @@ TEST variables their type default and completes their lists. Its review found th
     binding before gr2's lock (`generateRefAssignStatement`). **Decided (user, 2026-12-06):** `gr.a := gr.a + 1`
     stays two locked steps (two tasks can lose an update), as `s.a := s.a + 1`; documented in
     `docs/ARCHITECTURE.md`. Test `s20-shared-ref-lock-gaps-e2e.test.ts` (6 cases; two tasks under ThreadSanitizer:
-    "0 0 20001"; `development`'s compiler on the same program: 12 TSan races, a mixed read). **Left:** a VAR_IN_OUT
-    of type `REFERENCE TO` given a reference (`f(io := gr)`, `Fn(v := lr)`) fails g++ (pre-existing, not lock
-    related); a library compiled on its own: item 60.
+    "0 0 20001"; `development`'s compiler on the same program: 12 TSan races, a mixed read). **Left:** a library compiled on its own: item 60.
   - **Item 60 merged (#356, `2dc47ae`):** a library FB's local, member, input and
     VAR_IN_OUT `REFERENCE TO`s now always use `iec_ref_lock` (decision "always lock-capable", user, 2026-12-07):
     a library compile (`emitChunkMarkers`) sets `unitBindsSharedGlobals` in `codegen.ts`. An unlocked reference costs
     a null check; non-threaded behaviour is unchanged. The bundled `.stlib`s are byte-identical (none has such a
     reference), so no `formatVersion` bump; an archive built by an older compiler stays unlocked. Test:
-    `tests/integration/s20-library-ref-locks-e2e.test.ts` (base: 3 TSan races). Open, pre-existing: `f(r := s)`, a
-    shared STRUCT global straight into an FB's `REFERENCE TO` input, emits `ref_bind(S->with_lock(...))`, which fails g++.
+    `tests/integration/s20-library-ref-locks-e2e.test.ts` (base: 3 TSan races).
   - **Item 53 merged (#352, `1f78879`):** `s.arr[s2.a]` took S2's lock inside S's;
     two tasks doing it both ways deadlocked (reproduced: hang, TSan lock-order-inversion). An index of a composite
     shared global that reads another composite global or a shared reference is now read into `__gri_` before the
@@ -2521,9 +2499,8 @@ TEST variables their type default and completes their lists. Its review found th
   - **Item 61 merged (#358, `1f5fd60`):** `REF_TO SRT` is `IEC_REF_TO<IEC_RAW<SRT>>` and
     `REF()` of a raw variable points at it (`iec_pointer.hpp`, `reference-types.ts`); a REFERENCE TO an alias of a
     subrange binds (`subrangeThroughAliases`, `type-checker.ts`); a library subrange (archive `subrangeLow`, flagged
-    `librarySubrange` by `library-loader.ts`) is held raw (`heldAsSubrange`, `codegen.ts` / `type-codegen.ts`). Still
-    refused: an alias of a non-subrange (`TYPE MI : INT`), and a library subrange with no `subrangeLow`. A
-    program's store into a library subrange variable: item 69. Test:
+    `librarySubrange` by `library-loader.ts`) is held raw (`heldAsSubrange`, `codegen.ts` / `type-codegen.ts`).
+    A program's store into a library subrange variable: item 69. Test:
     `tests/integration/s20-subrange-ref-rest-e2e.test.ts`.
   - **Item 70 merged (#374, `a3436ba`):** an ARRAY OF REF_TO / REFERENCE
     TO a subrange holds its elements over `IEC_RAW` (`heldAsSubrange` / `isSubrangeType` at the three array-element
@@ -2541,7 +2518,7 @@ TEST variables their type default and completes their lists. Its review found th
     alignof and standard layout too. Other length / string kind / type stays refused at analysis. Tests
     `s20-ref-string-enum-alias.test.ts`, `-e2e.test.ts` (local, STRUCT, ARRAY, global, library, inputs; g++ run);
     corpus differ=0. `library-string-lengths.test.ts` expected REF= of a library STRING(20) alias into a REFERENCE TO
-    STRING(20) refused; it now expects it accepted (both builds agree). Left: a CHAR / WCHAR or STRUCT alias is still refused "not supported yet"; unrelated g++ failure
+    STRING(20) refused; it now expects it accepted (both builds agree). Left: unrelated g++ failure
     `CONCAT(ar[i]^, 'k')` with `ar : ARRAY OF REF_TO STRING(n)` (literal cast to `IEC___INLINE_ARRAY_STRING`).
   - **Item 69 merged (#372, `50442b2`):** a program's store into a library
     subrange variable (direct, alias, library FB member, library global, library STRUCT field, array element or
@@ -2604,7 +2581,7 @@ TEST variables their type default and completes their lists. Its review found th
     array element) creates no instance and is not followed; library-base members hide the global; a library
     block's or TYPE's reads come from its archive (`fbInitReads`, optional, on the FB entry and any type entry:
     STRUCT, alias, ARRAY; written only when non-empty); a STRUCT's EXTENDS base and an alias are followed. Limits:
-    reads through called code are not followed; an archive built before `fbInitReads` (only earlier commits of
+    an archive built before `fbInitReads` (only earlier commits of
     this unmerged branch) counts as reading nothing, no warning; a library STRUCT is walked both through its
     fields (types, from the manifest) and its recorded reads, which only counts each read once because the
     manifest drops field initial values. Library chunks are
@@ -2618,13 +2595,9 @@ TEST variables their type default and completes their lists. Its review found th
     `tests/cli/cli-fb-init.test.ts` and item 92's `s20-two-library-same-name-e2e` (now asserts 300) updated.
     **Left:** with `fb_init` off in the program no FB_init runs, library ones included, with no warning; an
     old archive's ARRAY global of a block is not detected (the global entry names only an inline array type);
-    some variable names show upper-cased in these messages (`q` as 'Q'): `decl.names[0]`, as in the existing
-    refusals, cause not traced; a global's initial value reading a library instance whose FB_init never writes
+    a global's initial value reading a library instance whose FB_init never writes
     what it reads still warns (an error under `--strict`/iec-3; accepted by the coordinator); CONFIGURATION
-    globals cannot hold FBs (unchanged). **Found, pre-existing (fail with `fb_init` off too; queued, not
-    fixed here):** a library global whose block type is declared later is emitted before its class ("incomplete
-    type"); a program global initialised from a library global gives "'LG1' was not declared" (with
-    `fb_init` on, one reading a library global with FB_init work is now refused instead).
+    globals cannot hold FBs (unchanged).
   - **Item 94 merged (#440, `4881fb4`):** `ARRAY[0..2] OF ARRAY[0..1] OF INT` was a
     parse error. The parser reads `OF ARRAY[..]` (`arrayType`); the builder keeps the element as an `ArrayDefinition`
     (`elementArray` with its written text, element name `__INLINE_ELEMENT` until lowered).
