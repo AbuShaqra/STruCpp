@@ -122,6 +122,7 @@ const EXPECTED_FEATURE_IDS = [
   "fb_exit",
   "multiline_strings",
   "empty_constructs",
+  "task_without_priority",
 ];
 
 const DEFAULT_FEATURE_IDS = [
@@ -162,6 +163,7 @@ const DEFAULT_FEATURE_IDS = [
   "standard_parameter_names",
   "statement_labels",
   "struct_compare",
+  "task_without_priority",
   "trailing_call_commas",
   "trailing_enum_commas",
   "var_in_out_constant",

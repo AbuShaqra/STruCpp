@@ -64,6 +64,7 @@ const DEFAULT_PROFILE_FEATURE_IDS = [
   "duration_unit_fractions",
   "multiline_strings",
   "empty_constructs",
+  "task_without_priority",
 ] as const satisfies readonly FeatureId[];
 
 /** The profile whose features apply when no dialect is selected. */

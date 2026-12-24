@@ -102,6 +102,7 @@ const EXPECTED_FEATURES = [
   "string_reference_lengths",
   "struct_compare",
   "struct_extends",
+  "task_without_priority",
   "trailing_call_commas",
   "trailing_enum_commas",
   "trunc_dint",
