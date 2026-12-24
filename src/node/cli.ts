@@ -96,8 +96,6 @@ import {
   buildPOUInfoFromAST,
 } from "../backend/test-main-gen.js";
 import { analyzeTestFile } from "../semantic/analyzer.js";
-import { testFileAmbiguousNameWarnings } from "../semantic/ambiguous-library-names.js";
-import { sourceNameLocator } from "../semantic/iec3-rules.js";
 import {
   getCxxEnv,
   splitCxxFlags,
@@ -964,6 +962,40 @@ function withDefaultLibraryNotes(
 }
 
 /**
+ * `errors` of a library compile, each for a type or function no loaded library
+ * declares but a bundled one does told how to add that library: a library
+ * compile takes its dependencies from `-L` folders only.
+ */
+function withBundledLibraryHints<T extends { message: string }>(
+  errors: readonly T[],
+): T[] {
+  let bundled: Map<string, string> | undefined;
+  return errors.map((e) => {
+    const name =
+      /^Undefined type '([^']+)'/.exec(e.message)?.[1] ??
+      /^Undeclared function '([^']+)'/.exec(e.message)?.[1];
+    if (name === undefined) return e;
+    if (bundled === undefined) {
+      bundled = new Map();
+      const dir = findBundledLibsDir();
+      for (const { manifest: m } of dir === null ? [] : discoverStlibs(dir)) {
+        for (const d of [...m.functions, ...m.functionBlocks, ...m.types]) {
+          bundled.set(d.name.toUpperCase(), m.name);
+        }
+      }
+    }
+    const library = bundled.get(name.toUpperCase());
+    if (library === undefined) return e;
+    return {
+      ...e,
+      message:
+        `${e.message}. The bundled library '${library}' declares it: a library compile ` +
+        `does not add the bundled libraries, add their folder with -L <folder>`,
+    };
+  });
+}
+
+/**
  * Library compilation mode: compile ST sources into a single .stlib archive.
  */
 function compileLibraryMode(options: CLIOptions): void {
@@ -1091,7 +1123,7 @@ function compileLibraryMode(options: CLIOptions): void {
   if (!result.success) {
     console.error("\nLibrary compilation failed:\n");
     printDiagnostics(
-      result.errors.map((e) => toDiagnostic(e)),
+      withBundledLibraryHints(result.errors.map((e) => toDiagnostic(e))),
       sources,
     );
     printDiagnostics(warnings, sources, "warn");
@@ -1205,7 +1237,7 @@ function compileLibrariesMode(options: CLIOptions): void {
   if (!result.success) {
     console.error("\nLibrary compilation failed:\n");
     printDiagnostics(
-      result.errors.map((e) => toDiagnostic(e)),
+      withBundledLibraryHints(result.errors.map((e) => toDiagnostic(e))),
       sources,
     );
     printDiagnostics(warnings, sources, "warn");
@@ -1413,21 +1445,6 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   if (result.symbolTables) {
     const testErrors: CompileError[] = [];
     for (const tf of testFiles) {
-      // Read before the analysis, which gives the names their C++ spelling
-      const ambiguous = testFileAmbiguousNameWarnings(
-        tf,
-        compileOptions.libraries ?? [],
-        result.ast,
-        {
-          namespaces: hasFeature(
-            testDialect.features,
-            FEATURES.library_namespaces,
-          ),
-        },
-        sourceNameLocator(
-          new Map(testSources.map((t) => [t.fileName, t.source])),
-        ),
-      );
       const analysisResult = analyzeTestFile(
         tf,
         result.symbolTables,
@@ -1440,11 +1457,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
           [],
       );
       testErrors.push(...analysisResult.errors);
-      printDiagnostics(
-        [...analysisResult.warnings, ...ambiguous],
-        testSources,
-        "warn",
-      );
+      printDiagnostics(analysisResult.warnings, testSources, "warn");
     }
     if (testErrors.length > 0) {
       failTestMode(options, "Error in test files:\n", testErrors, testSources);

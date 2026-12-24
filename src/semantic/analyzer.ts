@@ -236,6 +236,7 @@ import {
   platformTypeTarget,
   restoreDeclaredPlatformTypes,
 } from "./platform-types.js";
+import { testFileAmbiguousNameWarnings } from "./ambiguous-library-names.js";
 import { implicitParameterHint } from "./implicit-parameters.js";
 import {
   respellDiagnostics,
@@ -14210,7 +14211,8 @@ export function analyze(
 }
 
 /**
- * Analyze a test file against source symbol tables.
+ * Analyze a test file against source symbol tables, with the warnings for the
+ * bare names more than one of `libraries` declares.
  * Convenience function that creates an analyzer and runs test file analysis.
  */
 export function analyzeTestFile(
@@ -14229,12 +14231,27 @@ export function analyzeTestFile(
     ...(effective !== undefined ? { dialect: effective } : {}),
     ...(strict === true ? { strict: true } : {}),
   });
+  // Read before the analysis, which gives the names their C++ spelling
+  const ambiguous = testFileAmbiguousNameWarnings(
+    testFile,
+    libraries ?? [],
+    sourceAst,
+    {
+      namespaces:
+        effective !== undefined &&
+        hasFeature(effective.features, FEATURES.library_namespaces),
+    },
+    testFile.source !== undefined
+      ? sourceNameLocator(new Map([[testFile.fileName, testFile.source]]))
+      : undefined,
+  );
   const result = analyzer.analyzeTestFile(
     testFile,
     sourceSymbolTables,
     sourceAst,
     libraries,
   );
+  result.warnings.push(...ambiguous);
   if (sourceAst !== undefined) {
     showDeclaredNames([...result.errors, ...result.warnings], sourceAst);
   }

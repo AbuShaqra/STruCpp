@@ -243,6 +243,7 @@ import {
 import type { ILexingResult, IToken } from "chevrotain";
 import {
   declaredSpellings,
+  nameSpelling,
   respellDiagnostics,
   spellingsOf,
 } from "./semantic/declared-spellings.js";
@@ -1605,21 +1606,21 @@ function prepareFile(
   };
 }
 
+type OperandOriginList = ReturnType<typeof prepareFile>["operandOrigins"];
+
 /** Origins of IL operands by file, as prepareFile gives them. */
-type OperandOrigins = Map<
-  string,
-  ReturnType<typeof prepareFile>["operandOrigins"]
->;
+type OperandOrigins = Map<string, OperandOriginList>;
 
 /** No IL operand origins (a pipeline that stopped before analysis). */
 function noOperandOrigins(): OperandOrigins {
-  return new Map<string, ReturnType<typeof prepareFile>["operandOrigins"]>();
+  return new Map<string, OperandOriginList>();
 }
 
 /**
  * Each diagnostic at an IL operand of the generated ST moved to the IL line
  * and column naming that operand; a statement's own diagnostics stay on the
- * line of the IL instruction that ends it.
+ * line of the IL instruction that ends it. An accumulator stored twice is
+ * written twice in the ST, its diagnostics given once.
  */
 function moveToIlOperands(
   diagnostics: CompileError[],
@@ -1627,6 +1628,8 @@ function moveToIlOperands(
   primaryFile: string,
 ): void {
   if (origins.size === 0) return;
+  const seen = new Set<string>();
+  const repeated = new Set<CompileError>();
   for (const d of diagnostics) {
     const list = origins.get(d.file ?? primaryFile);
     const o = list?.find(
@@ -1637,42 +1640,54 @@ function moveToIlOperands(
     );
     if (o === undefined) continue;
     d.line = o.ilLine;
-    d.column = o.ilColumn + (d.column - o.column);
+    d.column =
+      o.operator === true ? o.ilColumn : o.ilColumn + (d.column - o.column);
+    const key = `${d.file ?? primaryFile}\u0000${d.line}:${d.column}\u0000${d.message}`;
+    if (seen.has(key)) repeated.add(d);
+    seen.add(key);
   }
+  if (repeated.size === 0) return;
+  const kept = diagnostics.filter((d) => !repeated.has(d));
+  diagnostics.splice(0, diagnostics.length, ...kept);
 }
 
 /**
- * A binary expression an IL body generated (both operands IL operands) starts
- * at its right operand: the IL instruction applying the operator, so an error
- * of the operation is reported there and not at the `LD` of the left one.
+ * A binary expression an IL body generated starts at its operator, whose
+ * origin is the IL instruction applying it: an error of the operation is
+ * reported there, not at the `LD` or the store of the whole expression.
  */
 function anchorIlOperators(
   ast: CompilationUnit,
   origins: OperandOrigins,
   primaryFile: string,
 ): void {
-  if (origins.size === 0) return;
-  const starts = new Map<string, Set<string>>();
+  const operators = new Map<string, OperandOriginList>();
   for (const [file, list] of origins) {
-    starts.set(file, new Set(list.map((o) => `${o.line}:${o.column}`)));
+    const found = list.filter((o) => o.operator === true);
+    if (found.length > 0) operators.set(file, found);
   }
-  const startOf = (e: Expression): string =>
-    `${e.sourceSpan.startLine}:${e.sourceSpan.startCol}`;
+  if (operators.size === 0) return;
   walkAST(ast, (node) => {
     if (node.kind !== "BinaryExpression") return;
     const expr = node as BinaryExpression;
-    const inFile = starts.get(expr.sourceSpan.file || primaryFile);
-    if (
-      inFile === undefined ||
-      !inFile.has(startOf(expr)) ||
-      !inFile.has(startOf(expr.right)) ||
-      expr.right.sourceSpan.startLine !== expr.sourceSpan.startLine
-    ) {
-      return;
-    }
+    const left = expr.left.sourceSpan;
+    const right = expr.right.sourceSpan;
+    // The operator alone stands between its operands; `AND NOT x` holds the
+    // start of its right one
+    const own = operators
+      .get(expr.sourceSpan.file || primaryFile)
+      ?.find(
+        (o) =>
+          o.line === left.endLine &&
+          o.line === right.startLine &&
+          o.column >= left.endCol &&
+          o.column < right.startCol,
+      );
+    if (own === undefined) return;
     expr.sourceSpan = {
       ...expr.sourceSpan,
-      startCol: expr.right.sourceSpan.startCol,
+      startLine: own.line,
+      startCol: own.column,
     };
   });
 }
@@ -2532,6 +2547,11 @@ function runPipeline(
         libraryMembers,
         librarySources,
         libraryPous,
+        (mergedOptions.libraries ?? []).flatMap((a) =>
+          (a.sources ?? []).length === 0 && a.manifest.spellings !== undefined
+            ? [a.manifest.spellings]
+            : [],
+        ),
       );
     }
     if (groupMetadata !== undefined) {
@@ -4144,9 +4164,9 @@ function generateCode(
   }
 
   // Pass semantic symbol tables to codegen so it can use type info from semantic analysis
-  const spellings = spellingsOf(ast)?.spellings();
+  const spellings = spellingsOf(ast);
   const codegen = new CodeGenerator(pipeline.symbolTables, {
-    spellings: (upper) => spellings?.get(upper) ?? undefined,
+    spellings: (upper) => nameSpelling(spellings, upper),
     sourceComments: pipeline.mergedOptions.debug,
     lineDirectives: pipeline.mergedOptions.lineDirectives ?? false,
     headerFileName: pipeline.mergedOptions.headerFileName ?? "generated.hpp",

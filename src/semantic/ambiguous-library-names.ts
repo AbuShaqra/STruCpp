@@ -47,6 +47,7 @@ import {
   sourceDeclaredNames,
   type SiblingLibraryNamespace,
 } from "./library-namespaces.js";
+import { spellingsOf } from "./declared-spellings.js";
 import type { NameLocator } from "./iec3-rules.js";
 
 /** One library declaring an ambiguous name. */
@@ -61,7 +62,7 @@ interface Declarer {
 
 /** A name more than one library declares. */
 export interface AmbiguousName {
-  /** As the first library's sources spell it (a manifest keeps it upper-cased). */
+  /** As the first library spells it. */
   name: string;
   /** The declaring libraries, in load order: the first is the one used. */
   declarers: readonly Declarer[];
@@ -566,7 +567,7 @@ export function siblingBareNameWarnings(
     );
     if (distinct.size < 2 || elsewhere(upper)) continue;
     ambiguous.set(upper, {
-      name: upper,
+      name: spellingsOf(ast)?.spellings().get(upper) ?? upper,
       declarers: list.map((s) => ({
         library: s.name,
         namespace: s.stNamespace,

@@ -8,8 +8,8 @@
  * name in a message (`'FB_MOTOR'`, `'FB_MOTOR.NCNT'`, ``identifier `R2` ``)
  * with its declared spelling, and the unquoted type names and paths of a few
  * messages (`Cannot assign ST_A to ST_B`, a cycle `A -> B -> A`, a suggested
- * `ADR(O) = ADR(O2)`). Names a library's ST source declares are re-spelled
- * from its archive source when it carries one; elementary type names, keywords,
+ * `ADR(O) = ADR(O2)`), and those of an ARRAY type (`ARRAY[0..N] OF T`). Names a library's ST source declares are re-spelled
+ * from its archive source, or as its manifest records them; elementary type names, keywords,
  * names with no source and names declared twice in different cases keep the
  * message's spelling.
  */
@@ -66,8 +66,23 @@ export interface SpellingContext {
   isUserMember?: (upper: string) => boolean;
   /** Whether a variable names a user type, a library type, or neither. */
   rootKind?: (upper: string) => "user" | "library" | "unknown";
-  /** A name as a library source declares it, when its source is in the archive. */
+  /** A name as a library declares it, when its archive has the source or records it. */
   librarySpelling?: (upper: string) => string | null | undefined;
+}
+
+/**
+ * The declared spelling of the upper-cased `upper` in code of the unit: its
+ * own, or a library's; none where the two differ.
+ */
+export function nameSpelling(
+  context: SpellingContext | undefined,
+  upper: string,
+): string | undefined {
+  const own = (context?.allSpellings ?? context?.spellings)?.().get(upper);
+  const library = context?.librarySpelling?.(upper);
+  if (own === undefined) return library ?? undefined;
+  if (context?.spellings().get(upper) !== undefined) return own ?? undefined;
+  return own === library ? (own ?? undefined) : undefined;
 }
 
 /** The context of each compilation unit, set where it is parsed (a function does not clone with it). */
@@ -197,6 +212,73 @@ function sourceIdentifierSpellings(
   return out;
 }
 
+/** The spellings a library manifest records, as {@link sourceIdentifierSpellings} gives a source's. */
+function recordedIdentifierSpellings(
+  recorded: Readonly<Record<string, string>>,
+): ReadonlyMap<string, SourceSpelling> {
+  return new Map(
+    Object.entries(recorded).map(([upper, spelling]) => [
+      upper,
+      { spelling, field: false },
+    ]),
+  );
+}
+
+/**
+ * The spellings of the `wanted` names over several sources: a STRUCT field's
+ * wins over another declaration's, two different ones of a kind give `null`.
+ */
+function mergedSpellings(
+  sources: ReadonlyArray<ReadonlyMap<string, SourceSpelling>>,
+  wanted: (upper: string) => boolean,
+): ReadonlyMap<string, string | null> {
+  const merged = new Map<string, SourceSpelling | null>();
+  for (const source of sources) {
+    for (const [upper, info] of source) {
+      if (!wanted(upper)) continue;
+      const known = merged.get(upper);
+      if (known === undefined) {
+        merged.set(upper, info);
+      } else if (known !== null) {
+        if (known.spelling === info.spelling) {
+          if (info.field && !known.field) merged.set(upper, info);
+        } else if (known.field && !info.field) {
+          continue;
+        } else if (!known.field && info.field) {
+          merged.set(upper, info);
+        } else {
+          merged.set(upper, null);
+        }
+      }
+    }
+  }
+  return new Map(
+    [...merged].map(([upper, info]) => [upper, info?.spelling ?? null]),
+  );
+}
+
+/**
+ * The declared spelling of each of `names` (upper-cased) that `sources`, a
+ * library's ST files, do not write in upper case; for its manifest.
+ */
+export function manifestSpellings(
+  sources: readonly string[],
+  names: ReadonlySet<string>,
+): Record<string, string> {
+  const spellings = mergedSpellings(
+    sources.map(sourceIdentifierSpellings),
+    (upper) => names.has(upper),
+  );
+  const out: Record<string, string> = {};
+  for (const upper of [...names].sort()) {
+    const spelling = spellings.get(upper);
+    if (typeof spelling === "string" && spelling !== upper) {
+      out[upper] = spelling;
+    }
+  }
+  return out;
+}
+
 /**
  * The spellings of every name `unit` declares in `sources`, but for the names
  * a library declares too; also kept for {@link spellingsOf}. Run before
@@ -213,6 +295,8 @@ export function declaredSpellings(
   librarySources: readonly string[] = [],
   /** Upper-cased names of library FUNCTIONs, FUNCTION_BLOCKs, TYPEs and INTERFACEs. */
   libraryPous: ReadonlySet<string> = new Set(),
+  /** Manifest `spellings` of the libraries whose archive carries no ST source. */
+  recordedSpellings: ReadonlyArray<Readonly<Record<string, string>>> = [],
 ): SpellingContext {
   const names = unitDeclaredNames(unit);
   const userMembers = new Set<string>();
@@ -257,36 +341,15 @@ export function declaredSpellings(
   for (const members of libraryMembers.values()) {
     for (const member of members) libraryMemberNames.add(member);
   }
-  let librarySpellings: Map<string, string | null> | undefined;
-  const librarySpellingMap = (): Map<string, string | null> => {
-    if (librarySpellings !== undefined) return librarySpellings;
-    const merged = new Map<string, SourceSpelling | null>();
-    for (const source of librarySources) {
-      for (const [upper, info] of sourceIdentifierSpellings(source)) {
-        if (!isLibraryName(upper) && !libraryMemberNames.has(upper)) continue;
-        const known = merged.get(upper);
-        if (known === undefined) {
-          merged.set(upper, info);
-        } else if (known !== null) {
-          if (known.spelling === info.spelling) {
-            if (info.field && !known.field) merged.set(upper, info);
-          } else if (known.field && !info.field) {
-            continue;
-          } else if (!known.field && info.field) {
-            merged.set(upper, info);
-          } else {
-            merged.set(upper, null);
-          }
-        }
-      }
-    }
-    const out = new Map<string, string | null>();
-    for (const [upper, info] of merged) {
-      out.set(upper, info === null ? null : info.spelling);
-    }
-    librarySpellings = out;
-    return out;
-  };
+  let librarySpellings: ReadonlyMap<string, string | null> | undefined;
+  const librarySpellingMap = (): ReadonlyMap<string, string | null> =>
+    (librarySpellings ??= mergedSpellings(
+      [
+        ...librarySources.map(sourceIdentifierSpellings),
+        ...recordedSpellings.map(recordedIdentifierSpellings),
+      ],
+      (upper) => isLibraryName(upper) || libraryMemberNames.has(upper),
+    ));
   const allSpellings = once(() => {
     const out = new Map<string, string | null>();
     addSpellings(names, sources, out);
@@ -446,6 +509,7 @@ export function withDeclaredSpelling(
  */
 const BARE_NAME_PARTS: readonly RegExp[] = [
   /^Cannot assign (.+?) to (?:parameter '[^'\n]*' of type )?(.+?)(?=: |$)(?:: ([A-Za-z_][A-Za-z0-9_]*) does not implement ([A-Za-z_][A-Za-z0-9_]*)$)?/d,
+  /^Cannot store (.+?) in a variable of type (.+?)(?=;|$)/d,
   /depend on each other \(([^()]*)\)$/d,
   /^Circular EXTENDS in (?:STRUCT|FUNCTION_BLOCK|INTERFACE) '[^'\n]*': (.+)$/d,
   /^Circular dependency detected: (.+)$/d,
@@ -454,6 +518,19 @@ const BARE_NAME_PARTS: readonly RegExp[] = [
   /, which the ([A-Za-z_][A-Za-z0-9_]*) input '[^'\n]*' cannot take(?:; pass its address: (.+))?$/d,
   /^'(?:SEL|MUX)' mixes (.+?); a selection of an instance takes/d,
 ];
+
+/** The bounds, STRING length and element type name of ARRAY types in a message, quoted or not. */
+const ARRAY_TYPE_PARTS =
+  /(?<=\bARRAY\[)[^\]\n]+(?=\] OF )|(?<=\bARRAY(?:\[[^\]\n]*\])? OF (?:(?:POINTER TO|REF_TO|REFERENCE TO) )*)(?!(?:ARRAY|POINTER|REF_TO|REFERENCE)\b)[A-Za-z_][A-Za-z0-9_]*(?:\([^()\n]*\))?/g;
+
+/** The [start, end) offsets of the names in the ARRAY types of `message`. */
+function arrayTypeParts(message: string): Array<[number, number]> {
+  if (!message.includes("ARRAY")) return [];
+  return [...message.matchAll(ARRAY_TYPE_PARTS)].map((m) => [
+    m.index,
+    m.index + m[0].length,
+  ]);
+}
 
 /** The [start, end) offsets of the unquoted name parts of `message`. */
 function bareNameParts(message: string): Array<[number, number]> {
@@ -922,6 +999,10 @@ export function respellDiagnostics(
       d.message = withBareSpellings(d.message, bare, {
         get: declaredOf,
       });
+    }
+    const arrays = context !== undefined ? arrayTypeParts(d.message) : [];
+    if (arrays.length > 0) {
+      d.message = withBareSpellings(d.message, arrays, { get: declaredOf });
     }
     // Only a message quoting a name with a capital reads the spellings
     if (!/'[^'\n]*[A-Z][^'\n]*'/.test(d.message)) continue;

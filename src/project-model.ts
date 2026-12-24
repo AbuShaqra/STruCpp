@@ -18,6 +18,7 @@ import type {
   ProgramDeclaration,
   FunctionDeclaration,
   FunctionBlockDeclaration,
+  TypeDeclaration,
   VarBlock,
   VarDeclaration,
   Expression,
@@ -442,7 +443,7 @@ function arrayTypeText(type: ArrayShape): string {
 /** The type of a global or a VAR_EXTERNAL, its reference levels included, for a message. */
 function declaredTypeText(type: Omit<ExternalTarget, "configName">): string {
   const target =
-    type.arrayDimensions !== undefined
+    type.arrayDimensions !== undefined && type.elementTypeName !== undefined
       ? arrayTypeText(type)
       : stringTypeText(type);
   return referenceText(type.referenceChain, type.referenceKind) + target;
@@ -482,6 +483,24 @@ function stringTypeText(decl: {
   return decl.maxLength !== undefined
     ? `${decl.typeName}(${decl.maxLength})`
     : decl.typeName;
+}
+
+/** The types of a VAR_EXTERNAL and its global for a mismatch message, or undefined when they agree. */
+function externalMismatch(
+  target: Omit<ExternalTarget, "configName">,
+  ext: Omit<ExternalTarget, "configName">,
+  types: readonly TypeDeclaration[],
+  constants: LengthConstants,
+): string | undefined {
+  if (
+    sameInlineElementTypes(target.typeName, ext.typeName, types) &&
+    !referenceLevelsDiffer(target, ext) &&
+    !stringLengthsDiffer(target, ext, constants) &&
+    !arrayShapesDiffer(target, ext, constants)
+  ) {
+    return undefined;
+  }
+  return `expected '${declaredTypeText(target)}' but found '${declaredTypeText(ext)}'`;
 }
 
 /**
@@ -1348,36 +1367,15 @@ export class ProjectModelBuilder {
       varExternal.push(ext);
       return;
     }
-    if (
-      !sameInlineElementTypes(
-        fileScope.typeName,
-        ext.typeName,
-        this.unit?.types ?? [],
-      )
-    ) {
+    const mismatch = externalMismatch(
+      fileScope,
+      ext,
+      this.unit?.types ?? [],
+      this.lengthConstants,
+    );
+    if (mismatch !== undefined) {
       this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${fileScope.typeName}' but found '${ext.typeName}'`,
-        ext.sourceSpan?.startLine ?? 0,
-        ext.sourceSpan?.startCol ?? 0,
-        ext.sourceSpan?.file,
-      );
-    } else if (referenceLevelsDiffer(fileScope, ext)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${declaredTypeText(fileScope)}' but found '${declaredTypeText(ext)}'`,
-        ext.sourceSpan?.startLine ?? 0,
-        ext.sourceSpan?.startCol ?? 0,
-        ext.sourceSpan?.file,
-      );
-    } else if (stringLengthsDiffer(fileScope, ext, this.lengthConstants)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(fileScope)}' but found '${stringTypeText(ext)}'`,
-        ext.sourceSpan?.startLine ?? 0,
-        ext.sourceSpan?.startCol ?? 0,
-        ext.sourceSpan?.file,
-      );
-    } else if (arrayShapesDiffer(fileScope, ext, this.lengthConstants)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(fileScope)}' but found '${arrayTypeText(ext)}'`,
+        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: ${mismatch}`,
         ext.sourceSpan?.startLine ?? 0,
         ext.sourceSpan?.startCol ?? 0,
         ext.sourceSpan?.file,
@@ -1416,36 +1414,15 @@ export class ProjectModelBuilder {
         : {}),
     };
     const span = ext.sourceSpan;
-    if (
-      !sameInlineElementTypes(
-        target.typeName,
-        ext.typeName,
-        this.unit?.types ?? [],
-      )
-    ) {
+    const mismatch = externalMismatch(
+      target,
+      ext,
+      this.unit?.types ?? [],
+      this.lengthConstants,
+    );
+    if (mismatch !== undefined) {
       this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${target.typeName}' but found '${ext.typeName}'`,
-        span?.startLine ?? 0,
-        span?.startCol ?? 0,
-        span?.file,
-      );
-    } else if (referenceLevelsDiffer(target, ext)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${declaredTypeText(target)}' but found '${declaredTypeText(ext)}'`,
-        span?.startLine ?? 0,
-        span?.startCol ?? 0,
-        span?.file,
-      );
-    } else if (stringLengthsDiffer(target, ext, this.lengthConstants)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(target)}' but found '${stringTypeText(ext)}'`,
-        span?.startLine ?? 0,
-        span?.startCol ?? 0,
-        span?.file,
-      );
-    } else if (arrayShapesDiffer(target, ext, this.lengthConstants)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(target)}' but found '${arrayTypeText(ext)}'`,
+        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: ${mismatch}`,
         span?.startLine ?? 0,
         span?.startCol ?? 0,
         span?.file,
@@ -1570,41 +1547,21 @@ export class ProjectModelBuilder {
           span?.startCol ?? 0,
           span?.file,
         );
-      } else if (
-        !sameInlineElementTypes(
-          globalVar.typeName,
-          ext.typeName,
+      } else {
+        const mismatch = externalMismatch(
+          globalVar,
+          ext,
           this.unit?.types ?? [],
-        )
-      ) {
-        this.addError(
-          `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${globalVar.typeName}' but found '${ext.typeName}'`,
-          span?.startLine ?? 0,
-          span?.startCol ?? 0,
-          span?.file,
+          this.lengthConstants,
         );
-      } else if (referenceLevelsDiffer(globalVar, ext)) {
-        this.addError(
-          `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${declaredTypeText(globalVar)}' but found '${declaredTypeText(ext)}'`,
-          span?.startLine ?? 0,
-          span?.startCol ?? 0,
-          span?.file,
-        );
-      } else if (stringLengthsDiffer(globalVar, ext, this.lengthConstants)) {
-        // The external is a pointer to the global's storage: a STRING of another length is another C++ type.
-        this.addError(
-          `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(globalVar)}' but found '${stringTypeText(ext)}'`,
-          span?.startLine ?? 0,
-          span?.startCol ?? 0,
-          span?.file,
-        );
-      } else if (arrayShapesDiffer(globalVar, ext, this.lengthConstants)) {
-        this.addError(
-          `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(globalVar)}' but found '${arrayTypeText(ext)}'`,
-          span?.startLine ?? 0,
-          span?.startCol ?? 0,
-          span?.file,
-        );
+        if (mismatch !== undefined) {
+          this.addError(
+            `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: ${mismatch}`,
+            span?.startLine ?? 0,
+            span?.startCol ?? 0,
+            span?.file,
+          );
+        }
       }
     }
   }

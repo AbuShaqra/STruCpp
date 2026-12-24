@@ -52,10 +52,15 @@ export interface ILConvertResult {
   markedBody?: string;
 }
 
-/** Marks around an operand in generated ST: start, IL line, end of the line number, end. */
+/**
+ * Marks around an operand or operator in generated ST: start, the IL line
+ * (an operator's also the IL operand its errors point at), end of that, end.
+ */
 export const ORIGIN_START = "\u0001";
 export const ORIGIN_LINE_END = "\u0002";
 export const ORIGIN_END = "\u0003";
+/** Between the IL line and the operand of an operator's mark. */
+export const ORIGIN_TARGET = "\u0004";
 
 /**
  * `operand` marked with the IL line that names it, so a diagnostic at it can
@@ -65,10 +70,22 @@ function markOrigin(operand: string, line: number): string {
   return `${ORIGIN_START}${line}${ORIGIN_LINE_END}${operand}${ORIGIN_END}`;
 }
 
-/** `text` without the origin marks of {@link markOrigin}. */
+/**
+ * The ST operator `op` of IL instruction `instr`, marked so that a diagnostic
+ * of the operation goes to that instruction: at its operand, else its operator.
+ */
+function markOperator(op: string, instr: ILInstruction): string {
+  const target = instr.operand ?? instr.operator;
+  return `${ORIGIN_START}${instr.sourceLine}${ORIGIN_TARGET}${target}${ORIGIN_LINE_END}${op}${ORIGIN_END}`;
+}
+
+/** `text` without the marks of {@link markOrigin} and {@link markOperator}. */
 export function stripOrigins(text: string): string {
   return text.replace(
-    new RegExp(`${ORIGIN_START}\\d+${ORIGIN_LINE_END}|${ORIGIN_END}`, "g"),
+    new RegExp(
+      `${ORIGIN_START}[^${ORIGIN_LINE_END}]*${ORIGIN_LINE_END}|${ORIGIN_END}`,
+      "g",
+    ),
     "",
   );
 }
@@ -145,7 +162,7 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
         break;
 
       case "LDN":
-        expr = `NOT ${marked ?? ""}`;
+        expr = `${markOperator("NOT", instr)} ${marked ?? ""}`;
         break;
 
       case "ST":
@@ -156,12 +173,12 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
 
       case "STN":
         if (operand) {
-          lines.push(`  ${marked} := NOT (${expr});`);
+          lines.push(`  ${marked} := ${markOperator("NOT", instr)} (${expr});`);
         }
         break;
 
       case "NOT":
-        expr = `NOT (${expr})`;
+        expr = `${markOperator("NOT", instr)} (${expr})`;
         break;
 
       case "S":
@@ -236,10 +253,10 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
         if (stOp && operand) {
           if (instr.openParen) {
             // Push current expression and operator to stack
-            exprStack.push({ expr, op: stOp });
+            exprStack.push({ expr, op: markOperator(stOp, instr) });
             expr = marked ?? "";
           } else {
-            expr = `(${expr} ${stOp} ${marked ?? ""})`;
+            expr = `(${expr} ${markOperator(stOp, instr)} ${marked ?? ""})`;
           }
         } else if (!stOp) {
           errors.push({
@@ -533,16 +550,17 @@ function convertBlockInstructions(instructions: ILInstruction[]): {
         expr = marked ?? "";
         break;
       case "LDN":
-        expr = `NOT ${marked ?? ""}`;
+        expr = `${markOperator("NOT", instr)} ${marked ?? ""}`;
         break;
       case "ST":
         if (operand) lines.push(`${marked} := ${expr};`);
         break;
       case "STN":
-        if (operand) lines.push(`${marked} := NOT (${expr});`);
+        if (operand)
+          lines.push(`${marked} := ${markOperator("NOT", instr)} (${expr});`);
         break;
       case "NOT":
-        expr = `NOT (${expr})`;
+        expr = `${markOperator("NOT", instr)} (${expr})`;
         break;
       case "S":
         if (operand) lines.push(`IF ${expr} THEN ${marked} := TRUE; END_IF;`);
@@ -584,7 +602,7 @@ function convertBlockInstructions(instructions: ILInstruction[]): {
       default: {
         const stOp = BINARY_OP_MAP[op];
         if (stOp && operand) {
-          expr = `(${expr} ${stOp} ${marked ?? ""})`;
+          expr = `(${expr} ${markOperator(stOp, instr)} ${marked ?? ""})`;
         } else if (!stOp) {
           errors.push({
             message: `Unsupported IL operator: ${op}`,

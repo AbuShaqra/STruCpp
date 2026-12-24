@@ -33,7 +33,10 @@ import {
   localConstantValue,
   type RecordedConstant,
 } from "../semantic/array-bounds.js";
-import { spellingsOf } from "../semantic/declared-spellings.js";
+import {
+  manifestSpellings,
+  spellingsOf,
+} from "../semantic/declared-spellings.js";
 import type { CompileError, CompileResult } from "../types.js";
 import { FEATURES, hasFeature, resolveDialect } from "../dialect.js";
 import { defaultStringLength } from "../semantic/string-default-length.js";
@@ -1516,7 +1519,7 @@ function buildLibraryManifest(
     withoutNamespace(value, stNamespace, ast),
   );
   const listVariableNames = plainListVariableNames(ast);
-  return {
+  const manifest: LibraryManifest = {
     name: input.identity.name,
     version: input.identity.version,
     parameterShapes: true,
@@ -2015,6 +2018,54 @@ function buildLibraryManifest(
     isBuiltin: false,
     sourceFiles: input.sources.map((s) => s.fileName),
   };
+  const spellings = manifestSpellings(
+    input.sources
+      .filter((s) => nativeLanguageFor(s.fileName) === null)
+      .map((s) => s.source),
+    manifestNames(manifest),
+  );
+  if (Object.keys(spellings).length > 0) manifest.spellings = spellings;
+  return manifest;
+}
+
+/** The upper-cased name of everything `manifest` declares, members and parameters included. */
+function manifestNames(manifest: LibraryManifest): Set<string> {
+  const names = new Set<string>();
+  const add = (entries: ReadonlyArray<{ name: string }> | undefined): void => {
+    for (const e of entries ?? []) names.add(e.name.toUpperCase());
+  };
+  const addMethods = (methods: readonly LibraryMethodEntry[]): void => {
+    add(methods);
+    for (const m of methods) add(m.parameters);
+  };
+  add(manifest.functions);
+  for (const f of manifest.functions) add(f.parameters);
+  add(manifest.functionBlocks);
+  for (const fb of manifest.functionBlocks) {
+    for (const vars of [
+      fb.inputs,
+      fb.outputs,
+      fb.inouts,
+      fb.locals,
+      fb.temps,
+    ]) {
+      add(vars);
+    }
+    addMethods(fb.methods ?? []);
+    add(fb.properties);
+  }
+  add(manifest.types);
+  for (const t of manifest.types) {
+    add(t.fields);
+    add(t.members);
+  }
+  add(manifest.interfaces);
+  for (const itf of manifest.interfaces ?? []) {
+    addMethods(itf.methods);
+    add(itf.properties);
+  }
+  add(manifest.globals);
+  return names;
 }
 
 /**

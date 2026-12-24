@@ -623,6 +623,10 @@ export interface LibraryManifest {
   isBuiltin: boolean;
   /** Original ST source files (for ST libraries) */
   sourceFiles?: string[];
+  /** The declared spelling of each name above that its source does not write
+   *  in upper case, by upper-cased name (`MYFIELD` → `MyField`). For messages
+   *  and tools; every lookup goes by `name`. Absent in older archives. */
+  spellings?: Record<string, string>;
 }
 
 /**

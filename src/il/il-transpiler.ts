@@ -15,6 +15,7 @@ import {
   ORIGIN_END,
   ORIGIN_LINE_END,
   ORIGIN_START,
+  ORIGIN_TARGET,
   stripOrigins,
 } from "./il-to-st.js";
 
@@ -176,7 +177,7 @@ function layOutOnSourceLines(
 
 /**
  * `body` without the operand marks of the generated ST (il-to-st.ts
- * markOrigin), each marked operand recorded in `out` with its position in the
+ * markOrigin, markOperator), each marked text recorded in `out` with its position in the
  * output (line from `firstLine`; the first line starts at column
  * `firstColumnOffset` + 1) and the IL line and column naming it in `source`.
  */
@@ -199,15 +200,22 @@ function takeOrigins(
         }
         const close = line.indexOf(ORIGIN_LINE_END, k);
         const end = line.indexOf(ORIGIN_END, close);
-        const ilLine = Number(line.slice(k + 1, close));
+        const [lineText, target] = line
+          .slice(k + 1, close)
+          .split(ORIGIN_TARGET);
+        const ilLine = Number(lineText);
         const operand = stripOrigins(line.slice(close + 1, end));
-        const at = ilOperandOffset(sourceLines[ilLine - 1] ?? "", operand);
+        const at = ilOperandOffset(
+          sourceLines[ilLine - 1] ?? "",
+          target ?? operand,
+        );
         out.push({
           line: firstLine + i,
           column: text.length + 1 + (i === 0 ? firstColumnOffset : 0),
           length: operand.length,
           ilLine,
           ilColumn: at >= 0 ? at + 1 : 1,
+          ...(target !== undefined ? { operator: true } : {}),
         });
         text += operand;
         k = end;
