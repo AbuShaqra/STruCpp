@@ -584,6 +584,8 @@ class BoundResolver {
   private readonly globals: Constants = new Map();
   /** `TYPE.MEMBER` → value. */
   private readonly enumValues = new Map<string, number>();
+  /** The members of `enumValues` whose double is another integer, by the same key. */
+  private readonly enumExact = new Map<string, bigint>();
   /** `TYPE.MEMBER` fallback values used only for cycle detection. */
   private readonly enumFallback = new Map<string, number>();
   /** `TYPE.MEMBER` keys whose value is known (not an ordinal fallback). */
@@ -765,6 +767,7 @@ class BoundResolver {
     let unsettled: { name: string; span: Expression["sourceSpan"] } | undefined;
     for (let pass = 0; pass < limit && changed; pass++) {
       const nextValues = new Map<string, number>();
+      const nextExact = new Map<string, bigint>();
       const nextFallback = new Map<string, number>();
       const nextKnown = new Set<string>();
       const bare = new Map<string, number | null>();
@@ -780,6 +783,7 @@ class BoundResolver {
           ]),
         );
         let next = 0;
+        let exactNext: bigint | undefined = 0n;
         let fallbackNext = 0;
         let prevKnown = true;
         for (const member of entry.def.members) {
@@ -788,14 +792,17 @@ class BoundResolver {
           let value = next;
           let fallback = fallbackNext;
           let known = false;
+          let exact: bigint | undefined;
           if (member.value === undefined) {
             known = prevKnown;
+            exact = exactNext;
+            if (exact !== undefined) value = Number(exact);
             fallback = fallbackNext;
           } else {
             // A typed literal is a bit pattern (`SINT#16#FF` is -1), as `exact` reads it
-            const exact = this.exact(member.value);
+            exact = this.exact(member.value);
             const explicit = this.evaluate(member.value);
-            if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
+            if (exact !== undefined) {
               value = Number(exact);
               known = true;
             } else if ("value" in explicit) {
@@ -817,12 +824,16 @@ class BoundResolver {
             }
           }
           next = value + 1;
+          exactNext = exact === undefined ? undefined : exact + 1n;
           fallbackNext = fallback + 1;
           prevKnown = known;
           // A name written twice is refused; two values of one would never settle
           if (nextValues.has(key)) continue;
           if (known) nextKnown.add(key);
           nextValues.set(key, value);
+          if (exact !== undefined && !Number.isSafeInteger(value)) {
+            nextExact.set(key, exact);
+          }
           nextFallback.set(key, fallback);
           if (this.enumFallback.get(key) !== fallback) {
             changed = true;
@@ -865,6 +876,7 @@ class BoundResolver {
       for (const [key, value] of nextValues) {
         if (
           this.enumValues.get(key) !== value ||
+          this.enumExact.get(key) !== nextExact.get(key) ||
           this.enumKnown.has(key) !== nextKnown.has(key) ||
           this.enumFallback.get(key) !== nextFallback.get(key)
         ) {
@@ -889,6 +901,8 @@ class BoundResolver {
       }
       this.enumValues.clear();
       for (const [key, value] of nextValues) this.enumValues.set(key, value);
+      this.enumExact.clear();
+      for (const [key, value] of nextExact) this.enumExact.set(key, value);
       this.enumFallback.clear();
       for (const [key, value] of nextFallback) {
         this.enumFallback.set(key, value);
@@ -1027,18 +1041,42 @@ class BoundResolver {
   }
 
   /** Update the known value of an enum member folded during checking. */
-  recordEnumMember(def: EnumDefinition, name: string, value: number): void {
+  recordEnumMember(def: EnumDefinition, name: string, exact: bigint): void {
     const key = this.enumDefKey.get(def);
     if (key === undefined) return;
     const upper = name.toUpperCase();
     const memberKey = `${key}.${upper}`;
+    const value = Number(exact);
     this.enumValues.set(memberKey, value);
+    if (Number.isSafeInteger(value)) this.enumExact.delete(memberKey);
+    else this.enumExact.set(memberKey, exact);
     this.enumKnown.add(memberKey);
     const owners = this.enumMemberOwners.get(upper);
     if (owners?.size === 1 && owners.has(key)) {
       this.bareMembers.set(upper, value);
       this.bareKnown.add(upper);
     }
+  }
+
+  /** The known value of the member `key`, exact past 2^53. */
+  private enumValue(key: string): { value: number; exact?: bigint } {
+    const exact = this.enumExact.get(key);
+    return {
+      value: this.enumValues.get(key)!,
+      ...(exact !== undefined ? { exact } : {}),
+    };
+  }
+
+  /** The known value of the enumeration member `upper` named alone, exact past 2^53. */
+  private bareValue(
+    upper: string,
+    value: number,
+  ): { value: number; exact?: bigint } {
+    const owners = this.enumMemberOwners.get(upper);
+    const only = owners?.size === 1 ? [...owners][0] : undefined;
+    const exact =
+      only === undefined ? undefined : this.enumExact.get(`${only}.${upper}`);
+    return { value, ...(exact !== undefined ? { exact } : {}) };
   }
 
   /**
@@ -1345,7 +1383,7 @@ class BoundResolver {
         : this.enumContext?.get(upper);
     if (contextKey !== undefined) {
       if (this.enumKnown.has(contextKey)) {
-        return { value: this.enumValues.get(contextKey)! };
+        return this.enumValue(contextKey);
       }
       if (this.allowFallbackEnums && this.enumFallback.has(contextKey)) {
         return { value: this.enumFallback.get(contextKey)! };
@@ -1433,7 +1471,7 @@ class BoundResolver {
     }
     const member = this.bareMembers.get(upper);
     if (typeof member === "number") {
-      if (this.bareKnown.has(upper)) return { value: member };
+      if (this.bareKnown.has(upper)) return this.bareValue(upper, member);
       if (this.allowFallbackEnums) {
         const fallback = this.bareFallback.get(upper);
         if (typeof fallback === "number") return { value: fallback };
@@ -1479,7 +1517,7 @@ class BoundResolver {
       // A variable hides the constants of its name, not an enumeration value
       const member = this.bareMembers.get(upper);
       return typeof member === "number" && this.bareKnown.has(upper)
-        ? { value: member }
+        ? this.bareValue(upper, member)
         : { unknown: upper };
     }
     const result = this.constant(internal, "global", true);
@@ -1657,7 +1695,7 @@ class BoundResolver {
       scope === "any" ? this.enumContext?.get(upper) : undefined;
     if (contextKey !== undefined) {
       if (this.enumKnown.has(contextKey)) {
-        return BigInt(this.enumValues.get(contextKey)!);
+        return safe(this.enumValue(contextKey));
       }
       if (this.allowFallbackEnums && this.enumFallback.has(contextKey)) {
         return BigInt(this.enumFallback.get(contextKey)!);
@@ -3283,8 +3321,9 @@ class BoundResolver {
         if (expr.fieldAccess.length !== 1) return { unknown: dotted };
         if (this.enumNames.has(head)) {
           if (this.enumKnown.has(dotted)) {
-            const value = this.enumValues.get(dotted);
-            return value === undefined ? { unknown: dotted } : { value };
+            return this.enumValues.has(dotted)
+              ? this.enumValue(dotted)
+              : { unknown: dotted };
           }
           if (this.allowFallbackEnums && this.enumFallback.has(dotted)) {
             return { value: this.enumFallback.get(dotted)! };
@@ -4443,6 +4482,17 @@ export function resolveArrayBounds(
         bad = [v.name, ...v.fieldAccess].join(".");
         return false;
       }
+      // `X.K` that names no list, enumeration or constant's member
+      if (
+        v.fieldAccess.length > 0 &&
+        v.subscripts.length === 0 &&
+        !v.isDereference &&
+        resolver.exact(v) === undefined &&
+        "unknown" in resolver.evaluate(v)
+      ) {
+        bad = [v.name, ...v.fieldAccess].join(".");
+        return false;
+      }
       if (
         v.fieldAccess.length > 0 ||
         v.subscripts.length > 0 ||
@@ -4502,7 +4552,7 @@ export function resolveArrayBounds(
     if (checkedEnums.has(def)) return;
     checkedEnums.add(def);
     resolver.setEnumContext(def);
-    let previousResolved: number | undefined = undefined;
+    let previousResolved: bigint | undefined = undefined;
     const report = (at: Expression | EnumMember, message: string): void => {
       const span = at.sourceSpan;
       const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
@@ -4547,10 +4597,10 @@ export function resolveArrayBounds(
     };
     const fold = (
       member: EnumDefinition["members"][number],
-      value: number,
+      value: bigint,
     ): void => {
-      checkValue(member, BigInt(value));
-      member.value = literal(member.value!, value);
+      checkValue(member, value);
+      member.value = exactLiteral(member.value!, value);
       resolver.recordEnumMember(def, member.name, value);
       previousResolved = value;
     };
@@ -4558,7 +4608,7 @@ export function resolveArrayBounds(
       if (member.value === undefined) {
         checkValue(member, last === undefined ? undefined : last + 1n);
         if (previousResolved !== undefined) {
-          const value: number = previousResolved + 1;
+          const value: bigint = previousResolved + 1n;
           resolver.recordEnumMember(def, member.name, value);
           previousResolved = value;
         }
@@ -4605,7 +4655,7 @@ export function resolveArrayBounds(
         (resolver.usedLibrary || ownName) &&
         Number.isSafeInteger(result.value)
       ) {
-        fold(member, result.value);
+        fold(member, BigInt(result.value));
         continue;
       }
       // A POU-local variable where the C++ enumerator needs a constant
@@ -4720,15 +4770,15 @@ export function resolveArrayBounds(
       // The exact value, as the enum's own bound table reads it (`SINT#16#FF`
       // is -1, and a sum past 2^53 keeps its digits)
       const exact = resolver.exact(member.value);
-      if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
-        fold(member, Number(exact));
+      if (exact !== undefined) {
+        fold(member, exact);
         continue;
       }
       // A POU-local name is not in scope where the C++ enumerator is emitted:
       // an integer expression of the POU's constants is folded to its value
       const folded = localInteger(member.value, scope);
       if (folded !== undefined && Number.isSafeInteger(folded)) {
-        fold(member, folded);
+        fold(member, BigInt(folded));
         continue;
       }
       previousResolved = undefined;
@@ -4786,8 +4836,7 @@ export function resolveArrayBounds(
       }
       checkValue(
         member,
-        exact ??
-          exactIntegerValue(member.value) ??
+        exactIntegerValue(member.value) ??
           untypedIntegerConstant(member.value)?.value,
       );
     }

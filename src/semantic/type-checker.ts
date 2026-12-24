@@ -40609,7 +40609,8 @@ export class TypeChecker {
       if (
         beside &&
         (this.selectionAddressSignature(arg.value, scope) !== undefined ||
-          unparenthesized(arg.value).kind === "RefExpression")
+          unparenthesized(arg.value).kind === "RefExpression" ||
+          this.selectsReference(arg.value, scope))
       ) {
         continue;
       }
@@ -40626,6 +40627,12 @@ export class TypeChecker {
         arg.value.addressInto ??= "__XWORD";
       }
     }
+  }
+
+  /** Whether `e` is a SEL or MUX that selects a REF_TO, which stays one in C++. */
+  private selectsReference(e: Expression, scope: Scope): boolean {
+    const type = this.selectionResultAccessType(unparenthesized(e), scope);
+    return type !== undefined && accessLevels(type)[0] === "ref_to";
   }
 
   /** Whether `e` is a variable, PROPERTY or call declared a POINTER TO or REF_TO, through TYPE aliases. */
@@ -43507,7 +43514,7 @@ export class TypeChecker {
       // `SEL(g, p, ADR(x))`: the pointer or REF_TO it selects
       const selected = this.selectionResultAccessType(expr, scope);
       if (selected !== undefined) {
-        const shape = referenceShapeOf(selected);
+        const shape = this.referenceShapeOfType(selected);
         if (shape !== undefined) return shape;
       }
       if (fn !== undefined) return undefined;
@@ -48066,7 +48073,8 @@ export class TypeChecker {
     if (
       call.kind !== "FunctionCallExpression" ||
       !["SEL", "MUX"].includes(call.functionName.toUpperCase()) ||
-      !this.isStandardFunctionName(call.functionName.toUpperCase())
+      !this.isStandardFunctionName(call.functionName.toUpperCase()) ||
+      this.selectsReference(call, scope)
     ) {
       return undefined;
     }
@@ -48157,8 +48165,9 @@ export class TypeChecker {
     const pointerSignatures = values.map((v) =>
       this.selectionPointerSignature(v, scope, legacy),
     );
-    const first = pointerSignatures.find((x) => x !== undefined);
-    if (first === undefined) return false;
+    const found = pointerSignatures.find((x) => x !== undefined);
+    if (found === undefined) return false;
+    let first: string = found;
     // A nested selection of an ADR is an address in C++, no pointer
     const nested = values.map((v) => this.selectedAddressSignature(v, scope));
     if (
@@ -48174,14 +48183,40 @@ export class TypeChecker {
       (value, i) =>
         nested[i] ??
         pointerSignatures[i] ??
-        (isReferenceNull(value) ? first : undefined) ??
-        (first.startsWith("POINTER TO ") && this.selectsAsAddress(value, scope)
-          ? first
+        (isReferenceNull(value) ? found : undefined) ??
+        (found.startsWith("POINTER TO ") && this.selectsAsAddress(value, scope)
+          ? found
           : undefined) ??
         this.selectionAddressSignature(value, scope, legacy) ??
         this.pointerOperandInfo(value, scope).signature ??
         "a value",
     );
+    // A REF_TO ARRAY is compared by its bounds and element, an alias as the ARRAY it names
+    if (first.startsWith("REF_TO ")) {
+      const arrays = values.map((v) => this.selectedArray(v, scope));
+      const at = arrays.findIndex((x) => x !== undefined);
+      const shown = arrays[at];
+      // The bounds are missing from the text of `REF(a)`'s own type
+      const target = (i: number, display: string): string => {
+        const written = signatures[i]!.replace(/^(REF_TO|POINTER TO) /, "");
+        return written.startsWith("__INLINE_ARRAY_") ? display : written;
+      };
+      if (shown !== undefined) {
+        const texts = arrays.map((x, i) => {
+          if (x === undefined) return signatures[i]!;
+          const same = x.identity === shown.identity;
+          return `${x.level} ${same ? target(at, shown.display) : target(i, x.display)}`;
+        });
+        const refTo =
+          texts.find(
+            (x, i) => arrays[i] !== undefined && x.startsWith("REF_TO "),
+          ) ?? first;
+        values.forEach((v, i) => {
+          signatures[i] = isReferenceNull(v) ? refTo : texts[i]!;
+        });
+        first = refTo;
+      }
+    }
     // Pointers to different types select an address, as one stores the other
     if (
       !this.strict &&
@@ -48748,6 +48783,22 @@ export class TypeChecker {
       upper = def.name.toUpperCase();
     }
     return undefined;
+  }
+
+  /** The ARRAY a SEL/MUX input `REF(a)`, `ADR(a)` or a `REF_TO ARRAY` points to; undefined for any other. */
+  private selectedArray(
+    value: Expression,
+    scope: Scope,
+  ): { level: string; display: string; identity: string } | undefined {
+    const declared =
+      this.selectionAccessType(value, scope) ??
+      this.selectionResultAccessType(unparenthesized(value), scope);
+    if (declared === undefined) return undefined;
+    const type = this.expandAccessAlias(declared);
+    const levels = accessLevels(type);
+    const keys = levels.length === 1 ? this.arrayStorageKeys(type) : undefined;
+    if (keys === undefined || levels[0] === "reference_to") return undefined;
+    return { level: levels[0] === "ref_to" ? "REF_TO" : "POINTER TO", ...keys };
   }
 
   /** SEL/MUX calls refuseMixedPointerSelection refused. */
