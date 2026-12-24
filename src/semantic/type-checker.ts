@@ -7138,6 +7138,10 @@ export class TypeChecker {
       symbol = selfSymbol;
     }
 
+    // A FUNCTION fills the block it returns: its outputs and variables too
+    const fillsResult = symbol.kind === "function";
+    symbol = this.ownResultSymbol(expr, symbol) ?? symbol;
+
     // A value named like a FUNCTION, which has no value uncalled
     if (
       symbol.kind === "function" &&
@@ -7306,7 +7310,7 @@ export class TypeChecker {
             fieldType === undefined
               ? this.fbPropertyType(this.aliasBase(currentTypeName), step.name)
               : undefined;
-          if (!propertyChain) {
+          if (!propertyChain && !fillsResult) {
             this.refuseInternalMember(currentTypeName, step.name, expr);
           }
           this.refuseMissingAccessor(
@@ -11062,6 +11066,40 @@ export class TypeChecker {
       }
       this.addError(
         `Argument of '${name}' is ${typeNameUtil(t)} where the others are ${kind}; ${kind} does not convert implicitly`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
+    });
+  }
+
+  private negativeCountsWarned = new WeakSet<Expression>();
+
+  /** `LEFT(s, -1)`: a negative constant length or position, which the runtime takes as 0. */
+  private warnNegativeStringCounts(expr: FunctionCallExpression): void {
+    const name = expr.functionName.toUpperCase();
+    const desc = this.stdRegistry?.lookup(name);
+    if (
+      desc?.category !== "string" ||
+      expr.instance !== undefined ||
+      !this.isStdCharFunction(name) ||
+      this.libraryOverload(expr) !== undefined
+    ) {
+      return;
+    }
+    stripEnEno(expr.arguments).forEach((arg, i) => {
+      const param = desc.params[i];
+      if (
+        param?.specificType !== "INT" ||
+        this.negativeCountsWarned.has(arg.value)
+      ) {
+        return;
+      }
+      const value = this.constantIntegerValue(arg.value);
+      if (value === undefined || value >= 0n) return;
+      this.negativeCountsWarned.add(arg.value);
+      this.addWarning(
+        `${param.name} of ${name} is ${value}: a negative length or position counts as 0`,
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
@@ -14946,6 +14984,7 @@ export class TypeChecker {
     }
     this.checkCharStdArguments(expr, scope);
     this.checkStringStdArguments(expr, scope);
+    this.warnNegativeStringCounts(expr);
     this.adaptCharConversionArgument(expr);
     this.validateReferenceArguments(expr, scope);
     this.checkOutputBindings(expr, scope);
@@ -22674,7 +22713,7 @@ export class TypeChecker {
     lookup: AccessLookup = this.accessLookup,
   ): AccessType | undefined {
     if (target.kind !== "VariableExpression") return undefined;
-    const sym = scope.lookup(target.name);
+    const sym = this.accessRoot(target, scope);
     const declared =
       sym?.kind === "variable"
         ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -26399,7 +26438,7 @@ export class TypeChecker {
     if (!this.hasMemberAccess(expr) && this.resultVariableType(expr.name)) {
       return undefined;
     }
-    const sym = scope.lookup(expr.name);
+    const sym = this.accessRoot(expr, scope);
     if (sym?.kind !== "variable" && sym?.kind !== "constant") return undefined;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return undefined;
@@ -27521,7 +27560,8 @@ export class TypeChecker {
       if (
         target.kind === "VariableExpression" &&
         this.resultTargetType(target) === undefined &&
-        this.lastResolvedScope?.lookup(target.name)?.kind !== "variable"
+        (this.lastResolvedScope === undefined ||
+          this.accessRoot(target, this.lastResolvedScope)?.kind !== "variable")
       ) {
         const funcSym = this.symbolTables.lookupFunction(target.name);
         if (funcSym) return;
@@ -31289,6 +31329,56 @@ export class TypeChecker {
     return this.currentPropertyName === upper
       ? this.currentPropertyType
       : undefined;
+  }
+
+  /**
+   * The variable a member or element of the result under its own name
+   * (`F.n`, `M[1]`) starts from: the scope has the FUNCTION for it, or a
+   * variable without a declaration.
+   */
+  private ownResultSymbol(
+    expr: VariableExpression,
+    symbol: AnySymbol | undefined,
+  ): VariableSymbol | undefined {
+    if (
+      expr.globalDot !== undefined ||
+      expr.typedLiteral === true ||
+      !this.hasMemberAccess(expr) ||
+      !(
+        symbol?.kind === "function" ||
+        (symbol?.kind === "variable" && symbol.declaration === undefined)
+      )
+    ) {
+      return undefined;
+    }
+    const type = this.resultVariableType(expr.name);
+    if (type === undefined) return undefined;
+    return {
+      name: expr.name,
+      kind: "variable",
+      declaration: {
+        kind: "VarDeclaration",
+        sourceSpan: type.sourceSpan,
+        names: [expr.name],
+        type,
+      },
+      type: this.resolveNamedType(type.name),
+      isInput: false,
+      isOutput: false,
+      isInOut: false,
+      isExternal: false,
+      isGlobal: false,
+      isRetain: false,
+    };
+  }
+
+  /** The symbol an access starts from, with the declaration of the result's type (ownResultSymbol). */
+  private accessRoot(
+    expr: VariableExpression,
+    scope: Scope,
+  ): AnySymbol | undefined {
+    const symbol = scope.lookup(expr.name);
+    return this.ownResultSymbol(expr, symbol) ?? symbol;
   }
 
   /** A type with its TYPE aliases (`T : ST_B`, `T : POINTER TO ST_B`) expanded. */
@@ -36283,7 +36373,7 @@ export class TypeChecker {
     if (chain === undefined) return false;
     if (index === 0) {
       const declared =
-        symbol.kind === "variable"
+        symbol.kind === "variable" || symbol.kind === "constant"
           ? (symbol.declaration as VarDeclaration | undefined)?.type
           : undefined;
       if (declared === undefined) return false;
@@ -36329,7 +36419,7 @@ export class TypeChecker {
     symbol: AnySymbol,
   ): AccessType | undefined {
     const declared =
-      symbol.kind === "variable"
+      symbol.kind === "variable" || symbol.kind === "constant"
         ? (symbol.declaration as VarDeclaration | undefined)?.type
         : undefined;
     if (declared === undefined || expr.accessChain === undefined) {
@@ -37593,7 +37683,7 @@ export class TypeChecker {
       const result = this.resultVariableType(expr.name);
       if (result !== undefined) return referenceShapeOf(result);
     }
-    const sym = scope.lookup(expr.name);
+    const sym = this.accessRoot(expr, scope);
     if (!sym || (sym.kind !== "variable" && sym.kind !== "constant")) {
       return undefined;
     }
