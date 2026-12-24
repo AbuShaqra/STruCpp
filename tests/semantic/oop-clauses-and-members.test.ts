@@ -255,3 +255,51 @@ ${program("x : FB;")}`;
     expect(errorsOf(base(same) + derived(same))).toEqual([]);
   });
 });
+
+const ITF = `INTERFACE I
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+`;
+
+describe("the INTERFACE METHODs of an ABSTRACT block", () => {
+  const abstract = (members: string): string =>
+    `${ITF}FUNCTION_BLOCK ABSTRACT FA IMPLEMENTS I\n${members}END_FUNCTION_BLOCK\n`;
+  const message =
+    "FUNCTION_BLOCK 'FA' implements 'I' but does not provide method 'M'; declare it ABSTRACT or give it a body";
+  for (const [set, options] of SETS) {
+    it(`${set}: refuses the block that leaves one open`, () => {
+      expect(
+        errorsOf(
+          `${abstract("")}FUNCTION_BLOCK FB EXTENDS FA\nEND_FUNCTION_BLOCK\n${program("x : FB;")}`,
+          options,
+        ),
+      ).toEqual([message]);
+    });
+  }
+
+  it("refuses it in a library", () => {
+    expect(libraryErrors(abstract(""))).toEqual([message]);
+  });
+
+  it("takes an ABSTRACT METHOD and asks the derived block for it", () => {
+    const declared = abstract("METHOD PUBLIC ABSTRACT M : INT\nEND_METHOD\n");
+    expect(
+      errorsOf(
+        `${declared}FUNCTION_BLOCK FB EXTENDS FA
+METHOD PUBLIC OVERRIDE M : INT
+M := 4;
+END_METHOD
+END_FUNCTION_BLOCK
+${program("x : FB; i : I;", "i := x; r := i.M();")}`,
+      ),
+    ).toEqual([]);
+    expect(
+      errorsOf(
+        `${declared}FUNCTION_BLOCK FB EXTENDS FA\nEND_FUNCTION_BLOCK\n${program("x : FB;")}`,
+      ),
+    ).toEqual([
+      "FUNCTION_BLOCK 'FB' does not provide the ABSTRACT method 'M' of 'FA'; declare 'FB' ABSTRACT or give it one",
+    ]);
+  });
+});

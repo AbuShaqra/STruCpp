@@ -6175,8 +6175,9 @@ export class SemanticAnalyzer {
         }
       }
 
-      // IMPLEMENTS contract validation: check all interface methods are provided
-      if (fb.implements && !fb.isAbstract) {
+      // IMPLEMENTS contract validation: check all interface methods are
+      // provided; an ABSTRACT block at least declares each one ABSTRACT
+      if (fb.implements) {
         this.validateImplementedProperties(fb, fbMap, ifaceDecls);
         // A lowered ACTION (fromAction) never implements an interface method.
         const fbMethodNames = new Set<string>();
@@ -6228,7 +6229,7 @@ export class SemanticAnalyzer {
             ) {
               const hidden = inherited.get(reqMethod);
               this.addError(
-                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? "." : `: the one it inherits is ${hidden.visibility}, an interface's is PUBLIC`}`,
+                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? (fb.isAbstract ? "; declare it ABSTRACT or give it a body" : ".") : `: the one it inherits is ${hidden.visibility}, an interface's is PUBLIC`}`,
                 fb.sourceSpan.startLine,
                 fb.sourceSpan.startCol,
                 fb.sourceSpan.file,
