@@ -2016,8 +2016,14 @@ export class TypeChecker {
           this.refuseNarrowAddressArguments(call, scope);
           this.markReadOnlyConstantAddressArguments(call, scope);
           this.refuseConstantAddressArgument(call, scope);
+          this.refusePropertyAddressArgument(call, scope);
           this.checkTestCallArguments(call, scope);
         } else if (node.kind === "RefExpression") {
+          this.refusePropertyStorage(
+            (node as Extract<Expression, { kind: "RefExpression" }>).operand,
+            "REF()",
+            scope,
+          );
           this.refuseConstantAddress(
             (node as Extract<Expression, { kind: "RefExpression" }>).operand,
             "REF()",
@@ -2028,6 +2034,7 @@ export class TypeChecker {
           const source = (node as RefAssignStatement).source;
           if (source.kind === "VariableExpression") {
             this.refuseReferenceToUnbindable(source, "REF=", scope, false);
+            this.refusePropertyStorage(source, "REF=", scope);
           }
           this.settleRefAssignConstant(node as RefAssignStatement, scope);
         }
@@ -5709,6 +5716,7 @@ export class TypeChecker {
         }
         if (!this.referenceToInitializers.has(expr)) {
           this.refuseConstantAddress(expr.operand, "REF()", scope);
+          this.refusePropertyStorage(expr.operand, "REF()", scope);
         }
         if (operandType) {
           // REF of a REFERENCE TO takes the referent, as ADR does; a TYPE
@@ -14120,6 +14128,7 @@ export class TypeChecker {
     this.warnUnboundOutputView(expr);
     this.refuseBitMemberArguments(expr, scope);
     this.refuseConstantAddressArgument(expr, scope);
+    this.refusePropertyAddressArgument(expr, scope);
     this.validateMemoryBuiltinArguments(expr, scope);
     this.warnMemcpyOfFunctionBlock(expr, scope);
     // `MAX(2 ** 40 / 3, 1.0)`: a REAL compared value makes the others real
@@ -20689,6 +20698,11 @@ export class TypeChecker {
       this.refuseReferenceToBit(
         source,
         `REFERENCE TO '${(decl.names[0] ?? "").toUpperCase()}'`,
+      ) ||
+      this.refusePropertyStorage(
+        source,
+        `REFERENCE TO '${(decl.names[0] ?? "").toUpperCase()}'`,
+        scope,
       )
     ) {
       return;
@@ -23278,7 +23292,13 @@ export class TypeChecker {
         if (
           stmt.source.kind === "VariableExpression" &&
           (this.refuseReferenceToBit(stmt.source, "REF=") ||
-            this.refuseReferenceToUnbindable(stmt.source, "REF=", scope, false))
+            this.refuseReferenceToUnbindable(
+              stmt.source,
+              "REF=",
+              scope,
+              false,
+            ) ||
+            this.refusePropertyStorage(stmt.source, "REF=", scope))
         ) {
           break;
         }
@@ -27520,6 +27540,54 @@ export class TypeChecker {
     });
   }
 
+  /** Operands {@link refusePropertyStorage} has reported. */
+  private readonly reportedPropertyStorage = new WeakSet<Expression>();
+
+  /**
+   * `r REF= a.P`, `REF(a.P)`, `ADR(a.P)`: a PROPERTY gives a value, which has
+   * no storage to refer to. True when refused.
+   */
+  private refusePropertyStorage(
+    operand: Expression,
+    what: string,
+    scope: Scope,
+  ): boolean {
+    const source = unparenthesized(operand);
+    if (source.kind !== "VariableExpression") return false;
+    if (this.reportedPropertyStorage.has(source)) return true;
+    const shape = this.declaredReferenceShape(source, scope);
+    if (
+      !this.givesPropertyValue(source, shape, scope) &&
+      !this.givesPropertyMember(source, shape, scope)
+    ) {
+      return false;
+    }
+    this.reportedPropertyStorage.add(source);
+    this.addError(
+      `${what} needs a variable to refer to, not the value a PROPERTY gives`,
+      source.sourceSpan.startLine,
+      source.sourceSpan.startCol,
+      source.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** `ADR(a.P)` and `REF_LINK(a.P)` of the standard functions. */
+  private refusePropertyAddressArgument(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const name = expr.functionName.toUpperCase();
+    const operand = stripEnEno(expr.arguments)[0]?.value;
+    if (
+      (name === "ADR" || name === "REF_LINK") &&
+      operand !== undefined &&
+      this.findUserFunction(name) === undefined
+    ) {
+      this.refusePropertyStorage(operand, `${name}()`, scope);
+    }
+  }
+
   /** Whether `value` reads a PROPERTY that gives a value, not a REFERENCE TO. */
   private givesPropertyValue(
     value: VariableExpression,
@@ -27544,42 +27612,50 @@ export class TypeChecker {
     );
   }
 
-  /** `p.S.x`: a member of the STRUCT a PROPERTY gives by value. */
+  /** `p.S.x`, `p.A[1]`: a part of the STRUCT, block or ARRAY a PROPERTY gives by value. */
   private givesPropertyMember(
     value: VariableExpression,
     shape: ReferenceShape | undefined,
     scope: Scope,
+    whole = true,
   ): boolean {
     const steps = value.accessChain ?? [];
-    if (steps.length === 0 || steps.some((s) => s.kind !== "field")) {
+    const last = steps.at(-1);
+    if (last === undefined || steps.some((s) => s.kind === "dereference")) {
       return false;
     }
     const owner: VariableExpression = {
       ...value,
       accessChain: steps.slice(0, -1),
-      fieldAccess: value.fieldAccess.slice(0, -1),
+      fieldAccess:
+        last.kind === "field"
+          ? value.fieldAccess.slice(0, -1)
+          : value.fieldAccess,
     };
     delete owner.resolvedType;
     const given =
       this.declaredReferenceShape(owner, scope) ?? this.ownPropertyShape(owner);
-    if (given === undefined) return false;
-    const base = this.aliasBase(given.base);
-    if (!this.isStructType(base) && !this.isLibraryStructType(base)) {
-      return false;
+    let member = shape;
+    if (last.kind === "field") {
+      if (given === undefined) return false;
+      const base = this.aliasBase(given.base);
+      if (
+        !this.isStructType(base) &&
+        !this.isLibraryStructType(base) &&
+        !this.isFbTypeName(base)
+      ) {
+        return false;
+      }
+      const type = this.initializedMemberType(base, value.fieldAccess.at(-1)!);
+      member ??= type === undefined ? undefined : referenceShapeOf(type);
     }
-    // A member that is itself a reference or pointer leads out of the value
-    const type = this.initializedMemberType(base, value.fieldAccess.at(-1)!);
-    const member =
-      shape ?? (type === undefined ? undefined : referenceShapeOf(type));
-    if (
-      member !== undefined &&
-      this.aliasExpandedShape(member).chain.length > 0
-    ) {
-      return false;
-    }
+    // A reference, and a pointer followed further, leads out of the value
+    const chain =
+      member === undefined ? [] : this.aliasExpandedShape(member).chain;
+    if (whole ? chain[0] === "reference_to" : chain.length > 0) return false;
     return (
       this.givesPropertyValue(owner, given, scope) ||
-      this.givesPropertyMember(owner, given, scope)
+      this.givesPropertyMember(owner, given, scope, false)
     );
   }
 
