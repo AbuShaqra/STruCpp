@@ -262,3 +262,54 @@ ${main("x : INT;", "x := gg.Get();")}`;
     expect(stale("w := gg.Get();", "gg : G; aa : A;")).toEqual([]);
   });
 });
+
+describe("a PROGRAM held as a member, in the debug table", () => {
+  const source = `PROGRAM Q
+VAR n : INT; END_VAR VAR RETAIN k : INT; END_VAR VAR_TEMP t : INT; END_VAR
+n := n + 1;
+END_PROGRAM
+TYPE S : STRUCT p : Q; k : INT; END_STRUCT; AQ : ARRAY[0..1] OF Q; END_TYPE
+FUNCTION_BLOCK H VAR hq : Q; END_VAR hq(); END_FUNCTION_BLOCK
+PROGRAM Main
+VAR s : S; q : Q; a : AQ; h : H; END_VAR
+s.p(); q(); a[1](); h();
+END_PROGRAM
+CONFIGURATION C
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM p1 WITH T : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+
+  it("lists its variables, a RETAIN one as retained", () => {
+    const r = build(source);
+    expect(r.errors).toEqual([]);
+    expect(r.warnings.map((w) => w.message)).toEqual([]);
+    const leaves = r.debugMap!.leaves.map(
+      (l) => `${l.path}${l.retain ? "*" : ""}`,
+    );
+    expect(leaves).toEqual([
+      ...["P1.S.P.N", "P1.S.P.K*", "P1.S.K", "P1.Q.N", "P1.Q.K*"],
+      ...["P1.A[0].N", "P1.A[0].K*", "P1.A[1].N", "P1.A[1].K*"],
+      ...["P1.H.HQ.N", "P1.H.HQ.K*"],
+    ]);
+  });
+
+  it.skipIf(!hasGpp).each([
+    ["", "s.p();"],
+    [" where code names the PROGRAM", "Q.n := 5; s.p();"],
+  ])("builds%s", (_what, body) => {
+    const r = build(source.replace("s.p();", body));
+    expect(r.errors).toEqual([]);
+    const built = compileWithGpp({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.debugTableCpp!,
+      testName: `debug${count++}`,
+    });
+    expect(built.error ?? "").toBe("");
+    expect(built.success).toBe(true);
+  });
+});

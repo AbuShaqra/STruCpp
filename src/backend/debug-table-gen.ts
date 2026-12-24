@@ -1436,6 +1436,13 @@ export function generateDebugTable(
       return;
     }
 
+    // A PROGRAM's instance held as a member, an element or a STRUCT field
+    const program = programByName.get(name);
+    if (program !== undefined) {
+      visitProgram(path, cppExpr, program, flags);
+      return;
+    }
+
     // A hoisted inline array of a library STRUCT field, whose archive records no shape
     if (libraryOwner !== undefined && name.startsWith("__INLINE_ARRAY_")) {
       skip({
@@ -1647,6 +1654,41 @@ export function generateDebugTable(
     }
   };
 
+  /** The variables of an instance of PROGRAM `prog`. */
+  const visitProgram = (
+    path: string,
+    cppExpr: string,
+    prog: ProgramDeclaration,
+    flags: number,
+  ): void => {
+    for (const block of prog.varBlocks) {
+      // Exclude VAR_EXTERNAL (points to globals handled separately) and
+      // VAR_TEMP / VAR_IN_OUT (not persistent state). Debugger address
+      // persistent local/input/output state.
+      if (
+        block.blockType !== "VAR" &&
+        block.blockType !== "VAR_INPUT" &&
+        block.blockType !== "VAR_OUTPUT"
+      ) {
+        continue;
+      }
+      const declFlags = applyBlockFlags(flags, block);
+      for (const decl of block.declarations) {
+        for (const varName of decl.names) {
+          inDecl(`${prog.name.toUpperCase()}.${varName.toUpperCase()}`, () =>
+            visitVarDecl(
+              path,
+              cppExpr,
+              { ...decl, names: [varName] },
+              declFlags,
+              prog.name,
+            ),
+          );
+        }
+      }
+    }
+  };
+
   // Configurations carry both VAR_GLOBAL declarations and the
   // resource → task → program-instance tree. Globals go first so they own
   // a dedicated bucket at the head of the table — that way edits to a
@@ -1759,34 +1801,7 @@ export function generateDebugTable(
             ? `::${getProjectNamespace(projectModel)}::__program_${prog.name}`
             : `${configGlobal}.${instanceMemberName(instance)}`;
 
-          for (const block of prog.varBlocks) {
-            // Exclude VAR_EXTERNAL (points to globals handled separately) and
-            // VAR_TEMP / VAR_IN_OUT (not persistent state). Debugger address
-            // persistent local/input/output state.
-            if (
-              block.blockType !== "VAR" &&
-              block.blockType !== "VAR_INPUT" &&
-              block.blockType !== "VAR_OUTPUT"
-            ) {
-              continue;
-            }
-            const declFlags = applyBlockFlags(0, block);
-            for (const decl of block.declarations) {
-              for (const varName of decl.names) {
-                inDecl(
-                  `${prog.name.toUpperCase()}.${varName.toUpperCase()}`,
-                  () =>
-                    visitVarDecl(
-                      basePath,
-                      baseCpp,
-                      { ...decl, names: [varName] },
-                      declFlags,
-                      prog.name,
-                    ),
-                );
-              }
-            }
-          }
+          visitProgram(basePath, baseCpp, prog, 0);
         }
       }
     }
