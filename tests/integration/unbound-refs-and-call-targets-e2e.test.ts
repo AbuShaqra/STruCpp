@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * E2E of REF of an unbound REFERENCE TO, wrapping constants in calls, constant
+ * functions as ARRAY bounds, overridden defaults, and properties and members
+ * of call results as targets.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile } from "../../src/index.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+const TWINCAT = {
+  features: (
+    JSON.parse(
+      fs.readFileSync(
+        new URL("../../dialects/twincat3.json", import.meta.url),
+        "utf8",
+      ),
+    ) as { features: string[] }
+  ).features.map((f) => `+${f.replace(/^\+/, "")}`),
+};
+const IEC3 = { dialect: "iec-3" };
+type Options = Record<string, unknown>;
+
+const messages = (source: string, options: Options = {}): string[] =>
+  compile(source, options).errors.map((e) => e.message);
+const warnings = (source: string, options: Options = {}): string[] => {
+  const result = compile(source, options);
+  expect(result.errors).toEqual([]);
+  return result.warnings.map((w) => w.message);
+};
+
+let tempDir = "";
+let pchPath = "";
+let runs = 0;
+beforeAll(() => {
+  if (!hasGpp) return;
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-unbound-refs-"));
+  pchPath = createPCH(tempDir);
+}, 120_000);
+afterAll(() => {
+  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+/** The elements of `R : ARRAY[0..n] OF DINT` of PROGRAM Main after one cycle. */
+function values(source: string, options: Options = {}): number[] {
+  const result = compile(source, {
+    headerFileName: "generated.hpp",
+    ...options,
+  });
+  expect(result.errors).toEqual([]);
+  const count = Number(/\bR : ARRAY\[0\.\.(\d+)\]/.exec(source)![1]) + 1;
+  const out = compileAndRunStandalone({
+    tempDir,
+    pchPath,
+    headerCode: result.headerCode,
+    cppCode: result.cppCode,
+    testName: `t${runs++}`,
+    mainCode: `#include <iostream>
+int main() { strucpp::Program_MAIN p; p.run();
+for (int i = 0; i < ${count}; ++i) std::cout << static_cast<long long>(p.R[i].get()) << " "; }`,
+    extraFlags: ["-O0"],
+  });
+  return out.trim().split(" ").map(Number);
+}
+
+describe.skipIf(!hasGpp)("REF of an unbound REFERENCE TO", () => {
+  it("is NULL for every target type, member and element", () => {
+    expect(
+      values(`TYPE AI : INT; SR : INT(0..9); ST : STRUCT f : REFERENCE TO INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FBX VAR PUBLIC n : INT; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main
+VAR R : ARRAY[0..6] OF DINT; rr : REFERENCE TO INT; q : REF_TO INT; ra : REFERENCE TO AI; qa : REF_TO AI;
+rs : REFERENCE TO SR; qs : REF_TO SR; s : ST; rf : REFERENCE TO FBX; qf : REF_TO FBX;
+rst : REFERENCE TO STRING; qst : REF_TO STRING; e : ARRAY[0..1] OF REFERENCE TO INT; END_VAR
+q := REF(rr); R[0] := SEL(q = NULL, 0, 1);
+qa := REF(ra); R[1] := SEL(qa = NULL, 0, 1);
+qs := REF(rs); R[2] := SEL(qs = NULL, 0, 1);
+q := REF(s.f); R[3] := SEL(q = NULL, 0, 1);
+qf := REF(rf); R[4] := SEL(qf = NULL, 0, 1);
+qst := REF(rst); R[5] := SEL(qst = NULL, 0, 1);
+q := REF(e[1]); R[6] := SEL(q = NULL, 0, 1);
+END_PROGRAM`),
+    ).toEqual([1, 1, 1, 1, 1, 1, 1]);
+  }, 60_000);
+
+  it("is NULL in an argument, a result and REF=, and the target once bound", () => {
+    expect(
+      values(`FUNCTION F : INT VAR_INPUT q : REF_TO INT; END_VAR IF q = NULL THEN F := 3; END_IF; END_FUNCTION
+FUNCTION_BLOCK B VAR PUBLIC rr : REFERENCE TO INT; END_VAR
+METHOD PUBLIC M : REF_TO INT M := REF(rr); END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main
+VAR R : ARRAY[0..3] OF DINT; rr : REFERENCE TO INT; b : B; q : REF_TO INT; i : INT := 8; END_VAR
+R[0] := F(REF(rr)); R[1] := SEL(b.M() = NULL, 0, 1);
+q := REF(i); q REF= rr; R[2] := SEL(q = NULL, 0, 1);
+rr REF= i; q := REF(rr); R[3] := q^;
+END_PROGRAM`),
+    ).toEqual([3, 1, 1, 8]);
+  }, 60_000);
+
+  it("is NULL in an initial value", () => {
+    const source = `FUNCTION_BLOCK FB_R VAR_OUTPUT r : REFERENCE TO INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_S VAR_INPUT rr : REFERENCE TO INT; END_VAR VAR PUBLIC q : REF_TO INT := REF(rr); END_VAR END_FUNCTION_BLOCK
+VAR_GLOBAL gfb : FB_R; gq : REF_TO INT := REF(gfb.r); gr : REFERENCE TO INT; g2 : REF_TO INT := REF(gr); END_VAR
+PROGRAM Main
+VAR_EXTERNAL gq : REF_TO INT; g2 : REF_TO INT; END_VAR
+VAR R : ARRAY[0..4] OF DINT; b : FB_S; l : FB_R; lq : REF_TO INT := REF(l.r); i : INT := 6;
+ri : REFERENCE TO INT := REF(i); q3 : REF_TO INT := REF(ri); END_VAR
+R[0] := SEL(gq = NULL, 0, 1); R[1] := SEL(b.q = NULL, 0, 1); R[2] := SEL(lq = NULL, 0, 1);
+R[3] := q3^; R[4] := SEL(g2 = NULL, 0, 1);
+END_PROGRAM`;
+    expect(warnings(source)).toEqual([]);
+    expect(values(source)).toEqual([1, 1, 1, 6, 1]);
+  }, 60_000);
+});
+
+describe("an untyped constant past its target in MAX, MIN and LIMIT", () => {
+  const wraps = (value: string, type = "DINT"): string =>
+    `The constant expression is ${value}, outside ${type} (${type === "INT" ? "-32768..32767" : "-2147483648..2147483647"}): it wraps`;
+  const program = (body: string): string => `TYPE AL : DINT; END_TYPE
+FUNCTION F : DINT VAR_INPUT a : DINT; END_VAR F := a; END_FUNCTION
+PROGRAM Main VAR x : DINT; i : INT; al : AL; l : LINT; b : BOOL; END_VAR ${body} END_PROGRAM`;
+
+  it.each([
+    ["x := MAX(x, 10000000000);", wraps("10000000000")],
+    ["x := MAX(IN1 := x, IN2 := 100000 * 100000);", wraps("10000000000")],
+    ["x := MIN(x, -10000000000);", wraps("-10000000000")],
+    ["x := LIMIT(0, 10000000000, x);", wraps("10000000000")],
+    ["x := LIMIT(10000000000, x, 20000000000);", wraps("10000000000")],
+    ["x := SEL(b, x, MAX(x, MIN(x, -10000000000)));", wraps("-10000000000")],
+    ["al := MAX(al, 10000000000);", wraps("10000000000")],
+    ["i := MAX(i, 40000);", wraps("40000", "INT")],
+    ["x := F(MAX(x, 10000000000));", wraps("10000000000")],
+  ])("warns: %s", (body, message) => {
+    for (const options of [{}, IEC3, TWINCAT]) {
+      expect(warnings(program(body), options)).toEqual([message]);
+    }
+  });
+
+  it.each([
+    "x := MIN(x, 10000000000);",
+    "x := MAX(x, -10000000000);",
+    "x := LIMIT(-10000000000, x, 10000000000);",
+    "l := MAX(l, 10000000000);",
+  ])("stays silent where the constant is never stored: %s", (body) => {
+    expect(warnings(program(body))).toEqual([]);
+  });
+});
+
+describe("a power in a constant expression", () => {
+  it.skipIf(!hasGpp)(
+    "is folded in ARRAY bounds, constants and enumeration values",
+    () => {
+      const source = `TYPE ST : STRUCT f : ARRAY[1..2**2] OF INT; END_STRUCT; E : (A := 2**2, B := EXPT(2,3), C); END_TYPE
+VAR_GLOBAL CONSTANT GN : INT := 2 ** 3; END_VAR
+FUNCTION_BLOCK FB VAR PUBLIC m : ARRAY[0..EXPT(IN1 := 2, IN2 := 2) - 1] OF INT; END_VAR
+METHOD PUBLIC M1 : INT VAR z : ARRAY[0..GN ** 2] OF INT; END_VAR z[64] := 7; M1 := z[64]; END_METHOD END_FUNCTION_BLOCK
+FUNCTION F : INT VAR_INPUT i : INT; END_VAR VAR l : ARRAY[0..2**2, -(2**1)..0] OF INT; END_VAR l[4, -2] := i; F := l[4, -2]; END_FUNCTION
+PROGRAM Main
+VAR CONSTANT N : INT := EXPT(2, 2); END_VAR
+VAR R : ARRAY[0..5] OF DINT; f1 : FB; s : ST; x : ARRAY[0..N] OF INT; END_VAR
+R[0] := A + B + C; s.f[4] := 3; R[1] := s.f[4]; R[2] := F(8); R[3] := f1.M1();
+R[4] := UPPER_BOUND(f1.m, 1); R[5] := UPPER_BOUND(x, 1);
+END_PROGRAM`;
+      expect(values(source)).toEqual([21, 3, 8, 7, 3, 4]);
+    },
+    60_000,
+  );
+
+  it("is refused where it has no integer constant value", () => {
+    const bound = (b: string): string[] =>
+      messages(
+        `PROGRAM Main VAR n : INT; a : ARRAY[0..${b}] OF INT; END_VAR END_PROGRAM`,
+      );
+    const not = (what: string): string[] => [
+      `The bounds of an ARRAY must be integer constants: '${what}' is not a constant`,
+    ];
+    expect(bound("2**n")).toEqual(not("n"));
+    expect(bound("EXPT(2, n)")).toEqual(not("n"));
+    expect(bound("2**300")).toEqual(not("**"));
+    expect(bound("0**-1")).toEqual(not("**"));
+    expect(
+      messages(`FUNCTION EXPT : INT VAR_INPUT a, b : INT; END_VAR EXPT := 1; END_FUNCTION
+PROGRAM Main VAR a : ARRAY[0..EXPT(2, 2)] OF INT; END_VAR END_PROGRAM`),
+    ).toEqual(not("EXPT(...)"));
+  });
+});
+
+describe("an untyped constant expression as a FOR bound", () => {
+  const loop = (type: string, bounds: string): string =>
+    `PROGRAM Main VAR u : ${type}; i : INT; END_VAR FOR u := ${bounds} DO EXIT; END_FOR; END_PROGRAM`;
+  it.each([
+    ["ULINT", "0 TO 9223372036854775807 + 1"],
+    ["ULINT", "1 + 1 TO (3 + 1) BY 1 + 1"],
+    ["ULINT", "0 TO MAX(3, 4)"],
+    ["ULINT", "0 TO 2**63"],
+    ["UDINT", "0 TO 4294967294 + 1"],
+  ])("fits its control variable without a warning: %s %s", (type, bounds) => {
+    for (const options of [{}, IEC3, TWINCAT]) {
+      expect(warnings(loop(type, bounds), options)).toEqual([]);
+    }
+  });
+
+  it("warns outside the type, and for a signed variable", () => {
+    const message = (type: string): string =>
+      `FOR end value type INT is not compatible with control variable type ${type}`;
+    expect(warnings(loop("UDINT", "0 TO 4294967295 + 1"))).toContain(
+      message("UDINT"),
+    );
+    expect(warnings(loop("ULINT", "0 TO 3 - 4"))).toContain(message("ULINT"));
+    expect(warnings(loop("ULINT", "0 TO i"))).toContain(message("ULINT"));
+  });
+});

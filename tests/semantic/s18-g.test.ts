@@ -86,7 +86,7 @@ END_PROGRAM`,
       { ...options, features: ["+ref_assign", "+reference_to"] },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("strucpp::REF(strucpp::iec_ref(");
+    expect(r.cppCode).toContain("strucpp::iec_ref_of(");
   });
 
   it("takes the referent of an alias of REFERENCE TO", () => {
@@ -104,7 +104,7 @@ END_PROGRAM`,
       { features: ["+ref_assign", "+reference_to"] },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("strucpp::REF(strucpp::iec_ref(");
+    expect(r.cppCode).toContain("strucpp::iec_ref_of(");
     expect(r.cppCode).toContain("= strucpp::iec_ref_address(");
   });
 
@@ -119,7 +119,7 @@ END_PROGRAM`,
       { features: ["+ref_assign", "+reference_to"] },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("strucpp::REF(strucpp::iec_ref(");
+    expect(r.cppCode).toContain("strucpp::iec_ref_of(");
   });
 
   it("keeps a REF_TO alias's level in REF(), as the inline spelling does", () => {

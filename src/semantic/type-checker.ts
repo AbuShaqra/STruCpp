@@ -22001,15 +22001,13 @@ export class TypeChecker {
         // storage in the C++, which reads no referent
         if (v === operand && !path.includes(".")) return false;
         const why = this.unboundReason("the globals are created");
-        const itself =
+        // ADR or REF of an unbound REFERENCE TO is NULL
+        if (
           v === operand &&
           path.split(".").length ===
-            1 + (v.accessChain?.length ?? v.fieldAccess.length);
-        // ADR of an unbound REFERENCE TO is NULL
-        if (
-          itself &&
-          node.kind === "FunctionCallExpression" &&
-          (node as FunctionCallExpression).functionName.toUpperCase() === "ADR"
+            1 + (v.accessChain?.length ?? v.fieldAccess.length) &&
+          (node.kind === "RefExpression" ||
+            /^(ADR|REF)$/i.test((node as FunctionCallExpression).functionName))
         ) {
           return false;
         }

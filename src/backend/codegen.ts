@@ -15061,16 +15061,15 @@ export class CodeGenerator {
         : undefined;
     if (memberBinding !== undefined) sharedRoot = undefined;
     // Bound from another REFERENCE TO: the reference itself, unchecked
+    const addressed =
+      memberBinding !== undefined || stmt.unbinds === true
+        ? ""
+        : this.addressedOperand(stmt.source, "REF=", stmt, serialized);
     const source =
       memberBinding ??
-      (stmt.unbinds === true
-        ? ""
-        : this.boundAsTarget(
-            stmt.source,
-            this.refWrapper(
-              this.addressedOperand(stmt.source, "REF=", stmt, serialized),
-            ),
-          ));
+      this.boundAsTarget(stmt.source, this.refWrapper(addressed));
+    // `q REF= x` of a REF_TO, as `q := REF(x)`
+    const reference = (): string => this.referenceTo(stmt.source, addressed);
     // A CONFIGURATION global reached through VAR_EXTERNAL: rebind the global
     // itself under its lock, not the copy read() returns.
     const external = this.externalRefAssignTarget(stmt.target);
@@ -15121,9 +15120,7 @@ export class CodeGenerator {
     if (locked !== undefined) {
       const ref = composite?.ref ?? "(*__glk)";
       const rebind =
-        targetKind === "ref_to"
-          ? `${ref} = strucpp::REF(${source})`
-          : bindTo(ref);
+        targetKind === "ref_to" ? `${ref} = ${reference()}` : bindTo(ref);
       const reads = composite?.reads ?? "";
       // `gr2 REF= gr`, `gs.r REF= gt.ri.a`: the source's binding read before
       // this lock is taken, as a lock taken inside another's could deadlock
@@ -15143,7 +15140,7 @@ export class CodeGenerator {
       return;
     }
     if (targetKind === "ref_to") {
-      this.emit(`${indent}${target} = strucpp::REF(${source});`);
+      this.emit(`${indent}${target} = ${reference()};`);
     } else {
       // REFERENCE_TO (and the default) rebind via bind().
       this.emit(`${indent}${bindTo(target)};`);
@@ -16708,7 +16705,10 @@ export class CodeGenerator {
       case "CallResultAccessExpression":
         return this.generateCallResultAccess(expr);
       case "RefExpression":
-        return `strucpp::REF(${this.addressedOperand(expr.operand, "REF", expr)})`;
+        return this.referenceTo(
+          expr.operand,
+          this.addressedOperand(expr.operand, "REF", expr),
+        );
       case "DrefExpression":
         return `${this.generateExpression(expr.operand)}.deref()`;
       case "NewExpression": {
@@ -20454,8 +20454,28 @@ export class CodeGenerator {
     );
   }
 
+  /** REF of `operand`, generated as `address`; NULL for an unbound REFERENCE TO, as ADR gives. */
+  private referenceTo(
+    operand: Expression | undefined,
+    address: string,
+  ): string {
+    const viewed = /^strucpp::iec_var_at\((strucpp::iec_ref\(.*)\)$/s.exec(
+      address,
+    );
+    const checked = viewed?.[1] ?? address;
+    const reference = this.refWrapper(checked);
+    if (checked.startsWith("strucpp::iec_ref(") && reference !== checked) {
+      return viewed === null
+        ? `strucpp::iec_ref_of(${reference})`
+        : `strucpp::iec_ref_of_var(${reference})`;
+    }
+    return operand !== undefined && this.isUnboundAtStart(operand)
+      ? `strucpp::iec_unbound_ref(${address})`
+      : `strucpp::REF(${address})`;
+  }
+
   /**
-   * An initial value's ADR operand that is a REFERENCE TO not bound yet: it
+   * An initial value's ADR or REF operand that is a REFERENCE TO not bound yet: it
    * is generated as the reference itself, which may not be constructed.
    */
   private isUnboundAtStart(operand: Expression): boolean {
@@ -24711,7 +24731,7 @@ export class CodeGenerator {
         const args = expr.arguments.map((arg) =>
           this.addressedOperand(arg.value, "REF_LINK", expr),
         );
-        return `strucpp::REF(${args[0] ?? ""})`;
+        return this.referenceTo(expr.arguments[0]?.value, args[0] ?? "");
       }
 
       // 0aa. A call named REF reaches here only for an operand that is not a
