@@ -109,7 +109,7 @@ const POU_PAIRS: Array<{ open: RegExp; close: RegExp; closeText: string }> = [
  * IL operator keyword, or is just a label, or is a closing paren ")".
  */
 const IL_LINE_PATTERN = new RegExp(
-  `^\\s*(?:\\w+\\s*:\\s*)?(?:${[...IL_OPERATORS].join("|")})(?:\\s|\\(|$)`,
+  `^\\s*(?:\\w+\\s*:\\s*)?(?:${[...IL_OPERATORS].join("|").replace("?", "\\?")})(?:\\s|\\(|$)`,
   "i",
 );
 
@@ -175,6 +175,7 @@ export function isILBody(bodyText: string): boolean {
     // CAL-param form (IL). This catches `s := 'foo';` even though `S` is
     // also a single-letter IL operator.
     const colEqIdx = line.indexOf(":=");
+    if (/^[^(]*\?=/.test(line)) return false;
     const parenIdx = line.indexOf("(");
     if (colEqIdx >= 0 && (parenIdx < 0 || colEqIdx < parenIdx)) return false;
 

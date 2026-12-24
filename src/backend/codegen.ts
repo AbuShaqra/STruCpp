@@ -1477,6 +1477,12 @@ export class CodeGenerator {
   /** Argument values already evaluated into a snapshot, to its C++ name (sequenceCallArguments). */
   private argumentSnapshots = new Map<Expression, string>();
 
+  /** The value of the `?=` being generated and the type it is cast to. */
+  private attemptValues = new Map<
+    Expression,
+    NonNullable<AssignmentStatement["attemptType"]>
+  >();
+
   /** Copy-ins of a call's shared-element arguments, emitted inside its EN guard. */
   private deferredCopyIns: string[] = [];
   /** The non-local reads and writes of a FUNCTION or METHOD body, by upper-case name (bodyEffects). */
@@ -9871,6 +9877,10 @@ export class CodeGenerator {
       return;
     }
 
+    if (stmt.attemptType !== undefined) {
+      this.attemptValues.set(stmt.value, stmt.attemptType);
+    }
+
     let list = stmt.value;
     while (list.kind === "ParenthesizedExpression") list = list.expression;
     if (list.kind === "ArrayLiteralExpression") {
@@ -15223,6 +15233,11 @@ export class CodeGenerator {
    * Returns the C++ expression as a string.
    */
   protected generateExpression(expr: Expression): string {
+    const attempt = this.attemptValues.get(expr);
+    if (attempt !== undefined) {
+      this.attemptValues.delete(expr);
+      return `strucpp::assignment_attempt<${this.mapTypeRefToCpp(attempt)}>(${this.generateExpression(expr)})`;
+    }
     const chained = this.binaryCodegenCache?.get(expr);
     if (chained !== undefined) return chained;
     const snapshot = this.argumentSnapshots.get(expr);

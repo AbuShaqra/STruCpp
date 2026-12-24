@@ -829,6 +829,10 @@ export interface AssignmentStatement extends ASTNode {
   givesInput?: true;
   /** Set on TwinCAT `target S= value;` or `target R= value;`; needs feature set_reset_assignments. */
   setReset?: "S" | "R";
+  /** `target ?= value;` (Ed. 3 6.6.6.7): NULL when the instance does not fit. */
+  attempt?: true;
+  /** Set by the type checker on an attempt: the interface, or the block of the REF_TO, it casts to. */
+  attemptType?: { name: string; referenceKind: "none" | "ref_to" };
 }
 
 /**

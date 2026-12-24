@@ -1666,7 +1666,7 @@ export class STParser extends CstParser {
       {
         // Assignment: THIS.member := expression;
         ALT: () => {
-          this.CONSUME(tokens.Assign);
+          this.assignOperator();
           this.SUBRULE(this.expression);
           this.CONSUME(tokens.Semicolon);
         },
@@ -1760,6 +1760,7 @@ export class STParser extends CstParser {
     return (
       third === tokens.Assign ||
       third === tokens.RefAssign ||
+      third === tokens.AssignAttempt ||
       third === tokens.OutputAssign ||
       third === tokens.Dot ||
       third === tokens.LBracket ||
@@ -2017,6 +2018,7 @@ export class STParser extends CstParser {
         t === EOF ||
         t === tokens.Assign ||
         t === tokens.RefAssign ||
+        t === tokens.AssignAttempt ||
         t === tokens.Semicolon ||
         t === tokens.END_CASE ||
         t === tokens.ELSE
@@ -2092,6 +2094,7 @@ export class STParser extends CstParser {
     return (
       next !== tokens.Assign &&
       next !== tokens.RefAssign &&
+      next !== tokens.AssignAttempt &&
       next !== tokens.Dot &&
       next !== tokens.LBracket &&
       next !== tokens.LParen &&
@@ -2344,7 +2347,7 @@ export class STParser extends CstParser {
       this.OR3([
         {
           ALT: (): void => {
-            this.CONSUME(tokens.Assign);
+            this.assignOperator();
             this.SUBRULE(this.expression);
           },
         },
@@ -2581,11 +2584,15 @@ export class STParser extends CstParser {
         ) {
           return true;
         }
-        if (type === tokens.Assign || type === tokens.RefAssign) {
+        if (
+          type === tokens.Assign ||
+          type === tokens.RefAssign ||
+          type === tokens.AssignAttempt
+        ) {
           return (
             selectorAfterCall ||
             (callClosed &&
-              type === tokens.Assign &&
+              type !== tokens.RefAssign &&
               this.LA(i - 1).tokenType === tokens.RParen)
           );
         }
@@ -2637,6 +2644,7 @@ export class STParser extends CstParser {
         if (
           type === tokens.Assign ||
           type === tokens.RefAssign ||
+          type === tokens.AssignAttempt ||
           type === tokens.Colon
         ) {
           return false;
@@ -2682,6 +2690,7 @@ export class STParser extends CstParser {
       this.OR([
         { ALT: (): IToken => this.CONSUME(tokens.Assign) },
         { ALT: (): IToken => this.CONSUME(tokens.RefAssign) },
+        { ALT: (): IToken => this.CONSUME(tokens.AssignAttempt) },
         { ALT: (): CstNode => this.SUBRULE(this.setResetAssignOperator) },
       ]);
       this.SUBRULE(this.expression);
@@ -2750,14 +2759,25 @@ export class STParser extends CstParser {
    */
   public assignmentStatement = this.RULE("assignmentStatement", () => {
     this.SUBRULE(this.variable);
-    this.CONSUME(tokens.Assign);
+    this.assignOperator();
     this.MANY({
-      GATE: this.BACKTRACK(this.assignTargetTail),
+      // A chain is written with `:=` only
+      GATE: (): boolean =>
+        this.LA(0).tokenType !== tokens.AssignAttempt &&
+        this.BACKTRACK(this.assignTargetTail).call(this),
       DEF: () => this.SUBRULE(this.assignTargetTail),
     });
     this.SUBRULE(this.expression);
     this.CONSUME(tokens.Semicolon);
   });
+
+  /** `:=`, or the assignment attempt `?=`; once in a rule. */
+  private assignOperator(): void {
+    this.OR9([
+      { ALT: (): IToken => this.CONSUME9(tokens.Assign) },
+      { ALT: (): IToken => this.CONSUME9(tokens.AssignAttempt) },
+    ]);
+  }
 
   /** TwinCAT `target S= value;` or `target R= value;`. */
   public setResetAssignmentStatement = this.RULE(

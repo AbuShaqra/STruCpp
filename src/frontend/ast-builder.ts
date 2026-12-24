@@ -2531,7 +2531,13 @@ export class ASTBuilder {
             target: call,
             source: value,
           }
-        : { kind: "AssignmentStatement", sourceSpan, target: call, value };
+        : {
+            kind: "AssignmentStatement",
+            sourceSpan,
+            target: call,
+            value,
+            ...this.attemptMark(stmt),
+          };
     }
     if (children.functionCallStatement) {
       return this.buildFunctionCallStatement(
@@ -2677,6 +2683,7 @@ export class ASTBuilder {
           sourceSpan: nodeToSourceSpan(node),
           target: buildTarget(targetNodes[0]),
           value,
+          ...this.attemptMark(children),
         },
       ];
     }
@@ -2701,6 +2708,13 @@ export class ASTBuilder {
       stored = target;
     }
     return out;
+  }
+
+  /** The mark of an assignment written `?=`. */
+  private attemptMark(
+    children: CstChildren,
+  ): Pick<AssignmentStatement, "attempt"> {
+    return children.AssignAttempt ? { attempt: true } : {};
   }
 
   /** Numbers given by {@link shareIndices}. */
@@ -5067,8 +5081,8 @@ export class ASTBuilder {
       };
     }
 
-    // Check if it's an assignment (has Assign token)
-    if (children.Assign) {
+    // Check if it's an assignment (`:=` or `?=`)
+    if (children.Assign || children.AssignAttempt) {
       const exprNode = getFirstNode(children.expression);
       const value = exprNode
         ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(node))
@@ -5079,6 +5093,7 @@ export class ASTBuilder {
         sourceSpan: nodeToSourceSpan(node),
         target,
         value,
+        ...this.attemptMark(children),
       } as AssignmentStatement;
     }
 
@@ -5139,7 +5154,10 @@ export class ASTBuilder {
     const caret = children.Caret ? { bareCaret: true as const } : {};
 
     // SUPER.member := expr; / SUPER.member REF= variable;
-    if (tailNode && (children.Assign || children.RefAssign)) {
+    if (
+      tailNode &&
+      (children.Assign || children.AssignAttempt || children.RefAssign)
+    ) {
       const tail = this.buildMemberTail(tailNode);
       const target: VariableExpression = {
         ...this.selfAccessVariable(
@@ -5167,6 +5185,7 @@ export class ASTBuilder {
         value: exprNode
           ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(node))
           : this.createDummyLiteral(node),
+        ...this.attemptMark(children),
       } as AssignmentStatement;
     }
 
