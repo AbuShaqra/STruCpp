@@ -3639,6 +3639,9 @@ export function globalConstantValues(
   return out;
 }
 
+/** The length a refused STRING goes on with: the default one, so no literal is called too long. */
+const REFUSED_LENGTH = 254;
+
 /** How `resolveArrayBounds` treats what the sources leave to it. */
 export interface BoundOptions {
   /** A constant hidden by a variable of its name is an error (iec-3, --strict), else a warning. */
@@ -3960,7 +3963,8 @@ export function resolveArrayBounds(
     const length = (name: string, written: string): number | string => {
       if (options.stringLengthNameRefusal !== undefined) {
         errors.push(diagnostic(type, options.stringLengthNameRefusal));
-        return 1;
+        const refused = resolver.stringLength(name, type.ownList) ?? 0;
+        return refused > 0 ? refused : REFUSED_LENGTH;
       }
       const value = resolver.stringLength(name, type.ownList);
       if (value !== undefined) return value;
@@ -3977,7 +3981,7 @@ export function resolveArrayBounds(
             `The length of ${written}(${name}) must be an integer constant whose value is known here: '${name}' has none`,
           ),
         );
-        return 1;
+        return REFUSED_LENGTH;
       }
       // The element TYPE of an array of arrays is declared outside its POU,
       // where none of the POU's names is in scope
@@ -3988,7 +3992,7 @@ export function resolveArrayBounds(
             `The length of ${written}(${name}) in the element of an array of arrays must be an integer constant whose value is known here: '${name}' of '${elementScope}' has none`,
           ),
         );
-        return 1;
+        return REFUSED_LENGTH;
       }
       // The C++ template argument must be a constant expression, which the
       // C++ of no declared name is (a supplied constant's is)
@@ -4005,7 +4009,7 @@ export function resolveArrayBounds(
             `The length of ${written}(${name}) must be an integer constant whose value is known here: '${name}' has none`,
           ),
         );
-        return 1;
+        return REFUSED_LENGTH;
       }
       const libraryKind = resolver.libraryConstantKind(name);
       const cppConstant =
@@ -4050,14 +4054,19 @@ export function resolveArrayBounds(
             }`,
           ),
         );
-        return 1;
+        return REFUSED_LENGTH;
       }
       return name;
     };
     const written = (expr: Expression): number => {
       if (options.stringLengthRefusal !== undefined) {
         errors.push(diagnostic(expr, options.stringLengthRefusal));
-        return 1;
+        const refused = resolver.evaluate(expr);
+        return "value" in refused &&
+          Number.isInteger(refused.value) &&
+          refused.value > 0
+          ? refused.value
+          : REFUSED_LENGTH;
       }
       const result = evaluate(expr, "a STRING");
       if ("value" in result && Number.isInteger(result.value)) {
@@ -4068,7 +4077,7 @@ export function resolveArrayBounds(
             `The length of a STRING must be at least 1, not ${result.value}`,
           ),
         );
-        return 1;
+        return REFUSED_LENGTH;
       }
       errors.push(
         diagnostic(
@@ -4085,7 +4094,7 @@ export function resolveArrayBounds(
           }`,
         ),
       );
-      return 1;
+      return REFUSED_LENGTH;
     };
     if (type.lengthExpression !== undefined) {
       type.maxLength = written(type.lengthExpression);
@@ -4115,7 +4124,7 @@ export function resolveArrayBounds(
           `The length of a ${name.toUpperCase()} must be at least 1, not ${value}`,
         ),
       );
-      return 1;
+      return REFUSED_LENGTH;
     };
     const own = atLeastOne(type.maxLength, type.name);
     if (own !== undefined) type.maxLength = own;

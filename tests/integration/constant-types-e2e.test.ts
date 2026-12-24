@@ -256,3 +256,23 @@ END_PROGRAM`).errors,
     ]);
   });
 });
+
+describe("messages of refused declarations", () => {
+  it("a STRING length named by a constant is not taken as 1", () => {
+    const text = (value: string, length = "N"): ReturnType<typeof check> =>
+      check(
+        `PROGRAM Main
+VAR CONSTANT N : INT := 3; END_VAR
+VAR r : STRING[${length}] := '${value}'; END_VAR
+r := '${value}';
+END_PROGRAM`,
+        IEC3,
+      );
+    expect(text("abc").errors).toEqual([
+      expect.stringContaining("needs the feature string_length_expressions"),
+    ]);
+    expect(text("abc").warnings).toEqual([]);
+    expect(text("abc", "N + 0").warnings).toEqual([]);
+    expect(text("abcd").warnings[0]).toContain("longer than STRING(3)");
+  });
+});
