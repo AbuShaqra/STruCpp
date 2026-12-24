@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * E2E: programs an older compiler ran keep their values next to libraries
- * whose declarations are named like runtime functions. OSCAT's TRIM,
- * UPPERCASE and LOWERCASE are called for a STRING of any length, the standard
- * ATAN2 for what fits it; user declarations named like a C++ name a library declaration
- * takes (ROUND_, TRIM_, LT_, LT__L, LN_) build beside it. Also: a user block
- * extending a library block and implementing its interface, and a library
- * block member named like its renamed type, and the variables a REFERENCE
- * TO ARRAY input binds. g++ and run.
+ * E2E: programs an older compiler ran next to libraries whose declarations
+ * are named like runtime functions. OSCAT's ATAN2 overloads the standard one
+ * and each call resolves as before; its TRIM, UPPERCASE and LOWERCASE are
+ * called for a STRING of any length. User declarations named like a C++ name
+ * a library declaration takes (ROUND_, TRIM_, LT_, LT__L, LN_) build beside
+ * it. Also: a user block extending a library block and implementing its
+ * interface, and a library block member named like its renamed type, and the
+ * variables a REFERENCE TO ARRAY input binds. g++ and run.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";

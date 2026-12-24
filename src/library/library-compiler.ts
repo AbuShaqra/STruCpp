@@ -2455,6 +2455,8 @@ export function compileLibrary(
     namespace: string;
     /** The ST namespace qualifying the library's symbols (default: from `name`). */
     stNamespace?: string;
+    /** Its FUNCTIONs named like standard ones overload them (manifest `overloadsStandard`). */
+    overloadsStandard?: boolean;
     /** Library archives this library depends on */
     dependencies?: StlibArchive[];
     /** Global constants available during compilation (e.g., STRING_LENGTH) */
@@ -2603,7 +2605,11 @@ export function compileLibrary(
 
   // Declarations that cannot keep their name in C++ are emitted under another:
   // their C++ comes from a second compile that renames them, the manifest from this one.
-  const renamed = runtimeCollidingNames(ast, dependencies);
+  const renamed = runtimeCollidingNames(
+    ast,
+    dependencies,
+    options.overloadsStandard === true,
+  );
   const emitted =
     renamed.size > 0
       ? compile(primarySource.source, {
@@ -2699,14 +2705,18 @@ function ownInterfaces(ast: CompilationUnit): InterfaceDeclaration[] {
  * The C++ names of the declarations of `ast` that cannot keep their name, by
  * upper-cased name: each FUNCTION, FUNCTION_BLOCK, INTERFACE and TYPE named
  * like a runtime name. The runtime's function would hide a type, and beside a
- * FUNCTION it would take the calls its overloads match better.
+ * FUNCTION it would take the calls its overloads match better. With
+ * `overloadsStandard` a FUNCTION named like a standard one stays an overload.
  */
 function runtimeCollidingNames(
   ast: CompilationUnit,
   dependencies: readonly StlibArchive[],
+  overloadsStandard = false,
 ): Map<string, string> {
   const colliding = [
-    ...ast.functions,
+    ...ast.functions.filter(
+      (fn) => !overloadsStandard || STD_FUNCTIONS.lookup(fn.name) === undefined,
+    ),
     ...ast.functionBlocks,
     ...ownInterfaces(ast),
     ...ast.types,
