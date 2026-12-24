@@ -11597,15 +11597,51 @@ export class CodeGenerator {
     // An element of what a getter returns by value is read as a value: it
     // would dangle
     if (this.passesPropertyValue(access)) return true;
-    // A shared global's element is reached under its lock
+    // A shared global's element is reached under its lock, but where it is bound
     if (
-      this.programExternals.has(access.name.toUpperCase()) ||
+      (this.programExternals.has(access.name.toUpperCase()) &&
+        !this.bindsElement(access, parent)) ||
       this.detectPropertyWrite(access) !== undefined
     ) {
       return false;
     }
     this.orderedElements.add(access);
     return true;
+  }
+
+  /** Whether `access` is bound to an in-out or REFERENCE TO input, or its address is taken. */
+  private bindsElement(
+    access: VariableExpression,
+    parent: ReadonlyMap<ASTNode, ASTNode>,
+  ): boolean {
+    let node: ASTNode = access;
+    let owner = parent.get(node);
+    while (owner?.kind === "ParenthesizedExpression") {
+      node = owner;
+      owner = parent.get(node);
+    }
+    if (owner?.kind === "RefExpression") return true;
+    if (owner?.kind === "Argument") owner = parent.get(owner);
+    if (
+      owner?.kind !== "FunctionCallExpression" &&
+      owner?.kind !== "MethodCallExpression"
+    ) {
+      return false;
+    }
+    const call = owner as FunctionCallExpression | MethodCallExpression;
+    const arg = call.arguments.find((a) => a.value === node);
+    if (arg === undefined || arg.isOutput || arg.name?.toUpperCase() === "EN") {
+      return false;
+    }
+    if (
+      call.kind === "FunctionCallExpression" &&
+      call.functionName.toUpperCase() === "ADR"
+    ) {
+      return true;
+    }
+    const bound: Expression[] = [];
+    this.callWrittenArgs(call, undefined, bound);
+    return bound.includes(arg.value);
   }
 
   /** Whether `access` goes on through a PROPERTY whose getter returns a copy. */
@@ -11952,8 +11988,11 @@ export class CodeGenerator {
     });
   }
 
-  /** An array access read as a value, its indices computed in order first. */
-  private sequencedAccess(expr: VariableExpression): string {
+  /** An array access read as a value, its indices computed in order first; `render` writes it. */
+  private sequencedAccess(
+    expr: VariableExpression,
+    render: () => string = () => this.generateExpressionUnconverted(expr),
+  ): string {
     this.sequencedAccesses.delete(expr);
     const temps: string[] = [];
     const taken: Expression[] = [];
@@ -11966,7 +12005,7 @@ export class CodeGenerator {
       this.argumentSnapshots.set(ix, name);
       taken.push(ix);
     }
-    const read = this.generateExpressionUnconverted(expr);
+    const read = render();
     for (const ix of taken) this.argumentSnapshots.delete(ix);
     this.sequencedAccesses.add(expr);
     if (this.orderedElements.has(expr)) {
@@ -13323,6 +13362,10 @@ export class CodeGenerator {
           (this.programExternals.has(e.name.toUpperCase()) ||
             this.scopeRefKind(e.name.toUpperCase()) === "reference_to" ||
             this.sharedMemberReference(e) !== undefined)));
+    const isSharedGlobal = (e: Expression): boolean =>
+      e.kind === "VariableExpression" &&
+      !e.isDereference &&
+      this.programExternals.has(e.name.toUpperCase());
     // An output into a property is written through its setter after the call
     const isProperty = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
@@ -13338,7 +13381,8 @@ export class CodeGenerator {
           (a.value.kind === "VariableExpression" &&
             a.value.inOutReference === true) ||
           (a.isOutput && isProperty(a.value)) ||
-          isUnionMember(a.value),
+          isUnionMember(a.value) ||
+          isSharedGlobal(a.value),
       ) && call.kind === "FunctionCallExpression"
         ? this.libraryFunctionDeclaration(call.functionName)?.varBlocks
         : undefined);
@@ -26310,7 +26354,9 @@ export class CodeGenerator {
       return this.renderAliasedReference(value);
     }
     // `f(w := m[F(i), i])`: the indices computed in order
-    if (this.sequencedAccesses.has(value)) return this.sequencedAccess(value);
+    if (this.sequencedAccesses.has(value)) {
+      return this.sequencedAccess(value, () => this.renderInOutBound(value));
+    }
     if (this.programExternals.has(upper) && !value.isDereference) {
       const storage = `${this.externalPointer(value.name)}->value`;
       // A REFERENCE TO global: the object it is bound to, as for a local

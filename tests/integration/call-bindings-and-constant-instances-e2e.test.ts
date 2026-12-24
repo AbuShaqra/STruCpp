@@ -225,4 +225,107 @@ END_PROGRAM`;
       expect(run(source, 4, { lib, ...set })).toBe("0 7 1234567 7");
     }
   });
+
+  /** A Main and a second program in tasks of their own, sharing the globals. */
+  const shared = (globals: string, declarations: string, body: string) =>
+    `CONFIGURATION C
+VAR_GLOBAL ${globals} END_VAR
+RESOURCE R1 ON PLC
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+TASK T2(INTERVAL := T#10ms, PRIORITY := 2);
+PROGRAM P1 WITH T1 : Main;
+PROGRAM P2 WITH T2 : Other;
+END_RESOURCE
+END_CONFIGURATION
+PROGRAM Other
+VAR_EXTERNAL ${globals} END_VAR
+END_PROGRAM
+PROGRAM Main
+VAR_EXTERNAL ${globals} END_VAR
+VAR ${declarations} o : ARRAY[0..19] OF DINT; END_VAR
+${body}
+END_PROGRAM
+`;
+  const SET = `FUNCTION NAME : INT
+VAR_IN_OUT v : INT; END_VAR
+v := v + 1; NAME := 1;
+END_FUNCTION
+`;
+  const SETFB = `FUNCTION_BLOCK NAME
+VAR_IN_OUT v : INT; END_VAR
+METHOD M : INT
+VAR_IN_OUT v : INT; END_VAR
+v := v + 1; M := 1;
+END_METHOD
+v := v + 1;
+END_FUNCTION_BLOCK
+`;
+  const named = (source: string, name: string): string =>
+    source.replaceAll("NAME", name);
+
+  it("computes the indices of a shared global's element in order", () => {
+    const calls = [
+      "SetF(v := g[Nx(k), Nx(k)]);",
+      "x := SetF(g[Nx(k), Nx(k)]);",
+      "IF 1 + SetF(g[Nx(k), Nx(k)]) = 2 THEN x := 1; END_IF",
+      "SetF(EN := x < 9, v := g[Nx(k), Nx(k)]);",
+      "SetL(v := g[Nx(k), Nx(k)]);",
+      "fb(v := g[Nx(k), Nx(k)]);",
+      "fbs[1](g[Nx(k), Nx(k)]);",
+      "fb.M(v := g[Nx(k), Nx(k)]);",
+      "lb(v := g[Nx(k), Nx(k)]);",
+      "x := lb.M(v := g[Nx(k), Nx(k)]);",
+      "x := ByRef(g[Nx(k), Nx(k)]);",
+      "p := ADR(g[Nx(k), Nx(k)]); p^ := p^ + 1;",
+      "SetF(v := g[Nx(k), k + 1]);",
+      "SetF(v := h[Nx(k)].a[Nx(k)]);",
+    ];
+    const source = `FUNCTION Nx : INT
+VAR_IN_OUT k : INT; END_VAR
+k := k + 1; Nx := k;
+END_FUNCTION
+FUNCTION ByRef : INT
+VAR_INPUT v : REFERENCE TO INT; END_VAR
+v := v + 1; ByRef := 1;
+END_FUNCTION
+TYPE SA : STRUCT a : ARRAY[1..2] OF INT; END_STRUCT END_TYPE
+${named(SET, "SetF")}${named(SETFB, "SetFb")}${shared(
+      "g : ARRAY[1..2, 1..2] OF INT; h : ARRAY[1..2] OF SA;",
+      "k, x : INT; p : POINTER TO INT; fb : SetFb; fbs : ARRAY[0..1] OF SetFb; lb : SetLb;",
+      `${calls.map((c) => `k := 0; ${c}`).join("\n")}
+o[0] := g[1, 2]; o[1] := g[2, 1]; o[2] := h[1].a[2]; o[3] := h[2].a[1];`,
+    )}`;
+    const lib = named(SET, "SetL") + named(SETFB, "SetLb");
+    expect(run(source, 4, { lib })).toBe("13 0 1 0");
+  });
+
+  it("binds a shared global to a library function's in-outs", () => {
+    const lib = `${named(SET, "SetL")}FUNCTION SetS : INT
+VAR_IN_OUT s : STRING; END_VAR
+s := CONCAT(s, 'x'); SetS := 1;
+END_FUNCTION
+FUNCTION SetA : INT
+VAR_IN_OUT a : ARRAY[1..2] OF INT; END_VAR
+a[2] := 5; SetA := 1;
+END_FUNCTION
+FUNCTION OutL : INT
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+q := i * 2;
+END_FUNCTION
+`;
+    const source = `TYPE SI : STRUCT m : INT; END_STRUCT END_TYPE
+${shared(
+  "i : INT; s : STRING; a : ARRAY[1..2] OF INT; t : SI; sa : ARRAY[1..2] OF STRING;",
+  "x : INT;",
+  `x := SetL(i); SetL(v := i); SetL(a[1]); SetL(t.m);
+SetS(s); SetS(sa[2]); SetS(sa[2]); SetA(a);
+o[0] := i; o[1] := a[1]; o[2] := t.m; o[3] := LEN(s); o[4] := LEN(sa[2]); o[5] := a[2];
+OutL(3, q => i); OutL(4, q => a[1]);
+o[6] := i; o[7] := a[1];`,
+)}`;
+    for (const set of [{}, { twincat: true }] as const) {
+      expect(run(source, 8, { lib, ...set })).toBe("2 1 1 1 2 5 6 8");
+    }
+  });
 });
