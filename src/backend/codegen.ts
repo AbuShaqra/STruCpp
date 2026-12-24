@@ -487,6 +487,10 @@ interface LocatedVarDescriptor {
   bitIndex: number;
   typeName: string;
   programName: string;
+  /** The PROGRAM member that holds it, as the C++ names it. */
+  memberName: string;
+  /** The variable, or the array's element, is of a declared type. */
+  declaredType?: true;
   /**
    * IEC index of the array element this descriptor binds, for a located
    * ARRAY. Absent for a scalar.
@@ -15180,7 +15184,7 @@ export class CodeGenerator {
 
   /** Whether `value` has a signed integer type. */
   private isSignedInteger(value: Expression): boolean {
-    const type = this.inferExprType(value);
+    const type = value.enumBaseCast ?? this.inferExprType(value);
     if (type === undefined) return false;
     const base = canonicalElementaryName(
       this.resolvedTypeName(type) ?? type,
@@ -29442,6 +29446,20 @@ export class CodeGenerator {
 
     const resolved = this.resolveLocatedDims(typeName, dims);
     const dim = resolved?.length === 1 ? resolved[0] : undefined;
+    const valueType =
+      this.ast === undefined
+        ? undefined
+        : resolveArrayShapeByName(typeName, this.ast)?.elementTypeName;
+    // As the member was declared just before (`E E_` beside a TYPE E)
+    const memberName = this.mangleMemberIfNeeded(varName, typeName);
+    const declaredType =
+      ELEMENTARY_TYPES[
+        canonicalElementaryName(
+          (valueType ?? typeName).replace(/^__INLINE_ARRAY_/i, ""),
+        )
+      ] === undefined
+        ? ({ declaredType: true } as const)
+        : {};
     if (!dim) {
       this.locatedVars.push({
         varName,
@@ -29452,6 +29470,8 @@ export class CodeGenerator {
         bitIndex: parsed.bitIndex,
         typeName,
         programName,
+        memberName,
+        ...declaredType,
       });
       return;
     }
@@ -29472,6 +29492,8 @@ export class CodeGenerator {
         bitIndex: isBit ? slot % 8 : 0,
         typeName,
         programName,
+        memberName,
+        ...declaredType,
         elementIndex: iecIndex,
       });
     }
@@ -29663,7 +29685,7 @@ export class CodeGenerator {
    * pointer of every located VAR_GLOBAL — the same raw_ptr() value written into
    * locatedVars[].pointer — letting a runtime identify the config-scope entries by
    * pointer identity, independent of array order. Located variables are always
-   * elementary types, so every entry is a scalar IECVar and raw_ptr() exists.
+   * stored as elementary types, so every entry points at one raw value.
    *
    * Emitted only under STRUCPP_THREADED: freestanding targets bind every located
    * variable directly and have no dispatcher, so they would pay RAM for nothing.
@@ -29807,6 +29829,9 @@ export class CodeGenerator {
    * where `i` is the IEC index — `IEC_ARRAY_1D::operator[]` maps the declared
    * index range onto its internal storage, so the declared index is what goes
    * in, not a zero-based offset.
+   *
+   * Of a declared type (an alias, a subrange, an enumeration):
+   * `located_storage(name)`.
    */
   private locatedStorageExpr(
     locVar: LocatedVarDescriptor,
@@ -29817,8 +29842,11 @@ export class CodeGenerator {
     const name =
       locVar.programName === "@config"
         ? globalCppName(locVar.varName)
-        : locVar.varName;
-    return `${name}${memberAccess}${element}.raw_ptr()`;
+        : locVar.memberName;
+    const variable = `${name}${memberAccess}${element}`;
+    return locVar.declaredType === true
+      ? `strucpp::located_storage(${variable})`
+      : `${variable}.raw_ptr()`;
   }
 
   /**

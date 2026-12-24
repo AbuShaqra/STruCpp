@@ -31,6 +31,7 @@ import type {
   AssignmentStatement,
   BinaryExpression,
   CompilationUnit,
+  EnumDefinition,
   Expression,
   ForStatement,
   FunctionBlockDeclaration,
@@ -54,6 +55,7 @@ import {
   resolveFieldDeclaration,
 } from "../semantic/type-utils.js";
 import { declarationNamed, interfaceNamed } from "./declaration-index.js";
+import { sameEnumDefinition } from "./inline-type-text.js";
 
 /** Inline enumerations visible in one body, by uppercase member name. */
 type LocalEnumMembers = Map<string, TypeDeclaration[]>;
@@ -181,6 +183,89 @@ function lowerBlocks(
       lowerDeclaration(decl, container, owner, hoisted);
     }
   }
+}
+
+/** The VAR_EXTERNAL blocks of `unit`'s POUs and their methods. */
+function externalBlocks(unit: CompilationUnit): VarBlock[] {
+  return [...unit.programs, ...unit.functions, ...unit.functionBlocks]
+    .flatMap((pou) => [
+      ...pou.varBlocks,
+      ...("methods" in pou ? pou.methods.flatMap((m) => m.varBlocks) : []),
+    ])
+    .filter((block) => block.blockType === "VAR_EXTERNAL");
+}
+
+/**
+ * `VAR_EXTERNAL s : (A, B);` of a global written with the same enumeration is
+ * of the global's type, not of one of its own. Runs before the types are
+ * hoisted; the function returned, run after it, names the global's.
+ */
+function shareGlobalEnums(
+  unit: CompilationUnit,
+  libraryDeclarations: (() => LibraryDeclarations | undefined) | undefined,
+): () => void {
+  const written = (type: TypeReference): EnumDefinition | undefined => {
+    const def = type.elementEnum ?? type.inlineDefinition;
+    return def?.kind === "EnumDefinition" ? def : undefined;
+  };
+  const linked: Array<{ own: TypeReference; global: TypeReference }> = [];
+  let globals: Map<string, TypeReference> | undefined;
+  let libraries: LibraryDeclarations | undefined;
+  const libraryEnum = (type: TypeReference): EnumDefinition | undefined => {
+    const name = (type.elementTypeName ?? type.name).toUpperCase();
+    if (!name.startsWith("__INLINE_ENUM_")) return undefined;
+    const def = libraries?.types.find((t) => t.name.toUpperCase() === name);
+    return def?.definition.kind === "EnumDefinition"
+      ? def.definition
+      : undefined;
+  };
+  for (const block of externalBlocks(unit)) {
+    if (!block.declarations.some((d) => written(d.type))) continue;
+    if (globals === undefined) {
+      libraries = libraryDeclarations?.();
+      globals = globalVariableTypes({
+        ...unit,
+        globalVarBlocks: [
+          ...unit.globalVarBlocks,
+          ...(libraries?.globalVarBlocks ?? []),
+        ],
+      });
+    }
+    const types = globals;
+    // Each name can be of a global with an enumeration of its own
+    block.declarations = block.declarations.flatMap((decl) =>
+      written(decl.type) === undefined || decl.names.length < 2
+        ? [decl]
+        : decl.names.map((name) => ({
+            ...decl,
+            names: [name],
+            type: { ...decl.type },
+          })),
+    );
+    for (const { names, type: own } of block.declarations) {
+      const definition = written(own);
+      const global = types.get(names[0]!.toUpperCase());
+      if (definition === undefined || global === undefined) continue;
+      const other = written(global) ?? libraryEnum(global);
+      if (
+        other === undefined ||
+        !sameEnumDefinition(definition, other) ||
+        (own.elementEnum !== undefined) !==
+          (global.elementTypeName !== undefined)
+      ) {
+        continue;
+      }
+      if (own.elementEnum === undefined) delete own.inlineDefinition;
+      delete own.elementEnum;
+      linked.push({ own, global });
+    }
+  }
+  return () => {
+    for (const { own, global } of linked) {
+      if (own.elementTypeName === undefined) own.name = global.name;
+      else renameElement(own, global.elementTypeName!);
+    }
+  };
 }
 
 /** `inline enumeration of 'MAIN.state'`, as a diagnostic names a hoisted type. */
@@ -1120,6 +1205,9 @@ export function lowerInlineTypes(
   libraryDeclarations?: (unit: CompilationUnit) => LibraryDeclarations,
 ): CompileError[] {
   const hoisted: TypeDeclaration[] = [];
+  const nameGlobalEnums = shareGlobalEnums(unit, () =>
+    libraryDeclarations?.(unit),
+  );
 
   for (const program of unit.programs) {
     lowerBlocks(program.varBlocks, program.name, program.name, hoisted);
@@ -1177,7 +1265,10 @@ export function lowerInlineTypes(
       lowerElementOf(`${owner.name}_${name}`, type, hoisted);
     }
   }
-  if (hoisted.length === 0) return [];
+  if (hoisted.length === 0) {
+    nameGlobalEnums();
+    return [];
+  }
 
   const errors: CompileError[] = refuseElements(hoisted, elementRefusal);
   for (const type of hoisted) {
@@ -1190,6 +1281,7 @@ export function lowerInlineTypes(
   }
   const kept = rejectNameCollisions(hoisted, unit.types, errors);
   unit.types.push(...kept);
+  nameGlobalEnums();
 
   const owned = kept.filter(
     (t) =>

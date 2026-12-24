@@ -40,8 +40,10 @@ import type {
   ArrayLiteralExpression,
   AssertCall,
   AssignmentStatement,
+  BinaryExpression,
   CompilationUnit,
   ElementaryType,
+  EnumDefinition,
   EnumType,
   Expression,
   FunctionBlockDeclaration,
@@ -159,6 +161,7 @@ import {
   fbInitAssignedNames,
   fbInitInputs,
   prepareFbInit,
+  refuseInlineEnumBase,
   refuseNewArguments,
   symbolTableFbInitLookup,
   validateEmptyInitParentheses,
@@ -176,6 +179,7 @@ import {
   type FeatureId,
   type ResolvedDialect,
 } from "../dialect.js";
+import { writtenTypeName } from "../frontend/inline-type-text.js";
 import { KEYWORD_SPECS } from "../dialect/keywords.js";
 import { SYNTAX_FEATURE_CHECKS } from "./syntax-feature-checks.js";
 import {
@@ -193,6 +197,7 @@ import {
   resolveArrayShapeByName,
   type AccessType,
   evalIntConst,
+  implicitEnumBaseName,
   arrayDimSize,
   arrayTotalSize,
   type ArrayShape,
@@ -362,6 +367,16 @@ function resolveLocatedShape(
   type: TypeReference,
   ast: CompilationUnit,
 ): LocatedShape {
+  const pointer = {
+    reason:
+      "a pointer or reference holds an address of this program, which has no place in the process image",
+  };
+  if (
+    (type.referenceKind ?? "none") !== "none" ||
+    (type.elementReferenceChain?.length ?? 0) > 0
+  ) {
+    return pointer;
+  }
   // A variable-length array carries no bounds anywhere — the AST builder
   // records only its rank, in the synthetic `__VLA_<rank>_<T>` name — so
   // `resolveArrayShape` cannot see it and it would otherwise fall through to
@@ -374,14 +389,6 @@ function resolveLocatedShape(
   }
 
   const shape: ArrayShape | undefined = resolveArrayShape(type, ast);
-  if (
-    (type.referenceKind ?? "none") !== "none" ||
-    (type.elementReferenceChain?.length ?? 0) > 0
-  ) {
-    return {
-      reason: `a pointer or reference holds an address of this program, which has no place in the process image`,
-    };
-  }
   if (!shape) {
     // Not an array: the declaration is the slot, and its own type is what
     // has to fit the size class.
@@ -403,6 +410,8 @@ function resolveLocatedShape(
       reason: `its length is not known at compile time. A located array needs constant bounds, because each element is bound to a fixed address before the program runs`,
     };
   }
+
+  if (shape.elementIsReference === true) return pointer;
 
   const slotCount = arrayDimSize(dim);
   if (slotCount === undefined || slotCount <= 0) {
@@ -5611,14 +5620,22 @@ export class SemanticAnalyzer {
       }
 
       const compatibleTypes = getCompatibleTypes(locVar.parsed.size);
-      if (!compatibleTypes.includes(shape.elementTypeName.toUpperCase())) {
+      const stored = this.storedType(shape.elementTypeName);
+      if (!compatibleTypes.includes(stored.toUpperCase())) {
+        const written = writtenTypeName(
+          shape.elementTypeName,
+          (name) => this.symbolTables.lookupType(name)?.declaration,
+        );
+        const shown =
+          stored.toUpperCase() === shape.elementTypeName.toUpperCase() ||
+          written !== shape.elementTypeName
+            ? `'${written}'`
+            : `'${written}' (${stored.toUpperCase()})`;
         // For an array the mismatch is in the ELEMENT type, so say so —
         // "Type 'ARRAY [0..66] OF STRING'" would point at the wrong half of
         // the declaration.
         const subject =
-          shape.slotCount > 1
-            ? `Array element type '${shape.elementTypeName}'`
-            : `Type '${shape.elementTypeName}'`;
+          shape.slotCount > 1 ? `Array element type ${shown}` : `Type ${shown}`;
         this.addError(
           `${subject} is not compatible with address size ${locVar.parsed.size} of '${locVar.address}'. Expected one of: ${compatibleTypes.join(", ")}`,
           decl.sourceSpan.startLine,
@@ -9954,37 +9971,103 @@ export class SemanticAnalyzer {
     }
   }
 
-  /** A subrange is of an integer or bit-string type that holds its bounds. */
-  private checkSubrangeBase(def: SubrangeDefinition): void {
-    const { name, sourceSpan: at } = this.throughAliases(def.baseType);
+  /**
+   * The values an integer or bit-string type, or a subrange of one, holds;
+   * null for another type, undefined for one that is not known here.
+   */
+  private integerBaseRange(
+    base: TypeReference,
+  ): { range: readonly [bigint, bigint]; subrange?: true } | null | undefined {
+    const { name } = this.throughAliases(base);
     const upper = canonicalElementaryName(name.toUpperCase());
     const range = INTEGER_RANGES[upper];
+    if (range !== undefined) return { range };
+    if (
+      isElementaryType(upper) ||
+      this.symbolTables.lookupFunctionBlock(name) !== undefined
+    ) {
+      return null;
+    }
     const type = this.symbolTables.lookupType(name)?.declaration;
+    if (type === undefined) return undefined;
+    const { definition, librarySubrange } = type;
+    if (librarySubrange !== undefined) {
+      const { low, high } = librarySubrange;
+      return high === undefined
+        ? undefined
+        : { range: [BigInt(low), BigInt(high)], subrange: true };
+    }
+    if (definition.kind !== "SubrangeDefinition") return null;
+    const low = exactIntegerValue(definition.lowerBound);
+    const high = exactIntegerValue(definition.upperBound);
+    return low === undefined || high === undefined
+      ? undefined
+      : { range: [low, high], subrange: true };
+  }
+
+  /** The type a value of `name` is stored as: an alias's, a subrange's or an enumeration's base; `name` for any other. */
+  private storedType(name: string): string {
+    let current = name;
+    for (let depth = 0; depth < 32; depth++) {
+      const def =
+        this.symbolTables.lookupType(current)?.declaration?.definition;
+      const next =
+        def?.kind === "EnumDefinition"
+          ? (def.baseType?.name ?? implicitEnumBaseName(def.members))
+          : def?.kind === "SubrangeDefinition"
+            ? def.baseType.name
+            : def?.kind === "TypeReference" &&
+                (def.referenceKind ?? "none") === "none" &&
+                def.arrayDimensions === undefined
+              ? def.name
+              : undefined;
+      if (next === undefined || next.toUpperCase() === current.toUpperCase()) {
+        return depth === 0 ? name : canonicalElementaryName(current);
+      }
+      current = next;
+    }
+    return name;
+  }
+
+  /** A subrange is of an integer or bit-string type, or of a subrange, that holds its bounds. */
+  private checkSubrangeBase(def: SubrangeDefinition): void {
+    const at = this.throughAliases(def.baseType).sourceSpan;
     const refuse = (message: string): void =>
       this.addError(message, at.startLine, at.startCol, at.file);
     this.checkSubrangeOrder(def);
-    if (range === undefined) {
-      // One not declared is reported already; a subrange may be of a subrange
-      if (
-        isElementaryType(upper) ||
-        (type !== undefined &&
-          type.librarySubrange === undefined &&
-          type.definition.kind !== "SubrangeDefinition") ||
-        this.symbolTables.lookupFunctionBlock(name) !== undefined
-      ) {
-        refuse(`A subrange needs an integer type, not ${def.baseType.name}`);
-      }
-      return;
+    const base = this.integerBaseRange(def.baseType);
+    if (base === null) {
+      refuse(`A subrange needs an integer type, not ${def.baseType.name}`);
     }
+    if (!base) return;
+    const [low, high] = base.range;
     for (const bound of [def.lowerBound, def.upperBound]) {
       const value = exactIntegerValue(bound);
-      if (value !== undefined && (value < range[0] || value > range[1])) {
+      if (value !== undefined && (value < low || value > high)) {
+        const range = base.subrange ? ` (${low}..${high})` : "";
         refuse(
-          `The bound ${value} of a subrange is outside ${def.baseType.name}`,
+          `The bound ${value} of a subrange is outside ${def.baseType.name}${range}`,
         );
         return;
       }
     }
+  }
+
+  /** An enumeration's values are stored in an integer or bit-string type. */
+  private checkEnumBase(def: EnumDefinition): void {
+    if (
+      def.baseType === undefined ||
+      this.integerBaseRange(def.baseType) !== null
+    ) {
+      return;
+    }
+    const at = def.baseType.sourceSpan;
+    this.addError(
+      `An enumeration needs an integer type for its values, not ${def.baseType.name}`,
+      at.startLine,
+      at.startCol,
+      at.file,
+    );
   }
 
   /**
@@ -10041,6 +10124,7 @@ export class SemanticAnalyzer {
       case "EnumDefinition":
         if (def.baseType) {
           this.validateSingleTypeReference(def.baseType, `ENUM '${typeName}'`);
+          this.checkEnumBase(def);
         }
         break;
       case "TypeReference":
@@ -10387,9 +10471,7 @@ export class SemanticAnalyzer {
     const integer = (t: IECType | undefined): boolean =>
       t?.typeKind === "elementary" &&
       (isTypeInCategory(t, "ANY_INT") || isTypeInCategory(t, "ANY_BIT"));
-    walkRoots(roots, (node) => {
-      if (node.kind !== "BinaryExpression") return;
-      const e = node as Extract<Expression, { kind: "BinaryExpression" }>;
+    const check = (e: BinaryExpression): void => {
       if (e.operator !== "/" && e.operator !== "MOD") return;
       if (!zero(e.right) || (e.resolvedType && !integer(e.resolvedType))) {
         return;
@@ -10417,6 +10499,11 @@ export class SemanticAnalyzer {
           span.file,
         );
       }
+    };
+    walkRoots(roots, (node) => {
+      if (node.kind === "BinaryExpression") check(node as BinaryExpression);
+      // An enumeration's value never runs: refused where it is folded
+      return node.kind !== "EnumMember";
     });
   }
 
@@ -13395,6 +13482,8 @@ export class SemanticAnalyzer {
     for (const { definition } of testFile.inlineTypes ?? []) {
       if (definition.kind === "SubrangeDefinition") {
         this.checkSubrangeBase(definition);
+      } else if (definition.kind === "EnumDefinition") {
+        this.checkEnumBase(definition);
       }
     }
     // The one check that reads declarations and bodies together
@@ -14066,6 +14155,7 @@ export class SemanticAnalyzer {
               toProjectVarDeclaration(name, symbol.declaration, block),
               toProjectVarDeclaration(name, decl, block),
               types,
+              (n) => this.symbolTables.lookupType(n)?.declaration,
             );
             if (mismatch !== undefined) {
               problem = `Type mismatch for VAR_EXTERNAL '${name}' in ${where}: ${mismatch}`;
@@ -14129,6 +14219,13 @@ export class SemanticAnalyzer {
       ...(testFile.teardown?.body ?? []),
       ...testFile.testCases.flatMap((tc) => tc.body),
     ] as ASTNode[];
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        refuseInlineEnumBase(decl, (message, at) =>
+          this.addError(message, at.startLine, at.startCol, at.file),
+        );
+      }
+    }
     if (!hasFeature(this.features, FEATURES.fb_init)) {
       for (const block of blocks) {
         for (const decl of block.declarations) {

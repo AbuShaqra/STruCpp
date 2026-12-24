@@ -530,6 +530,9 @@ This file is the summary; that file is the detail.
     interface kept past its instance and a derived block copied into a base's VAR_INPUT warn. Open: `gp REF= gx` with a global REF_TO fails in g++.
   - **6E assignment attempt:** `?=` (Ed. 3, every dialect) and IL `ST?`. Open: ARRAY[*] OF an interface fails in g++.
   - A library constant named like an enumeration value could be written and its address taken (since 1E); refused again as any constant.
+  - **8B enumerations, declarations:** the values of an enumeration are checked (outside the base type, named twice, no integer), its base must be an integer type; TO_STRING,
+    TO_TIME and dates take an enumeration by its number; EQ and NE of one enumeration work in every set; a VAR_EXTERNAL of an inline type agrees with its global; located
+    aliases, subranges and enumerations work. Open: a located CONSTANT fails in g++; without `enum_integer_ops`, FOR over an enumeration also says "Cannot assign E to E".
   - **8A enumerations and subranges:** every store into a subrange is checked (outputs, in/outs, inherited members of a library's block too) and a constant outside it is an
     error; `subrange-values.ts` holds the one constant folding (`foldIntegerConstant`); a POINTER TO an enumeration moves as any other pointer; `x.Bb` of a
     variable x of an enumeration is refused; a library declaration is renamed wherever a variable hides it (`hiddenDeclarationRenames`, `library_namespaces` on). The
