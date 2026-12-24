@@ -654,7 +654,7 @@ This file is the summary; that file is the detail.
     have a list of one name; an option without its value exits 2. Open: a qualified-only library global is still reached by its internal name (`LIB0__a`);
     `--decompile-lib` writes two sources of one file name over each other; "is missing required input" gives the name in capitals.
   - **20E generated values:** a PROPERTY can only be the first target of `a := b := x`, in every set; a STRUCT default may name another field, wherever declared (an
-    error under `iec-3` and `--strict`), and a constant of the name wins. To decide: `s : S := (k := 5)` with `d : INT := k * 2` gives d from k's own default. Open:
+    error under `iec-3` and `--strict`), and a constant of the name wins. `s : S := (k := 5)` with `d : INT := k * 2` gives d from k's own default, as TwinCAT does (Probe155, 4026.29: the type's defaults run first, then the named members are stored). Open:
     `x := THIS^.a := 4` is a syntax error; an initializer still runs the FUNCTION in the default it replaces.
   - **20F valid programs refused:** a block's own METHOD goes before a PROGRAM of the name; subranges and aliases beside dates, in SEL and MUX, and derived types for
     a VAR_IN_OUT REFERENCE TO their base are taken (a REFERENCE TO D variable is not, on purpose). Open: a getter `PP := THIS` for a POINTER TO, and `o => b.Me().PD`
