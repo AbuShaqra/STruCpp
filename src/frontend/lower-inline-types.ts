@@ -486,6 +486,8 @@ interface TargetContext {
   inlineEnums: Map<string, TypeDeclaration>;
   /** Bare values a declared enumeration target already settles. */
   resolved?: WeakSet<VariableExpression>;
+  /** The containers whose values a bare name reads: the METHOD's before its POU's. */
+  containers?: readonly string[];
   /** Such a value is written `E.Member`, clear beside other enumerations'. */
   qualifies?: true;
   /** The function or method whose result name a target may be. */
@@ -766,6 +768,32 @@ function typeOfValue(
   }
 }
 
+function hasMember(type: TypeDeclaration, upper: string): boolean {
+  return enumMembers(type).some((m) => m.toUpperCase() === upper);
+}
+
+/**
+ * The last enumeration with the member `upper` that the POU of `own` declares,
+ * when that is another one. None where the body reads no bare name of that POU,
+ * or a METHOD's own enumeration has the member too.
+ */
+function lastEnumWith(
+  upper: string,
+  own: TypeDeclaration,
+  ctx: TargetContext,
+): TypeDeclaration | undefined {
+  const { containers = [] } = ctx;
+  const having = [...ctx.inlineEnums.values()].filter(
+    (t) => containers.includes(t.inline!.container) && hasMember(t, upper),
+  );
+  const container = containers.find((c) =>
+    having.some((t) => t.inline?.container === c),
+  );
+  if (container !== own.inline?.container) return undefined;
+  const last = having.filter((t) => t.inline?.container === container).pop();
+  return last === own ? undefined : last;
+}
+
 /** Qualify `value` when it is a bare member of the inline enumeration `type`. */
 function qualifyAs(
   value: Expression | undefined,
@@ -806,7 +834,9 @@ function qualifyAs(
   if (ctx.varTypes.has(upper)) return;
   const enumType = ctx.inlineEnums.get(type.name.toUpperCase());
   if (enumType !== undefined) {
-    if (!enumMembers(enumType).some((m) => m.toUpperCase() === upper)) return;
+    if (!hasMember(enumType, upper)) return;
+    const last = lastEnumWith(upper, enumType, ctx);
+    if (last !== undefined) value.laterEnum = last.name;
     qualify(value, enumType);
     return;
   }
@@ -1298,6 +1328,7 @@ export function lowerInlineTypes(
   const whole = withLibraries(unit, libraryDeclarations?.(unit));
   const globalTypes = globalVariableTypes(whole);
   const byTarget = (
+    containers: readonly string[],
     node: unknown,
     blocks: readonly VarBlock[],
     fbName?: string,
@@ -1310,11 +1341,17 @@ export function lowerInlineTypes(
       resolved: resolvedTargets,
       ...(fbName !== undefined ? { fbName } : {}),
       ...(result !== undefined ? { result } : {}),
+      containers,
     });
   for (const program of unit.programs) {
-    byTarget([program.varBlocks, program.body], program.varBlocks);
+    byTarget(
+      [program.name],
+      [program.varBlocks, program.body],
+      program.varBlocks,
+    );
     for (const method of program.methods) {
       byTarget(
+        [`${program.name}_${method.name}`, program.name],
         [method.varBlocks, method.body],
         [...program.varBlocks, ...method.varBlocks],
         undefined,
@@ -1326,6 +1363,7 @@ export function lowerInlineTypes(
   }
   for (const fn of unit.functions) {
     byTarget(
+      [fn.name],
       [fn.varBlocks, fn.body],
       fn.varBlocks,
       undefined,
@@ -1335,9 +1373,15 @@ export function lowerInlineTypes(
     );
   }
   for (const fb of unit.functionBlocks) {
-    byTarget([fb.varBlocks, fb.body, fb.properties], fb.varBlocks, fb.name);
+    byTarget(
+      [fb.name],
+      [fb.varBlocks, fb.body, fb.properties],
+      fb.varBlocks,
+      fb.name,
+    );
     for (const method of fb.methods) {
       byTarget(
+        [`${fb.name}_${method.name}`, fb.name],
         [method.varBlocks, method.body],
         [...fb.varBlocks, ...method.varBlocks],
         fb.name,

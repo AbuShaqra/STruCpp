@@ -1452,6 +1452,8 @@ export interface VariableExpression extends TypedNode {
   viewedVariable?: true;
   /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type, or base STRUCT. */
   boundAs?: string;
+  /** Written bare: the last inline enumeration of its POU with this value, when its target has another (lowerInlineTypes). */
+  laterEnum?: string;
   name: string;
   subscripts: Expression[];
   fieldAccess: string[];

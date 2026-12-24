@@ -2968,6 +2968,7 @@ export class TypeChecker {
     this.markReturnedInstances(ast);
     this.collectWriteTargets([ast]);
     this.warnEnumNameClashes(ast);
+    this.warnLaterEnumValues(ast);
     this.walkScopes(ast, (node, scope) => this.settleStorageNames(node, scope));
     this.checkAllInitializerElements(ast);
 
@@ -51865,7 +51866,16 @@ export class TypeChecker {
       (typeName === undefined
         ? undefined
         : this.symbolTables.lookupType(typeName)?.declaration?.definition);
-    if (def?.kind !== "EnumDefinition") return undefined;
+    return def?.kind === "EnumDefinition"
+      ? this.enumMemberNumber(def, member)
+      : undefined;
+  }
+
+  /** The number of `member`, upper case, in `def`: its own, else the one after the previous. */
+  private enumMemberNumber(
+    def: EnumDefinition,
+    member: string,
+  ): number | undefined {
     let next = 0;
     for (const m of def.members) {
       const v = m.value === undefined ? next : evalIntConst(m.value);
@@ -51874,6 +51884,31 @@ export class TypeChecker {
       next = v + 1;
     }
     return undefined;
+  }
+
+  /** `e1 := B` where a later inline enumeration of the POU has a B of another number, which TwinCAT takes. */
+  private warnLaterEnumValues(ast: CompilationUnit): void {
+    if (!hasFeature(this.features, FEATURES.enum_as_number)) return;
+    walkAST(ast, (node) => {
+      if (node.kind !== "VariableExpression") return;
+      const { name, fieldAccess, laterEnum, sourceSpan } =
+        node as VariableExpression;
+      const member = fieldAccess[0];
+      if (laterEnum === undefined || member === undefined) return;
+      const [own, later] = [name, laterEnum].map((type) => {
+        const def = typeNamed(ast, type.toUpperCase())?.definition;
+        return def?.kind === "EnumDefinition"
+          ? this.enumMemberNumber(def, member.toUpperCase())
+          : undefined;
+      });
+      if (own === undefined || later === undefined || own === later) return;
+      this.addWarning(
+        `'${member}' is ${own} here, as in ${name}; TwinCAT takes ${later}, its number in ${laterEnum}, which is declared later; rename one of the values`,
+        sourceSpan.startLine,
+        sourceSpan.startCol,
+        sourceSpan.file,
+      );
+    });
   }
 
   /** An integer (number) or an enum value (its upper-case name), else undefined. */

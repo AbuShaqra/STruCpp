@@ -125,3 +125,55 @@ CASE si OF 126..300: n := 1; END_CASE END_PROGRAM`);
     );
   });
 });
+
+describe("a value two inline enumerations of one POU share", () => {
+  const later = (source: string, options: Options): string[] =>
+    warningsOf(source, options).filter((m) => m.includes("TwinCAT takes"));
+  const program = (body: string, vars = ""): string => `PROGRAM Main
+VAR e1 : (aa, w1, zz); e2 : (aa, m1, m2, m3, zz); i : INT; r : ARRAY[0..3] OF INT; ${vars} END_VAR
+${body}
+END_PROGRAM`;
+
+  it.each([
+    "e1 := zz;",
+    "e1 := (zz);",
+    "IF e1 = zz THEN i := 1; END_IF",
+    "CASE e1 OF zz: i := 1; END_CASE",
+  ])("warns of TwinCAT's other number: %s", (body) => {
+    expect(later(program(body), TWINCAT)).toEqual([
+      expect.stringMatching(
+        /^'zz' is 2 here, as in the inline enumeration of 'Main\.e1'; TwinCAT takes 4, its number in the inline enumeration of 'Main\.e2'/,
+      ),
+    ]);
+    expect(later(program(body), DEFAULT)).toEqual([]);
+    expect(later(program(body), IEC3)).toEqual([]);
+  });
+
+  it("does not warn where the number is the same or the enumeration the last", () => {
+    expect(later(program("e1 := aa; e2 := zz; e1 := w1;"), TWINCAT)).toEqual(
+      [],
+    );
+  });
+
+  it("warns in a METHOD unless its own enumeration has the value", () => {
+    const block = (vars: string): string => `FUNCTION_BLOCK FB
+VAR f1 : (bb, zz); f2 : (cc, c2, zz); END_VAR
+METHOD M : INT ${vars} f1 := zz; END_METHOD
+END_FUNCTION_BLOCK`;
+    expect(later(block(""), TWINCAT)).toHaveLength(1);
+    expect(later(block("VAR m1 : (zz, dd); END_VAR"), TWINCAT)).toEqual([]);
+  });
+
+  it("refuses the bare value without an enumeration beside it", () => {
+    expect(errorsOf(program("i := zz;"), TWINCAT)).toEqual([
+      expect.stringMatching(/^Ambiguous enum member 'zz'/),
+    ]);
+  });
+
+  it.skipIf(!hasGpp)("keeps the number of the variable's enumeration", () => {
+    const source = program(
+      `e1 := zz; r[0] := e1; e2 := zz; r[1] := e2; CASE e1 OF zz: r[2] := 1; END_CASE IF e1 = zz THEN r[3] := 1; END_IF`,
+    );
+    expect(run(source, 4, TWINCAT)).toEqual([2, 4, 1, 1]);
+  });
+});
