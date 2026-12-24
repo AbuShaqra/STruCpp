@@ -83,7 +83,10 @@ import {
   withoutParentheses,
 } from "../ast-utils.js";
 import { boolLiteral } from "../semantic/declared-en-eno.js";
-import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
+import {
+  inputDefaultValue,
+  isInputDefaultFunction,
+} from "../semantic/lower-input-defaults.js";
 import type {
   FunctionBlockSymbol,
   SymbolTables,
@@ -1811,6 +1814,8 @@ export class CodeGenerator {
 
   /** UPPER(names) the current scope declares in VAR_EXTERNAL blocks. */
   private scopeExternalNames: Set<string> = new Set();
+  /** Those the METHOD or FUNCTION being generated declares itself. */
+  private stackExternalNames: Set<string> = new Set();
 
   /** Map of variable name (upper case) → referenceKind ("ref_to" | "reference_to"
    *  | "pointer_to") for current scope. Only reference/pointer vars are present;
@@ -7176,12 +7181,13 @@ export class CodeGenerator {
     );
 
     // Declare return variable if method has return type
+    const returned = inputDefaultValue(method);
     if (method.returnType) {
-      const resultType = this.mapTypeRefToCpp(method.returnType);
-      this.emit(
-        `    ${resultType} ${method.name}_result${this.resultInit(method.returnType, resultType, method.resultDefault)};`,
-      );
-      if (method.returnType !== undefined) {
+      if (returned === undefined) {
+        const resultType = this.mapTypeRefToCpp(method.returnType);
+        this.emit(
+          `    ${resultType} ${method.name}_result${this.resultInit(method.returnType, resultType, method.resultDefault)};`,
+        );
         this.emitResultFbInit(method.returnType, `${method.name}_result`);
       }
       this.currentFunctionName = method.name;
@@ -7205,7 +7211,7 @@ export class CodeGenerator {
     this.emitSubrangeInputChecks(method.varBlocks);
 
     // Generate body
-    if (method.body.length > 0) {
+    if (returned === undefined && method.body.length > 0) {
       this.generateStatements(method.body);
     }
     restoreExternals();
@@ -7213,7 +7219,9 @@ export class CodeGenerator {
 
     // Return if method has return type
     if (method.returnType) {
-      this.emit(`    return ${method.name}_result;`);
+      this.emit(
+        `    return ${returned !== undefined ? this.localCppName(returned) : `${method.name}_result`};`,
+      );
       this.currentFunctionName = undefined;
     }
 
@@ -8194,11 +8202,14 @@ export class CodeGenerator {
       const savedReferenceScope = this.currentReferenceScope;
       this.currentReferenceScope = functionReferenceScope(func.name);
       try {
+        const returned = inputDefaultValue(func);
         if (returnType !== undefined) {
-          this.emit(
-            `    ${retType} ${funcName}_result${this.resultInit(returnType, retType, func.resultDefault)};`,
-          );
-          this.emitResultFbInit(returnType, `${funcName}_result`);
+          if (returned === undefined) {
+            this.emit(
+              `    ${retType} ${funcName}_result${this.resultInit(returnType, retType, func.resultDefault)};`,
+            );
+            this.emitResultFbInit(returnType, `${funcName}_result`);
+          }
           this.currentFunctionName = func.name;
           this.currentFunctionResultType = returnType.name;
           this.currentFunctionResult = returnType;
@@ -8229,7 +8240,9 @@ export class CodeGenerator {
         const outputs = this.emitLocalsAndOutputs(func.varBlocks);
         this.emitSubrangeInputChecks(func.varBlocks);
 
-        if (func.body.length > 0) {
+        if (returned !== undefined) {
+          this.emit(`    return ${this.localCppName(returned)};`);
+        } else if (func.body.length > 0) {
           this.generateStatements(func.body);
         } else if (this.options.sourceComments) {
           this.emit("    // Empty function body");
@@ -8239,7 +8252,7 @@ export class CodeGenerator {
         this.programExternals = new Set();
         this.compositeExternals = new Set();
         this.currentFunctionName = undefined;
-        if (returnType !== undefined) {
+        if (returnType !== undefined && returned === undefined) {
           this.emit(`    return ${funcName}_result;`);
         }
       } finally {
@@ -17958,7 +17971,10 @@ export class CodeGenerator {
       } else {
         // Check for member name collision mangling (SENSOR SENSOR → SENSOR SENSOR_)
         const memberMangled = this.memberMangledNames.get(nameUpper);
-        if (memberMangled) {
+        if (
+          memberMangled !== undefined &&
+          !this.isExternalHiddenByOwnMember(nameUpper)
+        ) {
           result = memberMangled;
         } else {
           result = this.resolveVariableBaseName(expr.name);
@@ -27223,6 +27239,12 @@ export class CodeGenerator {
         .flatMap((b) => b.declarations.flatMap((d) => d.names))
         .map((n) => n.toUpperCase()),
     );
+    this.stackExternalNames = new Set(
+      stackBlocks
+        .filter((b) => b.blockType === "VAR_EXTERNAL")
+        .flatMap((b) => b.declarations.flatMap((d) => d.names))
+        .map((n) => n.toUpperCase()),
+    );
     // A method's own variable of an FB VAR_EXTERNAL's name is that variable there.
     for (const block of stackBlocks) {
       if (block.blockType === "VAR_EXTERNAL") continue;
@@ -27339,6 +27361,7 @@ export class CodeGenerator {
     this.scopeInOutRefs = new Set();
     this.scopeInOutNames = new Set();
     this.stackLocals = new Set();
+    this.stackExternalNames = new Set();
   }
 
   /**
@@ -30063,7 +30086,8 @@ export class CodeGenerator {
     if (
       this.isGlobalHiddenByMemberFunction(upper) ||
       this.isGlobalHiddenByRenamedMember(upper) ||
-      this.isExternalHiddenByInheritedMember(upper)
+      this.isExternalHiddenByInheritedMember(upper) ||
+      this.isExternalHiddenByOwnMember(upper)
     ) {
       const ns = this.projectModel
         ? getProjectNamespace(this.projectModel)
@@ -30110,6 +30134,22 @@ export class CodeGenerator {
       !this.programExternals.has(upper) &&
       (this.inheritsOwnMember(upper) ||
         this.inheritedMemberTypeName(upper) !== undefined) &&
+      this.isNamespaceGlobal(upper)
+    );
+  }
+
+  /** The global of a METHOD's VAR_EXTERNAL whose name a variable of its block or PROGRAM has too. */
+  private isExternalHiddenByOwnMember(upper: string): boolean {
+    return (
+      this.stackExternalNames.has(upper) &&
+      !this.programExternals.has(upper) &&
+      this.currentFBVarBlocks.some(
+        (b) =>
+          b.blockType !== "VAR_EXTERNAL" &&
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+      ) &&
       this.isNamespaceGlobal(upper)
     );
   }
