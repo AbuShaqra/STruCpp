@@ -165,7 +165,7 @@ export interface LibraryVarType {
    * 224 function blocks, 7,639 leaves — it is currently emitted zero times.
    */
   cppName?: string;
-  /** The declaring block was `VAR CONSTANT`, or the parameter `VAR_IN_OUT CONSTANT`: read-only. */
+  /** The declaring block was `VAR CONSTANT`, or the parameter `VAR_INPUT CONSTANT` or `VAR_IN_OUT CONSTANT`: read-only. */
   readOnly?: true;
   /**
    * An integer `VAR CONSTANT`'s value, when its initial value folds to one (a

@@ -2068,7 +2068,7 @@ function buildFBEntry(
             const cppName =
               ctx === undefined ? n : mangledMemberName(n, d.type.name, ctx);
             if (cppName !== n) entry.cppName = cppName;
-            if (blockType === "VAR_IN_OUT" && b.isConstant === true) {
+            if (blockType !== "VAR_OUTPUT" && b.isConstant === true) {
               entry.readOnly = true;
             }
             return entry;

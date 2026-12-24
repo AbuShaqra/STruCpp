@@ -355,6 +355,17 @@ export function constantLookupOf(
         : upper;
     },
     withoutNamespace,
+    enumDefault: (name, at) => enumStartValue(name, at, ast),
+    typeDefault: (name) => {
+      let upper = name.toUpperCase();
+      for (let depth = 0; depth < 32; depth++) {
+        const type = typeNamed(ast, upper);
+        if (type?.defaultValue !== undefined) return type.defaultValue;
+        if (type?.definition.kind !== "TypeReference") return undefined;
+        upper = type.definition.name.toUpperCase();
+      }
+      return undefined;
+    },
     stringLength: (type) => {
       let current: TypeReference | undefined = type;
       for (let depth = 0; depth < 32 && current !== undefined; depth++) {
@@ -369,4 +380,44 @@ export function constantLookupOf(
     },
     enumMember: (type, member) => enumMemberValue(type, member, ast, input),
   };
+}
+
+/** The TYPE's default of enumeration `name`, through aliases, else its first value. */
+function enumStartValue(
+  name: string,
+  at: Expression,
+  ast: CompilationUnit,
+): Expression | undefined {
+  let upper = name.toUpperCase();
+  let given: Expression | undefined;
+  for (let depth = 0; depth < 32; depth++) {
+    const type = typeNamed(ast, upper);
+    if (type === undefined) return undefined;
+    given ??= type.defaultValue;
+    const { definition } = type;
+    if (definition.kind === "TypeReference") {
+      upper = definition.name.toUpperCase();
+      continue;
+    }
+    if (definition.kind !== "EnumDefinition") return undefined;
+    const written = given?.kind === "VariableExpression" ? given.name : "";
+    const member =
+      given === undefined
+        ? definition.members[0]
+        : definition.members.find(
+            (m) => m.name.toUpperCase() === written.toUpperCase(),
+          );
+    // `E.B`, or a number: as it is written
+    if (member === undefined) return given;
+    return {
+      kind: "VariableExpression",
+      sourceSpan: at.sourceSpan,
+      name: type.name,
+      subscripts: [],
+      fieldAccess: [member.name],
+      isDereference: false,
+      accessChain: [{ kind: "field", name: member.name }],
+    };
+  }
+  return undefined;
 }

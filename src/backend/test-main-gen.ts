@@ -137,6 +137,8 @@ export interface TestMainGenOptions {
   libraryArchives?: StlibArchive[];
   /** The source analysis' symbol tables: a library base resolves in its archive's library. */
   symbolTables?: SymbolTables;
+  /** Given each warning of the test files' code generation. */
+  onWarning?: (warning: CompileError) => void;
   /**
    * Known functions for mock dispatch generation.
    * @deprecated Use `ast` instead for correct type resolution.
@@ -557,17 +559,26 @@ function emitTestMain(
   lines.push("}");
   lines.push("");
 
+  const located =
+    (severity: "error" | "warning") =>
+    (e: {
+      message: string;
+      line?: number;
+      column?: number;
+      file?: string;
+    }): CompileError => ({
+      message: e.message,
+      line: e.line ?? 0,
+      column: e.column ?? 0,
+      severity,
+      ...(e.file !== undefined ? { file: e.file } : {}),
+    });
+  for (const w of testCodegen.collectedWarnings()) {
+    options.onWarning?.(located("warning")(w));
+  }
   const errors = testCodegen.collectedErrors();
   if (errors.length > 0) {
-    throw new TestMainCodegenError(
-      errors.map((e) => ({
-        message: e.message,
-        line: e.line ?? 0,
-        column: e.column ?? 0,
-        severity: "error",
-        ...(e.file !== undefined ? { file: e.file } : {}),
-      })),
-    );
+    throw new TestMainCodegenError(errors.map(located("error")));
   }
 
   // A test's own names may be C macros too (`INT_MAX`)
@@ -1113,10 +1124,10 @@ class TestFunctionGenerator {
           return `${paramType} /*${paramName}*/`;
         })
         .join(", ");
-      const value = this.testCodegen.emitInitializer(
+      const value = this.testCodegen.emitMockedResult(
         stmt.returnValue,
         sig.returnType,
-        astFunc.returnType.name,
+        astFunc,
       );
       // Static: the replacement is a function pointer, which captures nothing
       lines.push(

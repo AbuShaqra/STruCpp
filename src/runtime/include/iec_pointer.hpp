@@ -1717,6 +1717,12 @@ inline bool query_interface(const IEC_ITF<I>& source,
     dest = *target;
     return true;
 }
+/** Into what a REFERENCE TO an interface refers to; an unbound one faults, as in a store. */
+template<typename I, typename J>
+inline bool query_interface(const IEC_ITF<I>& source,
+                            const IEC_REFERENCE_TO<IEC_ITF<J>>& dest) {
+    return query_interface(source, dest.target());
+}
 
 namespace detail {
 /** The instance's address as `P`, or nullptr for a NULL source. */

@@ -72,6 +72,7 @@ import type { CompileError, SourceSpan } from "../types.js";
 import {
   describeInlineType,
   displayInlineTypes,
+  settleTestInlineMembers,
 } from "../frontend/lower-inline-types.js";
 import { respellClashRenames } from "../library/clash-renames.js";
 import {
@@ -5142,7 +5143,7 @@ export class SemanticAnalyzer {
       );
     };
     for (const stmt of stmts) {
-      if (stmt.kind === "AssignmentStatement") {
+      if (stmt.kind === "AssignmentStatement" && stmt.givesInput !== true) {
         const target = stmt.target;
         if (target.kind === "VariableExpression") {
           // `m.k`, `THIS^.kb`, `SUPER^.kb` (`Main.k` is refused with the PROGRAM's reach)
@@ -12183,6 +12184,7 @@ export class SemanticAnalyzer {
     this.warnings = [];
     this.testInternalAccess = true;
     this.testFileDialect = testFile.dialect;
+    if (sourceAst !== undefined) settleTestInlineMembers(testFile, sourceAst);
     this.testFileSource =
       testFile.source !== undefined
         ? { file: testFile.fileName, text: testFile.source }

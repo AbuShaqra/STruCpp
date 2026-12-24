@@ -1644,6 +1644,7 @@ function runTestMode(options: CLIOptions): void {
       pous,
       isTestBuild: true,
       fbInit,
+      onWarning: (w): void => printDiagnostics([w], testSources, "warn"),
     };
   if (result.ast) {
     testMainOpts.ast = result.ast;
