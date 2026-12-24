@@ -54,6 +54,15 @@ interface ErrorHooks {
   SAVE_ERROR(error: IRecognitionException): IRecognitionException;
 }
 
+/** PUBLIC, PRIVATE or PROTECTED; INTERNAL is no keyword. */
+function isAccessSpecifier(type: TokenType): boolean {
+  return (
+    type === tokens.PUBLIC ||
+    type === tokens.PRIVATE ||
+    type === tokens.PROTECTED
+  );
+}
+
 /**
  * STruC++ Parser for IEC 61131-3 Structured Text.
  *
@@ -2005,32 +2014,29 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Lookahead helper to detect if next token starts a VAR block.
+   * A VAR section qualifier next: CONSTANT, RETAIN, ..., or an access
+   * specifier. One that a declaration follows on is a name: `VAR Public : INT;`.
    */
-  /** A VAR section qualifier next: CONSTANT, RETAIN, ..., or an access specifier. */
   private isVarQualifierAhead(): boolean {
     const t = this.LA(1).tokenType;
     if (
       t === tokens.CONSTANT ||
       t === tokens.RETAIN ||
       t === tokens.NON_RETAIN ||
-      t === tokens.PERSISTENT ||
-      t === tokens.PUBLIC ||
-      t === tokens.PRIVATE ||
-      t === tokens.PROTECTED
+      t === tokens.PERSISTENT
     ) {
       return true;
     }
     const next = this.LA(2).tokenType;
     return (
-      t === tokens.Identifier &&
-      this.LA(1).image.toUpperCase() === "INTERNAL" &&
+      (isAccessSpecifier(t) || this.isWord(this.LA(1), "INTERNAL")) &&
       next !== tokens.Colon &&
       next !== tokens.Comma &&
       next !== tokens.AT
     );
   }
 
+  /** Lookahead helper to detect if next token starts a VAR block. */
   private isVarBlockAhead(): boolean {
     const t = this.LA(1).tokenType;
     return (
@@ -2418,11 +2424,15 @@ export class STParser extends CstParser {
    * ACTION starts a declaration when a name follows (`ACTION Name`; the name may
    * itself be a contextual keyword such as Set or On). The top-level form
    * `ACTION Owner.Name` also needs the dot. Anything else (`action := 1`,
-   * `action.x`) is the identifier `action`.
+   * `action.x`) is the identifier `action`. An access specifier is read as the
+   * name, which refuses it there.
    */
   private isActionDeclarationAhead(topLevel: boolean): boolean {
     if (this.LA(1).tokenType !== tokens.ACTION) return false;
-    if (!this.isIdentifierOrKeywordToken(this.LA(2).tokenType)) return false;
+    const name = this.LA(2).tokenType;
+    if (!this.isIdentifierOrKeywordToken(name) && !isAccessSpecifier(name)) {
+      return false;
+    }
     return topLevel ? this.LA(3).tokenType === tokens.Dot : true;
   }
 
