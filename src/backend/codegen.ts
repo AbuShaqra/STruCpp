@@ -13101,10 +13101,21 @@ export class CodeGenerator {
     return out;
   }
 
-  /** An argument that is an ARRAY result a VAR_INPUT ARRAY[*] views (set by the type checker). */
+  /** A list given to an ARRAY[*] parameter: an array from 0 of its own, which lives while the call runs. */
+  private viewedList(list: ArrayLiteralExpression): string {
+    const { type, sizes } = list.viewedAs!;
+    const plain = { ...list };
+    delete plain.viewedAs;
+    const view = this.typeInBody(type);
+    return `strucpp::iec_viewed_result(strucpp::viewed_array_t<${view}, ${sizes.join(", ")}>${this.generateExpression(plain)})`;
+  }
+
+  /** An argument that is an ARRAY result or a list a VAR_INPUT ARRAY[*] views (set by the type checker). */
   private isViewedResult(arg: Argument): boolean {
-    let value = arg.value;
-    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    const value = withoutParentheses(arg.value);
+    if (value.kind === "ArrayLiteralExpression") {
+      return value.viewedAs !== undefined;
+    }
     return (
       (value.kind === "FunctionCallExpression" ||
         value.kind === "MethodCallExpression") &&
@@ -13233,7 +13244,7 @@ export class CodeGenerator {
   }
 
   /** The C++ type of `type` inside a body, whose variables may hide its names. */
-  private typeInBody(type: TypeReference): string {
+  private typeInBody(type: TypeShape): string {
     const saved = this.hiddenTypeNames;
     const names = new Set([...saved, ...this.currentScopeVarTypes.keys()]);
     const own = this.currentFBName ?? this.currentProgramName;
@@ -15385,6 +15396,7 @@ export class CodeGenerator {
         return `strucpp::iec_new<${cppType}>(${init})`;
       }
       case "ArrayLiteralExpression": {
+        if (expr.viewedAs !== undefined) return this.viewedList(expr);
         const itf = this.interfaceLists.get(expr);
         const elements = expr.elements.map((e) => {
           if (itf === undefined) return this.listElement(e);

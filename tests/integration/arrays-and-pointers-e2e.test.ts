@@ -263,7 +263,93 @@ bi[1] := 16; arr := GA(ADR(bi))^; r[6] := arr[1]; r[7] := SUM(GA(ADR(bi))^); GA(
   },
 ];
 
+const VIEWED_LISTS: Case[] = [
+  {
+    name: "a list given to an ARRAY[*] parameter",
+    archived: true,
+    library: `TYPE AR : ARRAY[0..1] OF INT; MI : INT; EN : (E0, E1); ST : STRUCT x : INT; END_STRUCT; END_TYPE
+FUNCTION FA : DINT
+VAR_INPUT a : ARRAY[*] OF INT; k : INT; END_VAR
+VAR j : DINT; END_VAR
+FOR j := LOWER_BOUND(a, 1) TO UPPER_BOUND(a, 1) DO FA := FA * 10 + a[j]; END_FOR
+FA := FA + k * 1000;
+END_FUNCTION
+FUNCTION F2 : INT
+VAR_INPUT a : ARRAY[*, *] OF INT; END_VAR
+F2 := a[0, 0] + a[0, 1] * 10 + a[1, 0] * 100 + a[1, 1] * 1000;
+END_FUNCTION
+FUNCTION F3 : INT
+VAR_INPUT a : ARRAY[*, *, *] OF INT; END_VAR
+F3 := a[0, 1, 0] * 10 + a[1, 0, 0];
+END_FUNCTION
+FUNCTION FS : INT
+VAR_INPUT a : ARRAY[*] OF STRING(5); END_VAR
+FS := LEN(a[1]);
+END_FUNCTION
+FUNCTION FE : INT
+VAR_INPUT a : ARRAY[*] OF EN; END_VAR
+FE := a[1];
+END_FUNCTION
+FUNCTION FM : INT
+VAR_INPUT a : ARRAY[*] OF MI; END_VAR
+FM := a[1];
+END_FUNCTION
+FUNCTION FR : INT
+VAR_INPUT a : ARRAY[*] OF AR; END_VAR
+FR := a[1][0];
+END_FUNCTION
+FUNCTION FP : INT
+VAR_INPUT a : ARRAY[*] OF POINTER TO INT; END_VAR
+FP := a[1]^;
+END_FUNCTION
+FUNCTION FX : INT
+VAR_INPUT a : ARRAY[*] OF ST; END_VAR
+FX := a[1].x;
+END_FUNCTION
+FUNCTION NX : INT
+VAR_IN_OUT c : INT; END_VAR
+c := c + 1; NX := c;
+END_FUNCTION
+FUNCTION FO : INT
+VAR_INPUT k : INT; a : ARRAY[*] OF INT; m : INT; END_VAR
+FO := k * 1000 + a[0] * 100 + a[1] * 10 + m;
+END_FUNCTION
+FUNCTION_BLOCK BM
+METHOD M : INT
+VAR_INPUT a : ARRAY[*] OF INT; END_VAR
+M := a[1];
+END_METHOD
+METHOD N : INT
+N := M([1, 8]);
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+    declarations: "i : INT := 3; k : INT; b : BM; s1, s2 : ST;",
+    body: `r[0] := FA([1, i], 1); r[1] := FA(k := 2, a := [i + 1, 2, 5]); r[2] := F2([[1, 2], [3, 4]]); r[3] := F3([[[1], [2]], [[3], [4]]]); r[4] := FS(['a', 'bcd']);
+r[5] := FE([E0, E1]); r[6] := FM([1, 6]); r[7] := FR([[1, 2], [3, 4]]); r[8] := FP([ADR(k), ADR(i)]); s2.x := 9; r[9] := FX([s1, s2]);
+r[10] := FO(NX(k), [NX(k), NX(k)], NX(k)); r[11] := b.M([1, 7]); r[12] := b.N(); r[13] := b.M(a := [1, 9]); r[14] := FA([3(7)], 0);`,
+    expected: "1013 2425 4321 23 3 1 6 3 3 9 1234 7 8 9 777",
+  },
+  {
+    name: "a list of rows given to a VAR_IN_OUT CONSTANT ARRAY[*, *]",
+    library: `FUNCTION FC : INT
+VAR_IN_OUT CONSTANT a : ARRAY[*, *] OF INT; END_VAR
+FC := a[0, 0] + a[1, 1] * 10;
+END_FUNCTION
+FUNCTION_BLOCK BC
+VAR_IN_OUT CONSTANT a : ARRAY[*, *] OF INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := a[1, 0];
+END_FUNCTION_BLOCK
+`,
+    declarations: "f : BC;",
+    body: `r[0] := FC([[1, 2], [3, 4]]); f(a := [[1, 2], [3, 4]]); r[1] := f.o;`,
+    expected: "41 3",
+  },
+];
+
 const CASES: Case[] = [
+  ...VIEWED_LISTS,
   ...FOR_POINTER_ALIAS,
   ...ADDRESS_SUMS,
   ...SAME_ARRAYS,
@@ -375,6 +461,41 @@ FV := p^;
 END_FUNCTION
 PROGRAM Main
 VAR p : POINTER TO S; i : INT; arr : ARRAY[0..3] OF INT; pai : POINTER TO ARRAY[0..1] OF INT; g : BOOL; END_VAR
+${statement}
+END_PROGRAM
+`),
+    ).toEqual([message]);
+  });
+
+  it.each([
+    [
+      "i := F1([]);",
+      "VAR_INPUT 'a' cannot take this array literal: an ARRAY[*] parameter has no fixed bounds; store the values in an array variable first",
+    ],
+    ["i := F1(['a', 1]);", "Cannot assign STRING to INT"],
+    [
+      "i := F1([[1], 2]);",
+      "Cannot assign an ARRAY literal to a scalar element of VAR_INPUT 'a'",
+    ],
+    ...["[1, 2, 3, 4]", "[[1, 2], [3]]", "[[1, 2], 3]", "[[], []]"].map(
+      (list) => [
+        `i := F2(${list});`,
+        "VAR_INPUT 'a' cannot take this array literal: 2 dimensions without fixed bounds need one list per row, all of one length",
+      ],
+    ),
+    ["i := F2([[1, 2], [3, 'a']]);", "Cannot assign STRING to INT"],
+  ])("refuses the list in %s", (statement, message) => {
+    expect(
+      diagnostics(`FUNCTION F1 : INT
+VAR_INPUT a : ARRAY[*] OF INT; END_VAR
+F1 := a[0];
+END_FUNCTION
+FUNCTION F2 : INT
+VAR_INPUT a : ARRAY[*, *] OF INT; END_VAR
+F2 := a[0, 0];
+END_FUNCTION
+PROGRAM Main
+VAR i : INT; END_VAR
 ${statement}
 END_PROGRAM
 `),

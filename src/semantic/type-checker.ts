@@ -17645,8 +17645,9 @@ export class TypeChecker {
   }
 
   /**
-   * A VAR_INPUT ARRAY[*] is a view of the caller's array: an array literal or
-   * a call result (`F([1, 2])`, `F(Mk())`) is no array it can refer to.
+   * A VAR_INPUT ARRAY[*] is a view of the caller's array: a literal or an
+   * ARRAY result of its rank and element is held for the call, another call
+   * result is no array it can refer to.
    */
   private refuseValueViewArguments(
     expr: FunctionCallExpression,
@@ -17697,6 +17698,14 @@ export class TypeChecker {
         this.viewableResult(input.type, value, scope)
       ) {
         value.viewedResult = true;
+        continue;
+      }
+      // A list of its own bounds, held while the call runs
+      if (
+        value.kind === "ArrayLiteralExpression" &&
+        (input.type.referenceKind ?? "none") === "none"
+      ) {
+        this.validateReadOnlyArrayLiteral(input, value, scope);
         continue;
       }
       // A library's archive keeps no spelling: as the call writes the name
@@ -28754,24 +28763,42 @@ export class TypeChecker {
     this.validateLibraryInOutTemp(input, value, scope);
   }
 
-  /** Validate an array literal passed to a read-only in-out: its shape and elements. */
+  /** Validate an array literal passed to a read-only in-out or a VAR_INPUT ARRAY[*]: its shape and elements. */
   private validateReadOnlyArrayLiteral(
     input: CallInput,
     list: ArrayLiteralExpression,
     scope: Scope,
   ): void {
+    const what = `${input.inOut ? "VAR_IN_OUT" : "VAR_INPUT"} '${input.name}'`;
     const validate = (type: AccessType, lst: ArrayLiteralExpression): void => {
       const shape = this.bindingShapeOf(type);
       if (shape?.kind !== "array") return;
       const span = lst.sourceSpan;
+      // The extents of the array an ARRAY[*] refers to
+      let sizes: number[] | undefined;
       if (shape.dims === undefined) {
+        sizes = literalExtents(lst, shape.rank);
         if (
-          lst.elements.length === 0 ||
+          lst.elements.length > 0 &&
+          lst.fill !== true &&
+          lst.fillRest === undefined &&
+          sizes === undefined
+        ) {
+          this.addError(
+            `${what} cannot take this array literal: ${shape.rank} dimensions without fixed bounds need one list per row, all of one length`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+          return;
+        }
+        if (
+          sizes === undefined ||
           lst.fill === true ||
           lst.fillRest !== undefined
         ) {
           this.addError(
-            `VAR_IN_OUT '${input.name}' cannot take this array literal: an ARRAY[*] parameter has no fixed bounds; store the values in an array variable first`,
+            `${what} cannot take this array literal: an ARRAY[*] parameter has no fixed bounds; store the values in an array variable first`,
             span.startLine,
             span.startCol,
             span.file,
@@ -28787,7 +28814,7 @@ export class TypeChecker {
           lst.elements.length > capacity
         ) {
           this.addError(
-            `VAR_IN_OUT '${input.name}' cannot take an array literal with ${lst.elements.length} elements: the parameter has ${capacity}`,
+            `${what} cannot take an array literal with ${lst.elements.length} elements: the parameter has ${capacity}`,
             span.startLine,
             span.startCol,
             span.file,
@@ -28844,14 +28871,26 @@ export class TypeChecker {
         };
         this.validateAssignment(targetType, valueType, target, e);
       };
-      for (const e of lst.elements) {
+      let elements: Expression[] = lst.elements;
+      if (sizes !== undefined) {
+        // A VAR_IN_OUT of one dimension has a variable of its own
+        if (!input.inOut || sizes.length > 1) {
+          lst.viewedAs = { type: input.type, sizes };
+        }
+        for (let d = 1; d < sizes.length; d++) {
+          elements = elements.flatMap(
+            (row) => (row as ArrayLiteralExpression).elements,
+          );
+        }
+      }
+      for (const e of elements) {
         if (e.kind === "ArrayLiteralExpression") {
           if (nestedType !== undefined) {
             validate(nestedType, e);
           } else {
             const es = e.sourceSpan;
             this.addError(
-              `Cannot assign an ARRAY literal to a scalar element of VAR_IN_OUT '${input.name}'`,
+              `Cannot assign an ARRAY literal to a scalar element of ${what}`,
               es.startLine,
               es.startCol,
               es.file,
@@ -42479,6 +42518,26 @@ function takesAddress(expr: Expression): boolean {
     }
   });
   return found;
+}
+
+/** The length of `list` in each of `rank` dimensions, one nested list per row; undefined when rows are missing, empty or of different lengths. */
+function literalExtents(
+  list: ArrayLiteralExpression,
+  rank: number,
+): number[] | undefined {
+  if (list.elements.length === 0) return undefined;
+  if (rank === 1) return [list.elements.length];
+  let row: number[] | undefined;
+  for (const e of list.elements) {
+    if (e.kind !== "ArrayLiteralExpression") return undefined;
+    const sizes = literalExtents(e, rank - 1);
+    if (sizes === undefined) return undefined;
+    if (row !== undefined && row.some((n, i) => n !== sizes[i])) {
+      return undefined;
+    }
+    row = sizes;
+  }
+  return [list.elements.length, ...row!];
 }
 
 /** `expr` without its enclosing parentheses, at any depth. */
