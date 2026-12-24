@@ -9192,6 +9192,20 @@ export class SemanticAnalyzer {
       const kind = typeRef.referenceKind === "ref_to" ? "REF_TO" : "POINTER TO";
       message = `${kind} ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
     } else if (
+      typeRef.elementTypeName !== undefined &&
+      (typeRef.elementReferenceChain?.length ?? 0) > 0 &&
+      // One written in place is refused where it is written
+      this.symbolTables.lookupType(typeRef.elementTypeName)?.declaration
+        ?.inlineElement === undefined &&
+      vlaAlias(typeRef.elementTypeName)
+    ) {
+      // `ARRAY[0..1] OF POINTER TO T`, T an ARRAY[*]
+      const kind =
+        typeRef.elementReferenceChain?.at(-1) === "ref_to"
+          ? "REF_TO"
+          : "POINTER TO";
+      message = `${kind} ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
+    } else if (
       (typeRef.referenceKind ?? "none") === "none" &&
       typeRef.arrayDimensions === undefined &&
       typeRef.referenceChain === undefined &&
@@ -10544,8 +10558,7 @@ export class SemanticAnalyzer {
       | TypeDeclaration
       | FunctionBlockDeclaration
       | ProgramDeclaration
-      | undefined =>
-      types.get(name) ?? blocks.get(name);
+      | undefined => types.get(name) ?? blocks.get(name);
     const held = (type: {
       name: string;
       referenceKind?: string;
@@ -10584,8 +10597,7 @@ export class SemanticAnalyzer {
             .filter((b) => kinds.includes(b.blockType) && b.isStatic !== true)
             .flatMap((b) => heldBy(b.declarations));
         return [
-          ...(fb.kind === "FunctionBlockDeclaration" &&
-          fb.extends !== undefined
+          ...(fb.kind === "FunctionBlockDeclaration" && fb.extends !== undefined
             ? [{ type: fb.extends.toUpperCase(), via: " EXTENDS" }]
             : []),
           ...members(fb.varBlocks, ["VAR", "VAR_INPUT", "VAR_OUTPUT"]),

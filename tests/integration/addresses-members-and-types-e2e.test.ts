@@ -580,3 +580,62 @@ FUNCTION F : E VAR r : INT; END_VAR ${loop("F")} END_FUNCTION`,
     expect(run(program("e1 : E;", loop("e1"), E), "twincat")).toBe("3");
   });
 });
+
+describe("an ARRAY of pointers to an ARRAY[*]", () => {
+  const TV = "TYPE TV : ARRAY[*] OF INT; END_TYPE\nTYPE TW : TV; END_TYPE";
+  const text = (kind: string, where: string): string =>
+    `${kind} ARRAY[*] is not supported in ${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
+  it("is refused as a pointer to one is", () => {
+    for (const type of ["TV", "TW"]) {
+      expect(
+        errorsOf(
+          program(
+            `p : ARRAY[0..1] OF POINTER TO ${type};`,
+            "r := p[0]^[1];",
+            TV,
+          ),
+        ),
+      ).toBe(text("POINTER TO", "PROGRAM 'MAIN'"));
+      expect(
+        errorsOf(
+          program(`p : ARRAY[0..1] OF REF_TO ${type};`, "r := p[0]^[1];", TV),
+          "iec-3",
+        ),
+      ).toBe(text("REF_TO", "PROGRAM 'MAIN'"));
+    }
+    expect(
+      errorsOf(
+        program(
+          "s1 : S;",
+          "",
+          `${TV}\nTYPE S : STRUCT p : ARRAY[0..1] OF POINTER TO TV; END_STRUCT END_TYPE`,
+        ),
+      ),
+    ).toBe(text("POINTER TO", "STRUCT 'S'"));
+    expect(
+      errorsOf(
+        program(
+          "",
+          "",
+          `${TV}\nVAR_GLOBAL p : ARRAY[0..1] OF POINTER TO TV; END_VAR`,
+        ),
+      ),
+    ).toBe(text("POINTER TO", "VAR_GLOBAL"));
+    expect(
+      errorsOf(
+        program("p : ARRAY[0..1] OF POINTER TO TV;", "r := p[0]^[1];"),
+        "default",
+        [library("VlaLib", TV, "default")],
+      ),
+    ).toBe(text("POINTER TO", "PROGRAM 'MAIN'"));
+  });
+
+  it.skipIf(!hasGpp)("works with fixed bounds", () => {
+    const source = program(
+      "a : TR := [4, 5]; p : ARRAY[0..1] OF POINTER TO TR;",
+      "p[0] := ADR(a); r := p[0]^[1];",
+      "TYPE TR : ARRAY[0..1] OF INT; END_TYPE",
+    );
+    expect(run(source)).toBe("5");
+  });
+});
