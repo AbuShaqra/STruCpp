@@ -1710,6 +1710,72 @@ END_PROGRAM
   },
 ];
 
+/** Lists of structure initializers for STRUCT fields of a library's ARRAY types. */
+const FIELD_LISTS: Case[] = [
+  {
+    name: "a list for a library's ARRAY type",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE E : (P1, P2); T : STRUCT e : E; END_STRUCT; TT : ARRAY[0..1] OF T;
+END_TYPE
+`,
+    },
+    program: `
+TYPE X : STRUCT v : TT := [2((e := P2))]; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR x : X; r : INT; END_VAR
+r := TO_INT(x.v[1].e);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "1",
+  },
+  {
+    name: "the same in a second library",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE E : (P1, P2); T : STRUCT e : E; END_STRUCT; TT : ARRAY[0..1] OF T;
+END_TYPE
+`,
+      LB: `
+TYPE X : STRUCT v : TT := [2((e := P2))]; END_STRUCT;
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR x : X; r : INT; END_VAR
+r := TO_INT(x.v[1].e);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "1",
+  },
+  {
+    name: "through aliases and two dimensions",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE E : (P1, P2); T : STRUCT e : E; x : INT; END_STRUCT; TT : ARRAY[0..1] OF T; T2 : T; TA : TT; T3 : ARRAY[0..1, 0..1] OF T2;
+END_TYPE
+`,
+    },
+    program: `
+TYPE U : TA; X : STRUCT v : U := [(e := P2, x := 4), (x := 5)]; w : T3 := [4((e := P2))]; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR x : X; r : INT; END_VAR
+r := TO_INT(x.v[0].e)*100 + x.v[1].x*10 + TO_INT(x.w[1,1].e);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "151",
+  },
+];
+
 const GROUPS: Array<[string, Case[]]> = [
   ["A constant of another library in a TYPE's default", LIBRARY_CONSTANTS],
   ["A TYPE's default where its constant's name is hidden", HIDDEN_CONSTANTS],
@@ -1717,6 +1783,7 @@ const GROUPS: Array<[string, Case[]]> = [
   ["A TYPE's default holding lists", LISTS],
   ["A TYPE named like a runtime name in a second library", RENAMED_TYPES],
   ["A result or input of a renamed enumeration's alias", RESULTS],
+  ["A list of structures in a STRUCT field", FIELD_LISTS],
 ];
 
 function optionsOf(set: DialectSet): {

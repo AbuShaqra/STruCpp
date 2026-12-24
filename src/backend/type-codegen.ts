@@ -512,8 +512,8 @@ export class TypeCodeGenerator {
       const def = this.typesByName.get(name.toUpperCase())?.definition;
       if (def?.kind === "ArrayDefinition") return def.elementType.name;
       // `libraryStruct` looks through a library's ARRAY types itself
-      if (def === undefined && this.options.libraryStruct?.(name)) return name;
-      if (def?.kind !== "TypeReference") return undefined;
+      if (def === undefined) return this.options.libraryStruct?.(name)?.cppName;
+      if (def.kind !== "TypeReference") return undefined;
       name = def.name;
     }
     return undefined;
