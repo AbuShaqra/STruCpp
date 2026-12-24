@@ -149,28 +149,55 @@ export function libraryConstantTable(
   const first = new Map<string, number | undefined | null>();
   const constantNames = new Set<string>();
   const recorded = new Set<string>();
-  const types = new Map<string, string>();
-  const declaredTypes = new Map<string, LibraryTypeEntry>();
-  for (const { manifest: m } of archives) {
-    for (const t of m.types ?? []) {
-      const upper = t.name.toUpperCase();
-      if (!declaredTypes.has(upper)) declaredTypes.set(upper, t);
+  const types = new Map<string, { name: string; archive: StlibArchive }>();
+  const byName = new Map(archives.map((a) => [a.manifest.name, a] as const));
+  /** The type `upper` names in `archive`: its own, a dependency's, or the only one of the name. */
+  const typeIn = (
+    archive: StlibArchive,
+    upper: string,
+  ): { entry: LibraryTypeEntry; archive: StlibArchive } | undefined => {
+    const find = (
+      a: StlibArchive,
+      matches: (t: LibraryTypeEntry) => boolean,
+    ): { entry: LibraryTypeEntry; archive: StlibArchive } | undefined => {
+      const entry = (a.manifest.types ?? []).find(matches);
+      return entry === undefined ? undefined : { entry, archive: a };
+    };
+    const emitted = (t: LibraryTypeEntry): boolean =>
+      (t.cppName ?? t.name).toUpperCase() === upper;
+    const named = (t: LibraryTypeEntry): boolean =>
+      t.name.toUpperCase() === upper;
+    const own = find(archive, emitted);
+    if (own !== undefined) return own;
+    for (const { name } of archive.dependencies ?? []) {
+      const dependency = byName.get(name);
+      const found = dependency && find(dependency, emitted);
+      if (found !== undefined) return found;
     }
-  }
+    const anywhere = archives.flatMap((a) => find(a, emitted) ?? []);
+    return (
+      find(archive, named) ?? (anywhere.length === 1 ? anywhere[0] : undefined)
+    );
+  };
   /** The type `name` stands for, through aliases and subranges. */
-  const standsFor = (
-    name: string,
-  ): Pick<LibraryConstant, "type" | "enumeration"> => {
-    let type = name;
+  const standsFor = (declared: {
+    name: string;
+    archive: StlibArchive;
+  }): Pick<LibraryConstant, "type" | "enumeration"> => {
+    let { name: type, archive } = declared;
     for (let i = 0; i < 32; i++) {
-      const entry = declaredTypes.get(type);
-      if (entry?.kind === "enum") return { type, enumeration: true };
-      if (entry?.kind !== "alias" || entry.baseType === undefined) break;
+      const found = typeIn(archive, type);
+      if (found === undefined) break;
+      const { entry } = found;
+      if (entry.kind === "enum") return { type, enumeration: true };
+      if (entry.kind !== "alias" || entry.baseType === undefined) break;
       type = entry.baseType.toUpperCase();
+      archive = found.archive;
     }
     return { type };
   };
-  for (const { manifest: m } of archives) {
+  for (const archive of archives) {
+    const m = archive.manifest;
     const constants = new Map<string, number | undefined>();
     for (const g of m.globals ?? []) {
       if (g.constant !== true) continue;
@@ -179,7 +206,9 @@ export function libraryConstantTable(
         const upper = written.toUpperCase();
         if (!constants.has(upper)) constants.set(upper, g.value);
         constantNames.add(upper);
-        if (!types.has(upper)) types.set(upper, g.type.toUpperCase());
+        if (!types.has(upper)) {
+          types.set(upper, { name: g.type.toUpperCase(), archive });
+        }
         if (g.value !== undefined) recorded.add(upper);
       }
     }

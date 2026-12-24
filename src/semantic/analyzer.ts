@@ -1312,6 +1312,29 @@ export class SemanticAnalyzer {
       }
     }
     if (owners.size === 0) return;
+    // A value a library's enumeration has too is its target's (settleEnumMember)
+    for (const sym of globalScope.getAllSymbols()) {
+      if (
+        sym.kind !== "type" ||
+        sym.resolvedType?.typeKind !== "enum" ||
+        !globalScope.definedByLibrary(sym.name)
+      ) {
+        continue;
+      }
+      const type = sym.resolvedType as EnumType;
+      for (const value of type.values) {
+        const owner = owners.get(value.toUpperCase());
+        if (
+          owner !== undefined &&
+          owner.toUpperCase() !== type.name.toUpperCase() &&
+          owner.toUpperCase() !== sym.name.toUpperCase()
+        ) {
+          owners.delete(value.toUpperCase());
+        }
+      }
+    }
+    /** Operands that may be the type itself: `SIZEOF(E1)`. */
+    const typeOperands = new Set<ASTNode>();
     const qualify = (
       roots: readonly ASTNode[],
       scope: Scope,
@@ -1319,16 +1342,20 @@ export class SemanticAnalyzer {
     ): void => {
       for (const root of roots) {
         walkAST(root, (node) => {
-          // Their operand may be the type itself
           if (
             node.kind === "FunctionCallExpression" &&
             /^(X?SIZEOF|__NEW)$/i.test(
               (node as FunctionCallExpression).functionName,
             )
           ) {
-            return false;
+            for (const arg of (node as FunctionCallExpression).arguments) {
+              typeOperands.add(arg.value);
+            }
+            return true;
           }
-          if (node.kind !== "VariableExpression") return true;
+          if (node.kind !== "VariableExpression" || typeOperands.has(node)) {
+            return true;
+          }
           const value = node as VariableExpression;
           const upper = value.name.toUpperCase();
           const owner = owners.get(upper);

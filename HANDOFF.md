@@ -504,7 +504,7 @@ This file is the summary; that file is the detail.
   (F200) an element of a constant ARRAY, or a STRUCT member, of an enumeration without a written value has the enumeration's default in bounds (`enumDefault`). (F201) `iec-3` and `--strict` refuse AND, OR, XOR, NOT, SHL, SHR, ROL and ROR of integers in bounds as in statements (`integerBitOperands`; an unsigned SHL stays accepted, as there).
   An FB_init argument for a REFERENCE TO input is checked as a call's (an expression was a g++ error, a literal bound a temporary), and the value of a PROPERTY is refused for every REFERENCE TO input. `__QUERYINTERFACE(q, g)` with a REFERENCE TO destination builds; a library records its `VAR_INPUT CONSTANT` (`readOnly`), read-only in a derived block.
   Not a bug: `c := p^` of another type warns where `c := i` is refused (`softenDereferencedStore`, on purpose); `STRING(Bb)` of a bare enumeration value is refused (pinned by `s21-item-127-names-constants`), `STRING(E.Bb)` works. A chain of 500 METHODs each calling the next overflows the compiler's stack. Test: `mocks-bounds-and-reference-inputs-e2e`.
-  Open from its review: (F235) in a test file, a value an inline and a declared enumeration share still takes the inline one in `ASSERT_EQ(e, Aa)`, `MOCK_FUNCTION F RETURNS Aa`, `SEL(..., Aa, Cc)`, a PROPERTY store, and where a library declares the enumeration.
+  Open from its review: (F235) in a test file, a value an inline and a declared enumeration share still takes the inline one in `ASSERT_EQ(e, Aa)`, `MOCK_FUNCTION F RETURNS Aa`, `SEL(..., Aa, Cc)`, a PROPERTY store, and where a library declares the enumeration. There `v := e1` of an INT v is refused too where a TYPE is named `E1` (`qualifyValuesNamedAsTypes` does not run on test files).
 - **Audit of `iec-3` (2026-12-23, asked for by the user):** every program of the unit and end-to-end tests (and a corpus of 6602) compiled as plain
   `iec-3` by the compiler before this work (`2536610`) and by the current one. It found two forms
   accepted without a switch, both now behind one: the keywords `ACTION`, `CONTINUE`, `ABSTRACT`, `FINAL`, `AND`, `OR`, `XOR`, `NOT` and `MOD` as names
@@ -2919,6 +2919,8 @@ what to do instead. Delete an entry once the trap itself is gone.
 
 ## Decisions in force (user)
 
+- **The default without a dialect flag stays the default feature set (user, 2026-12-24):** it does not move to `iec-3` or `iec-4`; the strict
+  rules are `--dialect iec-3`. Roadmap item S8 is dropped.
 - **A dialect switch only for a form Ed. 3 does not allow (user, 2026-12-23):** look the form up in the standard before adding one; what it allows
   works in every dialect, even where the compiler refused it.
 - **Vendor flavours are add-ons (user, 2026-12-20):** only `iec-3` and the default feature set are built-in

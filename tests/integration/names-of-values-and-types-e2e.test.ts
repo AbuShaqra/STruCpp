@@ -146,6 +146,40 @@ describe.skipIf(!hasGpp)("run", () => {
     }
   });
 
+  it("a value a library's enumeration has too is its target's", () => {
+    expect(
+      run(
+        `TYPE E2 : (b1 := 3, b2); END_TYPE
+FUNCTION_BLOCK B1 VAR x : INT; END_VAR END_FUNCTION_BLOCK
+`,
+        "e : L2; g : E2; a : ARRAY[0..4] OF INT;",
+        "e := b1; r[0] := e; IF e = b1 THEN r[1] := 1; END_IF g := b1; r[2] := g; r[3] := SIZEOF(a[b2]);",
+        [library("LA", "TYPE L2 : (b0, b1); END_TYPE")],
+      ),
+    ).toBe("1 1 3 2");
+  });
+
+  it("a constant's type is that of the library declaring it", () => {
+    const lx = library("LX", "TYPE TZ : BYTE; END_TYPE");
+    const ly = library(
+      "LY",
+      "TYPE TZ : WORD; END_TYPE VAR_GLOBAL CONSTANT C2 : TZ := 16#F0F0; END_VAR",
+    );
+    for (const libraries of [
+      [lx, ly],
+      [ly, lx],
+    ]) {
+      expect(
+        run(
+          "",
+          "a : ARRAY[0..(NOT C2) AND 16#FFFF] OF SINT; b : ARRAY[0..NOT C2] OF SINT;",
+          "r[0] := SIZEOF(a); r[1] := SIZEOF(b);",
+          libraries,
+        ),
+      ).toBe("3856 3856 0 0");
+    }
+  });
+
   it("an alias of another library's type the library declares too", () => {
     const la = library(
       "LA",
