@@ -1052,7 +1052,7 @@ const LONG_TEMPORAL_OF: Readonly<Record<string, string>> = {
   DT: "LDT",
 };
 
-/** Standard functions taking one ANY_REAL that pass an integer as an LREAL by default. */
+/** Standard functions of ANY_REAL inputs that pass an integer as an LREAL by default. */
 const REAL_OF_INTEGER = new Set([
   "SQRT",
   "LN",
@@ -28790,6 +28790,7 @@ export class TypeChecker {
             this.warnEndlessFor(stmt, spelled, ctrlType, scope);
           }
         }
+        this.refuseLoopOutsideSubrange(stmt, scope);
         this.checkLoopBody(stmt.body, scope);
         this.checkForAlterations(stmt, scope);
         break;
@@ -31357,6 +31358,46 @@ export class TypeChecker {
       span.startCol,
       span.file,
     );
+  }
+
+  /**
+   * The constant start of a FOR over a subrange, and a constant end the body
+   * sees a value at or before that lies outside (`2 TO 10 BY 7` sees 2 and 9).
+   */
+  private refuseLoopOutsideSubrange(stmt: ForStatement, scope: Scope): void {
+    const control: VariableExpression = {
+      kind: "VariableExpression",
+      sourceSpan: stmt.sourceSpan,
+      name: stmt.controlVariable,
+      subscripts: [],
+      fieldAccess: [],
+      isDereference: false,
+    };
+    const type =
+      this.accessedDeclaredType(control, scope) ??
+      this.resultVariableType(stmt.controlVariable);
+    const range = subrangeBounds(
+      type?.name,
+      (upper) => this.symbolTables.lookupType(upper)?.declaration,
+    );
+    if (range === undefined) return;
+    this.refuseOutsideSubrange(type, control, stmt.start, scope);
+    const constant = (e: Expression): bigint | undefined =>
+      foldIntegerConstant(e, scope, true);
+    const step = stmt.step === undefined ? 1n : constant(stmt.step);
+    const end = constant(stmt.end);
+    if (step === undefined || step === 0n || end === undefined) return;
+    const start = constant(stmt.start);
+    let last = end;
+    if (start !== undefined) {
+      if (step > 0n ? start > end : start < end) return;
+      last = start + ((end - start) / step) * step;
+    } else if (step !== 1n && step !== -1n) {
+      return;
+    }
+    if (step > 0n ? last > range.hi : last < range.lo) {
+      this.refuseOutsideSubrange(type, control, stmt.end, scope);
+    }
   }
 
   /**
@@ -50293,9 +50334,15 @@ export class TypeChecker {
       const sym = this.caseLabelSymbol(e.name, scope);
       if (sym?.kind === "constant" || sym?.kind === "variable") {
         const decl = sym.declaration as VarDeclaration | undefined;
-        return isConstantSymbol(sym) && decl?.initialValue !== undefined
-          ? evalIntConst(decl.initialValue)
-          : undefined;
+        if (!isConstantSymbol(sym) || decl?.initialValue === undefined) {
+          return undefined;
+        }
+        const written = evalIntConst(decl.initialValue);
+        // The value as the declared type holds it; a REAL's stays as written
+        if (written === undefined || !Number.isSafeInteger(written)) {
+          return written;
+        }
+        return Number(foldIntegerConstant(e, scope, true) ?? written);
       }
     }
     const typed =
@@ -51323,6 +51370,8 @@ export class TypeChecker {
         : operator === "*" &&
           this.multipliesMixedSigns(args[0]!.value, args[1]!.value));
     const types = new Set<string>();
+    let realLiteral = false;
+    let integerLiteral = false;
     for (const { value } of mixedDivision ? [] : args) {
       const type = value.resolvedType;
       if (type?.typeKind !== "elementary") return undefined;
@@ -51343,11 +51392,24 @@ export class TypeChecker {
         literal.literalType === "NULL"
       ) {
         types.add(name);
+      } else if (name === "REAL" || name === "LREAL") {
+        realLiteral = true;
+      } else {
+        integerLiteral = true;
       }
     }
     // One type of 8 or 16 bits: the sum is computed in 32 bits, as `u + u` is
     const [only = ""] = types;
-    if (!mixedDivision && types.size < 2 && !/^U?S?INT$/.test(only)) {
+    // `MUL(u, 0.5)`, `MUL(2, 0.5)`: an integer beside a REAL constant
+    const mixesReal =
+      realLiteral &&
+      (types.size === 0 ? integerLiteral : INTEGER_STORAGE[only] !== undefined);
+    if (
+      !mixedDivision &&
+      !mixesReal &&
+      types.size < 2 &&
+      !/^U?S?INT$/.test(only)
+    ) {
       return undefined;
     }
     // The operands themselves: the order they run in is known by them
@@ -51639,6 +51701,24 @@ export class TypeChecker {
     const from = conv ? this.elementaryTypes[conv.fromType] : undefined;
     const arg = stripEnEno(expr.arguments)[0];
     if (from === undefined || arg === undefined) return;
+    // A pointer is an address, whatever it points to, and refused as ADR(x) is
+    const input = canonicalElementaryName(conv!.fromType);
+    const pointee = arg.value.resolvedType;
+    if (
+      INTEGER_STORAGE[input] !== undefined &&
+      pointee?.typeKind === "elementary" &&
+      (pointee as ElementaryType).name !== "__XWORD" &&
+      this.yieldsAddress(arg.value, scope)
+    ) {
+      const own = this.aliasBase((pointee as ElementaryType).name);
+      if (canonicalElementaryName(own) !== input && !truncatesAddress(input)) {
+        this.addStrictError(
+          strictConversionMessage("__XWORD", input),
+          arg.value,
+        );
+      }
+      return;
+    }
     if (this.checkStrictConversion(from, arg.value)) return;
     // Kinds the integer/REAL/BOOL/bit rules leave open (durations, dates,
     // strings, characters): the argument is an X, or its implicit long form.
@@ -51696,6 +51776,12 @@ export class TypeChecker {
     const actual = this.elementaryTypes[a];
     if (a === x || from === undefined || actual === undefined) return;
     if (_isAssignable(from, actual)) return;
+    // A pointer is an address, whatever it points to: checkAddressConversion
+    if (
+      INTEGER_STORAGE[x] !== undefined &&
+      this.yieldsAddress(arg.value, scope)
+    )
+      return;
     const aTemporal = TEMPORAL_ANY_NAMES.has(a);
     const xTemporal = TEMPORAL_ANY_NAMES.has(x);
     const fails =
