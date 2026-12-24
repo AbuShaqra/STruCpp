@@ -113,7 +113,10 @@ import {
   instanceMemberName,
 } from "../project-model.js";
 import { isElementaryType, TypeRegistry } from "../semantic/type-registry.js";
-import { programsReachedByName } from "../semantic/program-access.js";
+import {
+  blockMemberNames,
+  programsReachedByName,
+} from "../semantic/program-access.js";
 import { claimedArgumentSlots } from "../semantic/call-arguments.js";
 import {
   FB_INIT,
@@ -4096,6 +4099,7 @@ export class CodeGenerator {
     this.markLateProperties(ast);
     this.fbInitCheckPlan = undefined;
     this.reachedPrograms = programsReachedByName(ast);
+    this.memberNamesOfBlocks.clear();
 
     // Build set of known FB types from AST (library FB types already registered
     // via registerLibraryFBTypes() before generate() is called)
@@ -9637,7 +9641,39 @@ export class CodeGenerator {
     const upper = name.toUpperCase();
     if (!this.reachedPrograms.has(upper)) return undefined;
     if (this.currentScopeVarTypes.has(upper)) return undefined;
+    if (this.isCurrentFunctionResult(upper)) return undefined;
+    if (this.enclosingMemberNames()?.properties.has(upper) === true) {
+      return undefined;
+    }
     return declarationNamed(this.ast?.programs, upper)?.name ?? upper;
+  }
+
+  /** The reached PROGRAM a bare call `name(...)` runs: an own METHOD or ACTION of that name comes first. */
+  private calledProgramNamed(name: string): string | undefined {
+    const program = this.reachedProgramNamed(name);
+    return program !== undefined &&
+      this.enclosingMemberNames()?.methods.has(name.toUpperCase()) !== true
+      ? program
+      : undefined;
+  }
+
+  private memberNamesOfBlocks = new Map<
+    string,
+    ReturnType<typeof blockMemberNames>
+  >();
+
+  /** METHOD and PROPERTY names of the block being generated, inherited ones included. */
+  private enclosingMemberNames():
+    | ReturnType<typeof blockMemberNames>
+    | undefined {
+    const block = this.currentFBName?.toUpperCase();
+    if (block === undefined || !this.ast) return undefined;
+    let names = this.memberNamesOfBlocks.get(block);
+    if (names === undefined) {
+      names = blockMemberNames(this.ast, block);
+      this.memberNamesOfBlocks.set(block, names);
+    }
+    return names;
   }
 
   /** A reached PROGRAM's shared instance waits when its VAR_EXTERNAL binds a file-scope global. */
@@ -10254,7 +10290,7 @@ export class CodeGenerator {
           );
           const calledProgram =
             stmt.call.instance === undefined
-              ? this.reachedProgramNamed(stmt.call.functionName)
+              ? this.calledProgramNamed(stmt.call.functionName)
               : undefined;
           if (calledProgram !== undefined) {
             this.generateFBInvocation(stmt.call, indent, calledProgram);
@@ -24071,7 +24107,7 @@ export class CodeGenerator {
     if (!hidden) return call;
     if (this.getFBInvocationType(name, undefined) !== undefined) return call;
     if (this.ownMethodCalled(expr) !== undefined) return call;
-    if (this.reachedProgramNamed(name) !== undefined) return call;
+    if (this.calledProgramNamed(name) !== undefined) return call;
     // Only a plain call `NAME(...)`; anything else is left as generated.
     if (!/^[A-Za-z_][A-Za-z0-9_]*\(/.test(call)) return call;
     const userFunction =

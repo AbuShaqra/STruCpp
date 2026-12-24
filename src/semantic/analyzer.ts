@@ -3761,10 +3761,44 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** The members a block inherits from library blocks: a PROGRAM of their name is hidden in it. */
+  private recordLibraryBaseMembers(ast: CompilationUnit): void {
+    if (ast.programs.length === 0) return;
+    for (const fb of ast.functionBlocks) {
+      delete fb.libraryBaseMembers;
+      if (
+        fb.extends === undefined ||
+        blockNamed(ast, fb.extends.toUpperCase()) !== undefined
+      ) {
+        continue;
+      }
+      const methods: string[] = [];
+      const properties: string[] = [];
+      const seen = new Set<FunctionBlockSymbol>();
+      let base = this.symbolTables.lookupFunctionBlock(fb.extends);
+      while (base?.libraryName !== undefined && !seen.has(base)) {
+        seen.add(base);
+        methods.push(
+          ...(base.libraryMethodNames ?? []),
+          ...(base.libraryMethods?.() ?? []).map((m) => m.name),
+        );
+        properties.push(
+          ...(base.declaration.properties ?? []).map((p) => p.name),
+        );
+        base = this.symbolTables.lookupFunctionBlockBase(base);
+      }
+      fb.libraryBaseMembers = {
+        methods: methods.map((n) => n.toUpperCase()),
+        properties: properties.map((n) => n.toUpperCase()),
+      };
+    }
+  }
+
   /**
    * Validate IEC 61131-3 semantic rules.
    */
   private validateSemantics(ast: CompilationUnit): void {
+    this.recordLibraryBaseMembers(ast);
     const reaches = findProgramReaches(ast);
     this.reachedMemberNodes = new Set(
       hasFeature(this.features, FEATURES.program_methods)

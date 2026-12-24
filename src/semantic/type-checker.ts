@@ -19361,7 +19361,7 @@ export class TypeChecker {
   private calledInstance(name: string, scope: Scope): boolean {
     if (name.includes(".")) return false;
     const sym = scope.lookup(name);
-    if (sym?.kind === "program") return true;
+    if (sym?.kind === "program") return this.ownMethod(name) === undefined;
     const type =
       sym?.kind === "variable"
         ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -41555,6 +41555,7 @@ export class TypeChecker {
     if (expr.instance === undefined && !expr.functionName.includes(".")) {
       const sym = scope.lookup(expr.functionName);
       if (sym?.kind === "program") {
+        if (this.ownMethod(expr.functionName)) return undefined;
         if (
           !this.testBody &&
           !hasFeature(this.features, FEATURES.program_methods)
