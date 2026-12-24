@@ -103,3 +103,38 @@ describe("a long chain of constants", () => {
     ]);
   });
 });
+
+describe("an index on a value that is no ARRAY", () => {
+  const FB = `FUNCTION_BLOCK FB
+VAR v : INT; a : A2; END_VAR
+PROPERTY PUBLIC PP : INT GET PP := v; END_GET END_PROPERTY
+PROPERTY PUBLIC PA : A2 GET PA := a; END_GET END_PROPERTY
+METHOD PUBLIC M : INT M := @; END_METHOD
+END_FUNCTION_BLOCK
+TYPE A2 : ARRAY[0..1] OF INT := [3, 4]; END_TYPE
+`;
+  const message = (name: string): string =>
+    `Cannot index '${name}': a value of type 'INT' is not an ARRAY`;
+
+  it.each(VENDOR)("is refused for a variable and a PROPERTY (%s)", (set) => {
+    expect(errorsOf(main("i : INT;", "i[1] := 3;"), set)).toEqual([
+      message("i"),
+    ]);
+    expect(
+      errorsOf(
+        FB.replace("@", "1") + main("f : FB; n : INT;", "n := f.PP[0];"),
+        set,
+      ),
+    ).toEqual([message("f.PP")]);
+    expect(
+      errorsOf(FB.replace("@", "PP[0]") + main("f : FB;", "f.M();"), set),
+    ).toEqual([message("PP")]);
+  });
+
+  it.skipIf(!hasGpp)("is taken for a PROPERTY of an ARRAY type", () => {
+    const source =
+      FB.replace("@", "PA[0]") +
+      main("f : FB; n : INT; m : INT;", "n := f.PA[1]; m := f.M();");
+    expect(run(["N", "M"], source)).toBe("4 3");
+  });
+});

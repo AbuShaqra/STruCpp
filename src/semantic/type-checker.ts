@@ -36313,11 +36313,16 @@ export class TypeChecker {
       const before =
         i === 0
           ? type
-          : resolveAccessType(
+          : (resolveAccessType(
               type,
               { ...expr, accessChain },
               this.accessLookup,
-            );
+            ) ??
+            resolveAccessType(
+              type,
+              { ...expr, accessChain },
+              this.memberOrPropertyLookup,
+            ));
       if (before === undefined) return false;
       const why = this.unfitIndexText(before, step.indices.length);
       if (why === undefined) continue;
