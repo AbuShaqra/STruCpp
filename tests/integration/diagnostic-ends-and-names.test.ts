@@ -55,9 +55,12 @@ describe("the end of an error over several lines", () => {
   });
 
   it("is that of the directive where conditional pragmas are read", () => {
-    const { errors } = analyze(st("  {ELSIF defined\n     (abc) }\n  x := 1;"), {
-      features: ["+conditional_pragmas"],
-    });
+    const { errors } = analyze(
+      st("  {ELSIF defined\n     (abc) }\n  x := 1;"),
+      {
+        features: ["+conditional_pragmas"],
+      },
+    );
     expect(place(errors[0])).toEqual([3, 3, 4, 13]);
   });
 
@@ -81,5 +84,96 @@ describe("the end of an error over several lines", () => {
       expect(text).toContain("^~~~~");
       expect(text).not.toContain("^~~~~~");
     }
+  });
+});
+
+describe("a name nothing declares", () => {
+  const DECLARED = `INTERFACE IfA
+METHOD mA : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FbOne
+VAR_INPUT inA : INT; END_VAR
+METHOD DoIt : INT
+VAR_INPUT pA : INT; END_VAR
+DoIt := pA;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION FuOne : INT
+VAR_INPUT pA : INT; END_VAR
+FuOne := pA;
+END_FUNCTION
+TYPE Mode : (On1, Off1); END_TYPE
+`;
+  const main = (body: string, vars = ""): string =>
+    `${DECLARED}PROGRAM Main
+VAR f1 : FbOne; i1 : IfA; x : INT; m : Mode; ${vars} END_VAR
+${body}
+END_PROGRAM
+`;
+  const messages = (source: string): string[] =>
+    analyze(source, { fileName: "m.st" }).errors.map((e) => e.message);
+
+  it.each([
+    ["f1(noSuch := 1);", "FbOne has no input or output named noSuch"],
+    ["f1(\n\n  noSuch => x);", "FbOne has no input or output named noSuch"],
+    ["f1.noMeth();", "Function block 'FbOne' has no method 'noMeth'"],
+    ["x := f1\n  .noMeth();", "Function block 'FbOne' has no method 'noMeth'"],
+    ["x := i1.noMeth();", "Interface 'IfA' has no method 'noMeth'"],
+    [
+      "x := f1.DoIt(noSuch := 1);",
+      "Method 'DoIt' of 'FbOne' has no parameter named 'noSuch'",
+    ],
+    [
+      "x := FuOne(noSuch := 1);",
+      "Function 'FuOne' has no parameter named 'noSuch'",
+    ],
+    [
+      "x := LEN(noSuch := 'a');",
+      "Function 'LEN' has no parameter named 'noSuch'",
+    ],
+    ["Main.noMeth();", "PROGRAM Main has no method or action 'noMeth'"],
+    ["m := Mode#noVal;", "'noVal' is not a value of enumeration Mode"],
+  ])("%s is told as written", (body, message) => {
+    expect(messages(main(body))).toEqual([message]);
+  });
+
+  it("is told as written though a variable has it in another spelling", () => {
+    expect(messages(main("f1(X := 1);\nx := f1.X();"))).toEqual([
+      "FbOne has no input or output named X",
+      "Function block 'FbOne' has no method 'X'",
+    ]);
+  });
+
+  it("is told as written for the owner of an ACTION", () => {
+    const source = `${main("x := 1;")}ACTION noOwner.actOne:\nEND_ACTION\n`;
+    expect(messages(source)).toEqual([
+      "ACTION noOwner.actOne: noOwner is not a PROGRAM or FUNCTION_BLOCK of this program",
+    ]);
+  });
+
+  it.each([
+    ["s : STRING(noLen);", "STRING(noLen)"],
+    ["s : WSTRING(noLen);", "WSTRING(noLen)"],
+    ["s : ARRAY[0..1] OF STRING(noLen);", "STRING(noLen)"],
+  ])("is told as written for the length of %s", (vars, type) => {
+    expect(messages(main("x := 1;", vars))).toEqual([
+      `The length of ${type} must be an integer constant whose value is known here: 'noLen' is not declared`,
+    ]);
+  });
+
+  it("is told as written for the bound of an ARRAY and a TYPE's length", () => {
+    expect(messages(main("x := 1;", "a : ARRAY[0..noLen] OF INT;"))).toEqual([
+      "The bounds of an ARRAY must be integer constants: 'noLen' is not a constant",
+    ]);
+    expect(
+      messages(`TYPE T1 : STRING(noLen); END_TYPE\n${main("x := 1;")}`)[0],
+    ).toMatch(/^The length of STRING\(noLen\) .*: 'noLen' is no file-level/);
+  });
+
+  it("keeps the declared spelling for a length that names a variable", () => {
+    expect(messages(main("x := 1;", "s : STRING(X);"))[0]).toMatch(
+      /^The length of STRING\(x\) .*'x' has none$/,
+    );
   });
 });

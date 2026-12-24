@@ -88,7 +88,7 @@ describe("S21 item 163: value-less method results and ACTION named arguments", (
       headerFileName: "generated.hpp",
     });
     expect(bad.errors.map((e) => e.message)).toEqual([
-      "FB has no input or output named ZZ",
+      "FB has no input or output named zz",
     ]);
   });
 
@@ -207,8 +207,8 @@ END_PROGRAM`,
       { headerFileName: "generated.hpp", features: ["program_methods"] },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "PRG has no input or output named ZZ",
-      "PRG has no input or output named ZZ",
+      "PRG has no input or output named zz",
+      "PRG has no input or output named zz",
       "Cannot assign STRING to INT",
       "Cannot assign STRING to INT",
     ]);

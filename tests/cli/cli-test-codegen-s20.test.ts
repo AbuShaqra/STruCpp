@@ -289,7 +289,7 @@ END_FUNCTION_BLOCK
       "misspelled",
       "Counter(strat := 9)",
       18,
-      "'Counter' has no FB_init input 'STRAT'",
+      "'Counter' has no FB_init input 'strat'",
     ],
     ["undeclared", "Counter(start := nope)", 27, "Undeclared variable 'nope'"],
   ] as const) {

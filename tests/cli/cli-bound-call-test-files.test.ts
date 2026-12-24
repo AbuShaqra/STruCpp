@@ -85,7 +85,7 @@ describe("LOWER_BOUND / UPPER_BOUND in a --test file", () => {
   it("refuses a call naming no DIM", () => {
     const r = runTest("  h := UPPER_BOUND(ARR := a, X := 1);");
     expect(errors(r.output)).toEqual([
-      "3:30: error: Function 'UPPER_BOUND' has no parameter named 'x'",
+      "3:30: error: Function 'UPPER_BOUND' has no parameter named 'X'",
     ]);
     expect(r.status).not.toBe(0);
   });

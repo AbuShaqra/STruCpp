@@ -169,7 +169,7 @@ END_PROGRAM
       ),
     ).toEqual([
       "3: Cannot assign TIME to INT",
-      "4: FB has no input or output named ZZ",
+      "4: FB has no input or output named zz",
       "5: Cannot assign TIME to INT",
     ]);
   });

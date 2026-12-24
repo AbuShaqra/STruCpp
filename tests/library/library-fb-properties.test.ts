@@ -146,7 +146,7 @@ describe("library FB properties", () => {
           "Function block 'FB_Der' has no member 'Nope'",
         ]);
         expect(errors("a := p.Nope();", options)).toEqual([
-          "Function block 'FB_Prop' has no method 'NOPE'",
+          "Function block 'FB_Prop' has no method 'Nope'",
         ]);
       });
 

@@ -55,32 +55,32 @@ describe("unknown named arguments on FB instance calls are refused", () => {
   for (const mode of MODES) {
     it(`plain call s(zz := 3) (${mode.name})`, () => {
       expect(messages(program("s(zz := 3, io := v);"), mode.options)).toEqual([
-        `${BODY_LINE}:3 FB_SUB has no input or output named ZZ`,
+        `${BODY_LINE}:3 FB_Sub has no input or output named zz`,
       ]);
     });
 
     it(`member call o.sub(zz := 3) (${mode.name})`, () => {
       expect(
         messages(program("o.sub(zz := 3, io := v);"), mode.options),
-      ).toEqual([`${BODY_LINE}:7 FB_SUB has no input or output named ZZ`]);
+      ).toEqual([`${BODY_LINE}:7 FB_Sub has no input or output named zz`]);
     });
 
     it(`chain call o.m.sub(zz := 3) (${mode.name})`, () => {
       expect(
         messages(program("o.m.sub(zz := 3, io := v);"), mode.options),
-      ).toEqual([`${BODY_LINE}:9 FB_SUB has no input or output named ZZ`]);
+      ).toEqual([`${BODY_LINE}:9 FB_Sub has no input or output named zz`]);
     });
 
     it(`an unknown output binding o.sub(zz => r) (${mode.name})`, () => {
       expect(
         messages(program("o.sub(io := v, zz => r);"), mode.options),
-      ).toEqual([`${BODY_LINE}:16 FB_SUB has no input or output named ZZ`]);
+      ).toEqual([`${BODY_LINE}:16 FB_Sub has no input or output named zz`]);
     });
   }
 
   it("reports once under --strict", () => {
     expect(messages(program("s(zz := 3, io := v);"), { strict: true })).toEqual(
-      [`${BODY_LINE}:3 FB_SUB has no input or output named ZZ`],
+      [`${BODY_LINE}:3 FB_Sub has no input or output named zz`],
     );
   });
 });
@@ -111,8 +111,8 @@ describe("named arguments that name a member stay accepted", () => {
           mode.options,
         ),
       ).toEqual([
-        `${BODY_LINE}:3 FB_SUB has no input or output named LOC`,
-        `${BODY_LINE + 1}:9 FB_SUB has no input or output named LOC`,
+        `${BODY_LINE}:3 FB_Sub has no input or output named loc`,
+        `${BODY_LINE + 1}:9 FB_Sub has no input or output named loc`,
       ]);
     });
   }
@@ -143,7 +143,7 @@ VAR f : FB_M; END_VAR
         expect(
           messages(`${FB}f(${name} := 1);\nEND_PROGRAM\n`, mode.options),
         ).toEqual([
-          `${line}:3 FB_M has no input or output named ${name.toUpperCase()}`,
+          `${line}:3 FB_M has no input or output named ${name}`,
         ]);
       });
     }

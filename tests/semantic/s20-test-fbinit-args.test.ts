@@ -43,8 +43,8 @@ describe("init arguments in a test file (feature fb_init)", () => {
 
   it("refuses a name the FB_init does not declare", () => {
     expect(diagnostics(inBoth("Counter(strat := 9)"), true)).toEqual([
-      "t.test.st:2:18 'Counter' has no FB_init input 'STRAT'",
-      "t.test.st:5:18 'Counter' has no FB_init input 'STRAT'",
+      "t.test.st:2:18 'Counter' has no FB_init input 'strat'",
+      "t.test.st:5:18 'Counter' has no FB_init input 'strat'",
     ]);
   });
 

@@ -192,7 +192,7 @@ VAR p : POINTER TO FBI; END_VAR
 p := __NEW(FBI(zz := 5));
 END_TEST
 `,
-    ["'FBI' has no FB_init input 'ZZ'"],
+    ["'FBI' has no FB_init input 'zz'"],
   ],
   [
     "new int",
