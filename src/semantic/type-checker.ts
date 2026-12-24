@@ -1668,6 +1668,17 @@ const POINTER_OPERAND_FUNCTIONS: ReadonlySet<string> = new Set([
   "NEG",
 ]);
 
+/** Inputs beside the durations and dates that take no POINTER TO or REF_TO value. */
+const POINTER_REFUSING_INPUTS: ReadonlySet<string> = new Set([
+  "ANY_REAL",
+  "ANY_STRING",
+  "ANY_CHARS",
+  "STRING",
+  "WSTRING",
+  "CHAR",
+  "WCHAR",
+]);
+
 /** Comparison and selection functions whose untyped operands take a wider operand's width. */
 const FUNCTION_COMPARISON_FUNCTIONS: ReadonlySet<string> = new Set([
   "EQ",
@@ -10492,6 +10503,7 @@ export class TypeChecker {
     scope: Scope,
   ): string | undefined {
     if (arg === undefined) return undefined;
+    if (this.pointerValueText(arg.value, scope) !== undefined) return undefined;
     const accessed =
       arg.value.resolvedType === undefined
         ? this.accessedElementaryType(arg.value, scope)
@@ -10546,10 +10558,14 @@ export class TypeChecker {
     param: string,
     expected: string,
     value: Expression,
+    scope: Scope,
   ): { message: string; at: Expression } {
     const t = value.resolvedType;
+    const got =
+      this.pointerValueText(value, scope) ??
+      (t === undefined ? "a value of no known type" : typeNameUtil(t));
     return {
-      message: `Argument '${param}' of '${nameUpper}' expects ${expected}, got ${t === undefined ? "a value of no known type" : typeNameUtil(t)}`,
+      message: `Argument '${param}' of '${nameUpper}' expects ${expected}, got ${got}`,
       at: value,
     };
   }
@@ -10628,6 +10644,7 @@ export class TypeChecker {
         input.name,
         expected,
         value,
+        scope,
       );
       const { startLine, startCol, file } = value.sourceSpan;
       // C++ takes a BOOL and cuts a REAL
@@ -10682,7 +10699,7 @@ export class TypeChecker {
     const wrong: { message: string; at: Expression }[] = [];
     if (n1 !== duration && n1 !== "unknown" && !(typed.long && n1 === "TIME")) {
       wrong.push(
-        this.wrongTable35Argument(nameUpper, "IN1", duration, in1.value),
+        this.wrongTable35Argument(nameUpper, "IN1", duration, in1.value, scope),
       );
     }
     if (
@@ -10691,7 +10708,13 @@ export class TypeChecker {
       (n2 === undefined || !TABLE35_NUMBERS.has(n2))
     ) {
       wrong.push(
-        this.wrongTable35Argument(nameUpper, "IN2", "ANY_NUM", in2.value),
+        this.wrongTable35Argument(
+          nameUpper,
+          "IN2",
+          "ANY_NUM",
+          in2.value,
+          scope,
+        ),
       );
     }
     if (wrong.length > 0) return this.refuseTable35Call(expr, wrong);
@@ -10761,7 +10784,7 @@ export class TypeChecker {
         return n !== kind && n !== "unknown";
       })
       .map(([a, kind, param]) =>
-        this.wrongTable35Argument(nameUpper, param, kind, a.value),
+        this.wrongTable35Argument(nameUpper, param, kind, a.value, scope),
       );
     if (wrong.length > 0) return this.refuseTable35Call(expr, wrong);
     expr.inputOrder = names;
@@ -10878,6 +10901,7 @@ export class TypeChecker {
             w.param,
             expected(w.kind),
             w.arg.value,
+            scope,
           ),
         ),
       );
@@ -17520,12 +17544,14 @@ export class TypeChecker {
         this.isStdTimerType(this.calledFbType(expr, scope)),
         this.argumentBinding(expr, scope),
       );
-      if (this.strict) this.checkStrictConversionArgument(expr, scope);
-      this.checkConversionArgument(expr, scope);
-      this.refuseCompositeConversion(expr, scope);
-      this.checkMeaninglessConversion(expr, scope);
-      this.warnLdatePastLdt(expr, scope);
-      this.checkAddressConversion(expr, scope);
+      if (!this.refusePointerConversion(expr, scope)) {
+        if (this.strict) this.checkStrictConversionArgument(expr, scope);
+        this.checkConversionArgument(expr, scope);
+        this.refuseCompositeConversion(expr, scope);
+        this.checkMeaninglessConversion(expr, scope);
+        this.warnLdatePastLdt(expr, scope);
+        this.checkAddressConversion(expr, scope);
+      }
     }
 
     const nameUpper = expr.functionName.toUpperCase();
@@ -48115,6 +48141,66 @@ export class TypeChecker {
     };
   }
 
+  /** `POINTER TO TIME` when `value` is a POINTER TO or REF_TO value, not what it points to. */
+  private pointerValueText(
+    value: Expression,
+    scope: Scope,
+  ): string | undefined {
+    const info = this.pointerOperandInfo(value, scope);
+    return info.pointerish &&
+      !info.allowedRefToElementary &&
+      /^(POINTER|REF)[ _]TO /.test(info.targetSignature ?? "")
+      ? info.targetSignature
+      : undefined;
+  }
+
+  /**
+   * A POINTER TO or REF_TO value where a standard function takes a REAL, a
+   * string, a duration or a date: C++ would read the address as that value.
+   */
+  private refusePointerIntoValueInput(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    desc: {
+      params: ReadonlyArray<{
+        name: string;
+        constraint: string;
+        specificType?: string;
+      }>;
+    },
+    scope: Scope,
+  ): boolean {
+    if (!this.isStandardFunctionName(nameUpper)) return false;
+    const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    let refused = false;
+    args.forEach((arg, i) => {
+      const param =
+        desc.params.find((p) => p.name === arg.name?.toUpperCase()) ??
+        desc.params[Math.min(i, desc.params.length - 1)];
+      if (param === undefined) return;
+      const wants =
+        param.constraint === "specific"
+          ? (param.specificType ?? "")
+          : param.constraint;
+      if (
+        !POINTER_REFUSING_INPUTS.has(wants) &&
+        !TEMPORAL_ANY_NAMES.has(canonicalElementaryName(wants))
+      ) {
+        return;
+      }
+      const got = this.pointerValueText(arg.value, scope);
+      if (got === undefined) return;
+      refused = true;
+      this.addError(
+        `Argument '${param.name}' of '${nameUpper}' expects ${wants}, got ${got}`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
+    });
+    return refused;
+  }
+
   private refusePointerOperandArguments(
     expr: FunctionCallExpression,
     nameUpper: string,
@@ -49491,6 +49577,7 @@ export class TypeChecker {
     this.refuseEnumOrderingArguments(expr, desc.params);
     if (this.refusePointerOperandArguments(expr, nameUpper, desc, scope))
       return;
+    if (this.refusePointerIntoValueInput(expr, nameUpper, desc, scope)) return;
     if (this.refuseInstanceSelection(expr, nameUpper, desc, scope)) return;
     if (this.refuseArrayArguments(expr, nameUpper, desc, scope)) return;
     if (this.refuseMixedPointerSelection(expr, nameUpper, scope)) return;
@@ -51593,6 +51680,41 @@ export class TypeChecker {
       this.addWarning(message, span.startLine, span.startCol, span.file);
     }
   }
+
+  /** Whether `X_TO_Y`, X a duration, a date, a string or a character, is given a POINTER TO or REF_TO; reported once. */
+  private refusePointerConversion(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): boolean {
+    const typed = this.stdRegistry?.resolveConversion(
+      expr.functionName.toUpperCase(),
+    );
+    const arg = stripEnEno(expr.arguments)[0];
+    if (typed === undefined || arg === undefined) return false;
+    const from = canonicalElementaryName(typed.fromType);
+    if (
+      (!TEMPORAL_ANY_NAMES.has(from) && !POINTER_REFUSING_INPUTS.has(from)) ||
+      !this.isStandardFunctionCall(expr, scope)
+    ) {
+      return false;
+    }
+    const got = this.pointerValueText(arg.value, scope);
+    if (got === undefined) return false;
+    if (!this.refusedPointerConversions.has(expr)) {
+      this.refusedPointerConversions.add(expr);
+      const { startLine, startCol, file } = arg.value.sourceSpan;
+      this.addError(
+        `Argument 'IN' of '${expr.functionName.toUpperCase()}' expects ${from}, got ${got}`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
+    return true;
+  }
+
+  private readonly refusedPointerConversions =
+    new WeakSet<FunctionCallExpression>();
 
   /** The literal `value` is, through parentheses and the names of constants. */
   private constantLiteral(
