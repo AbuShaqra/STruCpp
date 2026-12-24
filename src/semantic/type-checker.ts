@@ -54,6 +54,8 @@ import { RUNTIME_HELPERS, runtimeHelperParams } from "./runtime-helpers.js";
 import {
   exactTimeLiteralNanoseconds,
   parseDateLiteralToDays,
+  parseDtLiteralToNs,
+  parseTodLiteralToNs,
 } from "../project-model.js";
 import type {
   AdvanceTimeStatement,
@@ -3199,6 +3201,7 @@ export class TypeChecker {
     if (this.checkTemporalFunction(copy, scope)) return;
     this.validateFunctionCallArgs(copy, scope);
     this.checkMeaninglessConversion(copy, scope);
+    this.warnConversionWraps(copy, scope);
     // A TYPE's default is visited again in each variable that takes it
     const once = (list: CompileError[], before: number): CompileError[] => {
       const key = (e: CompileError): string =>
@@ -17557,7 +17560,7 @@ export class TypeChecker {
         this.checkConversionArgument(expr, scope);
         this.refuseCompositeConversion(expr, scope);
         this.checkMeaninglessConversion(expr, scope);
-        this.warnLdatePastLdt(expr, scope);
+        this.warnConversionWraps(expr, scope);
         this.checkAddressConversion(expr, scope);
       }
     }
@@ -31940,6 +31943,94 @@ export class TypeChecker {
       this.hint(...this.storeFeatures(targetType, valueType, target, value));
       return;
     }
+    this.warnWideConstantOperand(targetType, value);
+  }
+
+  /**
+   * `x := x + 10000000000` into a DINT: the untyped constant makes the
+   * arithmetic wider than the integer it is stored in, as a LINT operand does.
+   */
+  private warnWideConstantOperand(target: IECType, value: Expression): void {
+    if (target.typeKind !== "elementary") return;
+    const name = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase((target as ElementaryType).name)),
+    );
+    const range = integerTypeRange(name) ?? bitStringRange(name);
+    if (range === undefined || this.wrapWarned.has(value)) return;
+    const wide = this.widestConstantOperand(value, name, range.max);
+    if (wide === undefined) return;
+    const from = ["INT", "DINT", "LINT"].find(
+      (t) => wide <= integerTypeRange(t)!.max,
+    );
+    // One past LINT beside a signed value has the warning of the mixed operands
+    if (from === undefined) return;
+    this.wrapWarned.add(value);
+    this.addWarning(
+      `Implicit narrowing conversion from ${from} to ${name}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+  }
+
+  /**
+   * The largest magnitude past `max` of an untyped constant that `value` adds,
+   * subtracts, multiplies or divides, as far as it can widen the result.
+   */
+  private widestConstantOperand(
+    value: Expression,
+    target: string,
+    max: bigint,
+  ): bigint | undefined {
+    const scope = this.lastResolvedScope;
+    let widest: bigint | undefined;
+    const pending: Array<{ e: Expression; negated: boolean }> = [
+      { e: value, negated: false },
+    ];
+    while (pending.length > 0) {
+      const { e, negated } = pending.pop()!;
+      if (this.untypedConstantKind(e) === "INT") {
+        // A constant alone has the warning of warnConstantOverflow
+        const v = e === value ? undefined : this.constantIntegerValue(e);
+        if (v === undefined || this.basedLiteralFitsWidth(e, v, target)) {
+          continue;
+        }
+        const added = negated ? -v : v;
+        const size = added < 0n ? -added - 1n : added;
+        if (size > max && (widest === undefined || size > widest)) {
+          widest = size;
+        }
+      } else if (e.kind === "ParenthesizedExpression") {
+        pending.push({ e: e.expression, negated });
+      } else if (e.kind === "UnaryExpression" && e.operator !== "NOT") {
+        pending.push({
+          e: e.operand,
+          negated: negated !== (e.operator === "-"),
+        });
+      } else if (e.kind === "BinaryExpression") {
+        if (["+", "-", "*"].includes(e.operator)) {
+          pending.push(
+            { e: e.left, negated },
+            { e: e.right, negated: negated !== (e.operator === "-") },
+          );
+        } else if (e.operator === "/") pending.push({ e: e.left, negated });
+      } else if (
+        e.kind === "FunctionCallExpression" &&
+        VALUE_PASSING_FUNCTIONS.has(e.functionName.toUpperCase()) &&
+        scope !== undefined &&
+        this.isStandardFunctionCall(e, scope)
+      ) {
+        // A constant input has the warnings of the call itself
+        const inputs = stripEnEno(e.arguments).filter((a) => !a.isOutput);
+        const selector = /^(SEL|MUX)$/i.test(e.functionName) ? 1 : 0;
+        for (const { value: input } of inputs.slice(selector)) {
+          if (this.untypedConstantKind(input) === undefined) {
+            pending.push({ e: input, negated });
+          }
+        }
+      }
+    }
+    return widest;
   }
 
   /**
@@ -39191,7 +39282,7 @@ export class TypeChecker {
       return;
     }
     this.validateAssignment(boundType, paramType, value, output);
-    if (this.captureEnum(value, output)) arg.inOutCopy = true;
+    if (this.captureConversion(value, output)) arg.inOutCopy = true;
     const captureCopy = this.structBaseCopy(
       typeNameUtil(boundType),
       paramType === undefined ? "" : typeNameUtil(paramType),
@@ -39230,12 +39321,14 @@ export class TypeChecker {
     return plain(a) !== plain(b) || x.max !== y.max;
   }
 
-  /** Keep on `target` the casts of the enumeration `output` captured into it; true when there are any. */
-  private captureEnum(target: Expression, output: Expression): boolean {
+  /** Keep on `target` how `output` is converted when captured: an enumeration's casts, a REAL into an integer alias. */
+  private captureConversion(target: Expression, output: Expression): boolean {
     delete target.enumCapture;
-    const { enumBaseCast, enumBaseFrom, enumTargetCast } = output;
+    delete target.realCapture;
+    const { enumBaseCast, enumBaseFrom, enumTargetCast, realStoredAs } = output;
+    if (realStoredAs !== undefined) target.realCapture = realStoredAs;
     if (enumBaseCast === undefined && enumTargetCast === undefined) {
-      return false;
+      return realStoredAs !== undefined;
     }
     target.enumCapture = {
       ...(enumBaseCast !== undefined ? { base: enumBaseCast } : {}),
@@ -45312,7 +45405,7 @@ export class TypeChecker {
           arg.value,
           output,
         );
-        this.captureEnum(arg.value, output);
+        this.captureConversion(arg.value, output);
         continue;
       }
       if (out !== undefined) {
@@ -45395,7 +45488,7 @@ export class TypeChecker {
       );
       if (pointerCapture !== "none") continue;
       this.validateAssignment(boundType, outType, arg.value, output);
-      this.captureEnum(arg.value, output);
+      this.captureConversion(arg.value, output);
       const captureCopy = this.structBaseCopy(
         typeNameUtil(boundType),
         typeNameUtil(outType),
@@ -51748,52 +51841,107 @@ export class TypeChecker {
   private readonly refusedPointerConversions =
     new WeakSet<FunctionCallExpression>();
 
-  /** The literal `value` is, through parentheses and the names of constants. */
-  private constantLiteral(
-    value: Expression,
-    scope: Scope,
-  ): LiteralExpression | undefined {
-    let current: Expression | undefined = unparenthesized(value);
-    for (let depth = 0; depth < 32 && current !== undefined; depth++) {
-      if (current.kind === "LiteralExpression") return current;
-      if (!this.isBareName(current)) return undefined;
+  /** The value `value` stands for, through parentheses and the names of constants. */
+  private constantInitial(value: Expression, scope: Scope): Expression {
+    let current = unparenthesized(value);
+    for (let depth = 0; depth < 32; depth++) {
+      if (!this.isBareName(current)) break;
       const symbol = scope.lookup(current.name);
       if (
         !isConstantSymbol(symbol) ||
-        (symbol?.kind !== "constant" && symbol?.kind !== "variable")
+        (symbol?.kind !== "constant" && symbol?.kind !== "variable") ||
+        symbol.declaration?.initialValue === undefined
       ) {
-        return undefined;
+        break;
       }
-      const initial: Expression | undefined = symbol.declaration?.initialValue;
-      current = initial && unparenthesized(initial);
+      current = unparenthesized(symbol.declaration.initialValue);
     }
-    return undefined;
+    return current;
   }
 
-  private readonly ldatePastLdtWarned = new WeakSet<FunctionCallExpression>();
+  private readonly conversionWrapWarned = new WeakSet<FunctionCallExpression>();
 
-  /** LDATE_TO_LDT or TO_LDT of a constant LDATE whose nanoseconds since 1970 no LDT holds: they wrap. */
-  private warnLdatePastLdt(expr: FunctionCallExpression, scope: Scope): void {
+  /**
+   * A conversion `X_TO_Y` or `TO_Y` of a constant that Y cannot hold: it wraps
+   * (`DINT_TO_INT(DINT#70000)`, `LTIME_TO_TIME(LTIME#100d)`). Between integers
+   * and bit strings the low bits are the result, and a REAL saturates.
+   */
+  private warnConversionWraps(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (this.conversionWrapWarned.has(expr)) return;
+    const upper = expr.functionName.toUpperCase();
+    const typed = this.stdRegistry?.resolveConversion(upper);
+    const target = typed?.toType ?? /^TO_(\w+)$/.exec(upper)?.[1];
+    if (target === undefined) return;
+    const to = canonicalElementaryName(target);
+    const arg = stripEnEno(expr.arguments).find((a) => !a.isOutput)?.value;
+    if (arg === undefined || !this.isStandardFunctionCall(expr, scope)) return;
+    const constant = this.constantInitial(arg, scope);
+    const span = arg.sourceSpan;
+    const ns =
+      constant.kind === "LiteralExpression"
+        ? temporalLiteralNanoseconds(constant)
+        : undefined;
+    const temporal = TEMPORAL_RANGES[to];
+    if (ns !== undefined && constant.kind === "LiteralExpression") {
+      const kind = canonicalElementaryName(constant.literalType);
+      // The integer a date or time gives counts in the unit its type has
+      const range =
+        temporal === undefined
+          ? (integerTypeRange(to) ?? bitStringRange(to))
+          : TEMPORAL_KIND[to] === TEMPORAL_KIND[kind]
+            ? temporal
+            : undefined;
+      if (range === undefined) return;
+      const unit = (temporal ?? TEMPORAL_RANGES[kind])?.unit ?? 1n;
+      const count = ns >= 0n ? ns / unit : -((unit - 1n - ns) / unit);
+      if (count >= range.min && count <= range.max) return;
+      this.conversionWrapWarned.add(expr);
+      this.addWarning(
+        temporal !== undefined
+          ? `${constant.rawValue} is outside the ${target} range (${temporal.text}): it wraps`
+          : `${constant.rawValue} is ${count} as a number, outside ${to} (${range.min}..${range.max}): it wraps`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return;
+    }
+    const v = this.constantIntegerValue(constant);
+    if (v === undefined) return;
+    const declared = arg.resolvedType;
+    const from = canonicalElementaryName(
+      typed?.fromType ??
+        (declared?.typeKind === "elementary"
+          ? this.subrangeBase(this.aliasBase((declared as ElementaryType).name))
+          : ""),
+    );
+    const own = integerTypeRange(from);
+    if (own === undefined) return;
+    // A constant past its own type has another value there
     if (
-      !/^(LDATE_|LD_)?TO_(LDT|LDATE_AND_TIME)$/i.test(expr.functionName) ||
-      this.ldatePastLdtWarned.has(expr) ||
-      !this.isStandardFunctionCall(expr, scope)
+      (v < own.min || v > own.max) &&
+      (typed !== undefined || constant !== unparenthesized(arg))
     ) {
       return;
     }
-    const arg = stripEnEno(expr.arguments).find((a) => !a.isOutput)?.value;
-    const literal = arg && this.constantLiteral(arg, scope);
-    if (arg === undefined || literal?.literalType !== "LDATE") return;
-    const ns = parseDateLiteralToDays(String(literal.value)) * 86400000000000n;
-    if (ns >= -(2n ** 63n) && ns < 2n ** 63n) return;
-    this.ldatePastLdtWarned.add(expr);
-    const { startLine, startCol, file } = arg.sourceSpan;
-    this.addWarning(
-      `${literal.rawValue} is outside the LDT range (LDT#1677-09-21-00:12:43.145224192 to LDT#2262-04-11-23:47:16.854775807): it wraps`,
-      startLine,
-      startCol,
-      file,
-    );
+    if (this.basedLiteralFitsWidth(constant, v, to)) return;
+    if (temporal !== undefined) {
+      const inUnit = to.startsWith("L") ? NANOSECOND_RANGE : temporal;
+      if (v >= inUnit.min && v <= inUnit.max) return;
+      this.conversionWrapWarned.add(expr);
+      this.addWarning(
+        `${v} is outside the ${target} range (${inUnit.min}..${inUnit.max} as a number): it wraps`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return;
+    }
+    if (integerTypeRange(to) === undefined) return;
+    if (this.warnOverflowAt(arg, v, to)) this.conversionWrapWarned.add(expr);
   }
 
   /**
@@ -53281,6 +53429,100 @@ const BIT_STRING_BITS: Readonly<Record<string, number>> = {
 };
 
 /** The values of bit string `name` as an unsigned number (`BYTE` → 0..255); not BOOL. */
+/** Standard functions whose result is one of their inputs, or its magnitude. */
+const VALUE_PASSING_FUNCTIONS: ReadonlySet<string> = new Set([
+  "MAX",
+  "MIN",
+  "LIMIT",
+  "SEL",
+  "MUX",
+  "MOVE",
+  "ABS",
+]);
+
+/** What a date or time type measures: a span, a time of day, or a day or moment since 1970. */
+const TEMPORAL_KIND: Readonly<Record<string, "span" | "clock" | "moment">> = {
+  TIME: "span",
+  LTIME: "span",
+  TOD: "clock",
+  LTOD: "clock",
+  DATE: "moment",
+  LDATE: "moment",
+  DT: "moment",
+  LDT: "moment",
+};
+
+const MAX_32 = (1n << 32n) - 1n;
+const NANOSECOND_RANGE = { min: -(1n << 63n), max: (1n << 63n) - 1n } as const;
+
+/** The count each date or time type holds, in nanoseconds of `unit`, and its limits as literals. */
+const TEMPORAL_RANGES: Readonly<
+  Record<string, { min: bigint; max: bigint; unit: bigint; text: string }>
+> = {
+  TIME: {
+    min: 0n,
+    max: MAX_32,
+    unit: 1000000n,
+    text: "T#0ms to T#49d17h2m47s295ms",
+  },
+  TOD: {
+    min: 0n,
+    max: MAX_32,
+    unit: 1000000n,
+    text: "TOD#00:00:00 to TOD#23:59:59.999",
+  },
+  DATE: {
+    min: 0n,
+    max: MAX_32,
+    unit: 1000000000n,
+    text: "D#1970-01-01 to D#2106-02-07",
+  },
+  DT: {
+    min: 0n,
+    max: MAX_32,
+    unit: 1000000000n,
+    text: "DT#1970-01-01-00:00:00 to DT#2106-02-07-06:28:15",
+  },
+  LTIME: {
+    ...NANOSECOND_RANGE,
+    unit: 1n,
+    text: `${NANOSECOND_RANGE.min} to ${NANOSECOND_RANGE.max} nanoseconds`,
+  },
+  LTOD: {
+    ...NANOSECOND_RANGE,
+    unit: 1n,
+    text: "LTOD#00:00:00 to LTOD#23:59:59.999999999",
+  },
+  LDT: {
+    ...NANOSECOND_RANGE,
+    unit: 1n,
+    text: "LDT#1677-09-21-00:12:43.145224192 to LDT#2262-04-11-23:47:16.854775807",
+  },
+};
+
+/** A date or time literal in nanoseconds: of its span, since midnight, or since 1970. */
+function temporalLiteralNanoseconds(
+  literal: LiteralExpression,
+): bigint | undefined {
+  const text = String(literal.value);
+  switch (literal.literalType) {
+    case "TIME":
+    case "LTIME":
+      return exactTimeLiteralNanoseconds(literal.rawValue);
+    case "DATE":
+    case "LDATE":
+      return parseDateLiteralToDays(text) * 86400000000000n;
+    case "TIME_OF_DAY":
+    case "LTIME_OF_DAY":
+      return parseTodLiteralToNs(text);
+    case "DATE_AND_TIME":
+    case "LDATE_AND_TIME":
+      return parseDtLiteralToNs(text);
+    default:
+      return undefined;
+  }
+}
+
 function bitStringRange(
   name: string,
 ): { min: bigint; max: bigint } | undefined {

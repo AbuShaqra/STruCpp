@@ -280,7 +280,7 @@ function sourceSpelling(
   if (sources === undefined || span === undefined) return undefined;
   const text = sources.get(span.file ?? "");
   if (text === undefined) return undefined;
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(/\r\n|\r|\n/);
   const line = lines[span.startLine - 1];
   if (line === undefined) return undefined;
   const spelling = line.slice(span.startCol - 1, span.endCol).trim();

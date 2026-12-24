@@ -262,6 +262,7 @@ import {
   integerTypeRange,
 } from "../literal-utils.js";
 import { cp1252Byte } from "../byte-utils.js";
+import { loneCrAsLf } from "../frontend/source-scanner.js";
 import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
 import {
   exactTimeLiteralNanoseconds,
@@ -2328,12 +2329,13 @@ export class SemanticAnalyzer {
     member: string,
   ): void {
     const span = expr.sourceSpan;
-    const text =
+    const source =
       this.options.sources?.get(span.file ?? "") ??
       (this.testFileSource !== undefined &&
       (span.file ?? this.testFileSource.file) === this.testFileSource.file
         ? this.testFileSource.text
         : undefined);
+    const text = source === undefined ? undefined : loneCrAsLf(source);
     let parts = [expr.name, member];
     if (text !== undefined && span.endLine === span.startLine) {
       let start = 0;
@@ -4155,7 +4157,7 @@ export class SemanticAnalyzer {
       if (!dropped) return;
       const span = literal.sourceSpan;
       const nul = open + 1 + body.length;
-      const before = raw.substring(0, nul);
+      const before = loneCrAsLf(raw.substring(0, nul));
       const breaks = before.split("\n").length - 1;
       this.addWarning(
         `${wide ? "$0000" : "$00"} ends the ${wide ? "WSTRING" : "STRING"}; the rest of the literal is dropped`,
@@ -5361,7 +5363,7 @@ export class SemanticAnalyzer {
         const codePoint = raw.codePointAt(i)!;
         if (codePoint <= 0x7f || cp1252Byte(codePoint) !== undefined) continue;
         const span = literal.sourceSpan;
-        const before = raw.substring(0, i);
+        const before = loneCrAsLf(raw.substring(0, i));
         const breaks = before.split("\n").length - 1;
         const line = span.startLine + breaks;
         const column =
@@ -8504,6 +8506,7 @@ export class SemanticAnalyzer {
    * FUNCTION call leaves out. The other call checks stay with the bodies.
    */
   private validateInitialValueCallCounts(ast: CompilationUnit): void {
+    // A TYPE's own default is checked at the declarations that take it, else here
     const visitValue = (
       value: Expression | undefined,
       varTypeMap: ReadonlyMap<string, TypeReference>,
@@ -8557,7 +8560,9 @@ export class SemanticAnalyzer {
       }
     }
     this.callOwner = {};
-    // A STRUCT field's default (a TYPE's own one is applied to its variables)
+    for (const type of this.untakenTypeDefaults(ast)) {
+      visitValue(type.defaultValue, new Map());
+    }
     for (const type of ast.types) {
       if (type.definition.kind !== "StructDefinition") continue;
       for (const field of type.definition.fields) {
@@ -11336,6 +11341,44 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * `value` names a file's global variable list (`LA.K`): kept as written
+   * without the feature named_global_lists, a library's own name.
+   */
+  private namesGlobalList(value: Expression, ast: CompilationUnit): boolean {
+    const lists = new Set(
+      ast.globalVarBlocks.map((b) => b.globalListName?.toUpperCase()),
+    );
+    let found = false;
+    walkAST(value, (node) => {
+      if (node.kind !== "VariableExpression") return;
+      const { name, fieldAccess } = node as VariableExpression;
+      found ||= fieldAccess.length > 0 && lists.has(name.toUpperCase());
+    });
+    return found;
+  }
+
+  /**
+   * The types whose own default no declaration starts from: only the type
+   * itself can report it. An enumeration's is checked against its values.
+   */
+  private untakenTypeDefaults(ast: CompilationUnit): TypeDeclaration[] {
+    const types = ast.types.filter(
+      (t) =>
+        t.defaultValue !== undefined &&
+        t.defaultValue.kind !== "LiteralExpression" &&
+        t.definition.kind !== "EnumDefinition",
+    );
+    if (types.length === 0) return types;
+    const taken = new Set<Expression>();
+    walkAST(ast, (node) => {
+      if (node.kind !== "VarDeclaration") return;
+      const value = (node as VarDeclaration).initialValue;
+      if (value !== undefined) taken.add(value);
+    });
+    return types.filter((t) => !taken.has(t.defaultValue!));
+  }
+
+  /**
    * Initial values (`x : INT := zz;`) name only what their declaring scope
    * declares, inside structure initializers and array literals too. A STRUCT
    * field default that names a sibling field is not checked.
@@ -11387,6 +11430,16 @@ export class SemanticAnalyzer {
       });
     }
     const configurationScope = this.buildConfigurationScope(global, ast);
+    for (const type of this.untakenTypeDefaults(ast)) {
+      if (this.namesGlobalList(type.defaultValue!, ast)) continue;
+      this.checkInitialValueNames(
+        type.defaultValue!,
+        configurationScope,
+        { typeDefault: true },
+        ast,
+        type.name,
+      );
+    }
     for (const config of ast.configurations) {
       check(config.varBlocks, configurationScope, {});
     }

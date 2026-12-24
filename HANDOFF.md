@@ -694,6 +694,12 @@ This file is the summary; that file is the detail.
   a number past a date's range no longer overflows; LEN and FIND stop at 32767, with a warning at each longer STRING. A type prefix (`INT#5`) is still not read by the number conversions.
 - **27A merged (branch `wip/merge-clean`, not merged):** the REPL shows pointers and constants read-only, reads numbers whole with their range, runs tasks due together by PRIORITY; a TASK with INTERVAL T#0s is not started (its TaskInstance has
   no programs, for a host too). `CompileResult.lineMap` and `headerLineMap` hold the first source's lines only. Open (package 31E): `force` of a STRING, and variables of an alias or enumeration type.
+- **25B, 27B, 27C and 28A merged (branch `wip/merge-clean`, not merged):**
+  - 27B: the retain image has format 3 (32-bit lengths, strings in full); its layout hash holds subrange bounds, enumeration values and string lengths. **Values stored by an earlier build are discarded once**, and again when one of these changes.
+    `generated_debug.cpp` and the runtime headers must come from one version. Open: qualifiers of a file-level VAR_GLOBAL are not checked; on an AVR `iec_retain.hpp` reads `retain_vars[]` (flash) as plain memory (read, not run).
+  - 28A: a constant from `-D`, `library.json` or the API is a DINT, or LINT past it, under its upper-case name; `-D N=1.5` is a pragma define only. 27C: feature `task_without_priority` (default and TwinCAT sets, off under iec-3).
+    Open: `FV(5)` for an ARRAY[*] input and two tasks running one library block pass without a word; `TO_LTIME(q)` of a POINTER TO TIME takes the address; a member value named by a CONFIGURATION constant is refused.
+  - 25B: item 179 left: `s1 : S := (a := 3)` still runs the default of `a` when it calls a FUNCTION. To decide first: whether `j := k + 10` in a block given `(k := 5)` sees the default of k (today) or 5.
 - **Hunts 15 and 19 are in packages 31A to 31E** (`FINDINGS-NEW.md` 264 to 286 on the branch `cloud-work`). The worst: `MUL(y, x + 1.0)` computes `y * x + 1.0` when the argument types differ (also on `development`, since #614).
 - **Two faults the full run of `448f78be` found, fixed:** the default of a TYPE of LTIME, LDATE, LTOD or LDT was converted twice (`convertInPlace` keeps no `storedInLongForm`), and `iec_long_store` used `if constexpr` in a runtime header.
 - **Local test runs are limited (the user, 2026-12-24):** at most two vitest processes at a time on the user's machine, larger groups go to the cloud containers.

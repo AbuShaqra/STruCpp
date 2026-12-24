@@ -722,7 +722,7 @@ class SourceLines {
     if (known !== undefined) return known;
     const text = this.sources.get(file);
     if (text === undefined) return undefined;
-    const lines = maskCommentsAndStrings(text).split("\n");
+    const lines = maskCommentsAndStrings(text).split(/\r\n|\r|\n/);
     this.masked.set(file, lines);
     return lines;
   }
@@ -737,8 +737,9 @@ class SourceLines {
     let starts = this.starts.get(file);
     if (starts === undefined) {
       starts = [0];
-      for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) {
-        starts.push(i + 1);
+      // A lone CR ends a line, as in the lexer
+      for (const end of text.matchAll(/\r\n|\r|\n/g)) {
+        starts.push(end.index + end[0].length);
       }
       this.starts.set(file, starts);
     }

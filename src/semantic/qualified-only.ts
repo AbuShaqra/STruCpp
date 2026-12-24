@@ -20,7 +20,7 @@ import type {
   VarBlock,
 } from "../frontend/ast.js";
 import { pragmaSourceText } from "../frontend/lexer.js";
-import { replaceStretches } from "../frontend/source-scanner.js";
+import { loneCrAsLf, replaceStretches } from "../frontend/source-scanner.js";
 
 const QUALIFIED_ONLY = /^\{\s*attribute\s+'qualified_only'\s*\}$/i;
 
@@ -275,6 +275,7 @@ function markDeclarations(
 ): Set<number> {
   const applied = new Set<number>();
   if (pragmas.length === 0) return applied;
+  source = loneCrAsLf(source);
   type Candidate = {
     kind: "type" | "block" | "pou";
     file: string;
