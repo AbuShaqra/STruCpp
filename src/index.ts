@@ -220,6 +220,7 @@ import {
   symbolTableFbInitLookup,
 } from "./semantic/fb-init.js";
 import { namedBitConstant, walkAST } from "./ast-utils.js";
+import { markBitConversions } from "./semantic/bit-conversions.js";
 import {
   buildLibraryTypeDefinition,
   dedupeStlibArchives,
@@ -3064,6 +3065,10 @@ function runPipeline(
     if (mergedOptions.cppNamesAsDeclared === true) {
       warnings.push(...unexportedDeclarationWarnings(ast));
     }
+    // Before a library's defaults join, which convert as their library does
+    if (!hasFeature(dialect.features, FEATURES.bit_conversions_by_value)) {
+      markBitConversions([ast]);
+    }
     // Before lowering, which adds names of its own: only names as written.
     if (iec3Rules) {
       const primaryName = mergedOptions.fileName ?? "main.st";
@@ -3537,6 +3542,8 @@ function runPipeline(
                 Array<ReadonlyArray<{ type: string; direction: string }>>
               >();
               for (const archive of mergedOptions.libraries ?? []) {
+                // The list of the standard functions themselves
+                if (archive.manifest.name === STD_FUNCTIONS_LIBRARY) continue;
                 for (const fn of archive.manifest.functions ?? []) {
                   const name = fn.name.toUpperCase();
                   const list = map.get(name) ?? [];

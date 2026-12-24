@@ -208,6 +208,7 @@ import {
   type FeatureId,
   type ResolvedDialect,
 } from "../dialect.js";
+import { markTestFileBitConversions } from "./bit-conversions.js";
 import { writtenTypeName } from "../frontend/inline-type-text.js";
 import { KEYWORD_SPECS } from "../dialect/keywords.js";
 import { SYNTAX_FEATURE_CHECKS } from "./syntax-feature-checks.js";
@@ -13875,6 +13876,9 @@ export class SemanticAnalyzer {
     for (const testCase of testFile.testCases) {
       rewriteRefExpressions(testCase.varBlocks, testGlobalCall);
       rewriteRefExpressions(testCase.body, testGlobalCall);
+    }
+    if (!hasFeature(this.features, FEATURES.bit_conversions_by_value)) {
+      markTestFileBitConversions(testFile);
     }
     const resolvedLibraries =
       libraries ?? sourceSymbolTables.resolvedLibraries ?? [];

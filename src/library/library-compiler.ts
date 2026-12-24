@@ -49,6 +49,7 @@ import { addReexports } from "./library-merged-declarations.js";
 import { compileLibraryGroup } from "./library-group-compiler.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
 import { type ConstantLookup, withConstantValues } from "./constant-values.js";
+import { archivedFunctionName } from "../semantic/bit-conversions.js";
 import { isElementaryType } from "../semantic/type-registry.js";
 import {
   globalDeclaration,
@@ -198,7 +199,7 @@ function serializeInitialValue(
       );
       return args.some((a) => a === undefined)
         ? undefined
-        : `${expr.functionName}(${args.join(", ")})`;
+        : `${archivedFunctionName(expr)}(${args.join(", ")})`;
     }
     default:
       return undefined;

@@ -104,6 +104,7 @@
     "no_new_user_type_arrays",
     "fb_exit",
     "multiline_strings",
+    "bit_conversions_by_value",
     "empty_constructs"
   ],
   "semantics": {}

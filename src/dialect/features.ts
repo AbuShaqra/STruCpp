@@ -610,6 +610,16 @@ export const FEATURES = Object.freeze(
       summary: "a string literal that runs over a line end",
       constructs: ["A string literal over a line end"],
     },
+    bit_conversions_by_value: {
+      docs: "`REAL_TO_DWORD`, `DWORD_TO_REAL`, `LREAL_TO_LWORD` and `LWORD_TO_LREAL`, also written `TO_DWORD(r)` and so on, convert the value, as TwinCAT does: `REAL_TO_DWORD(1.0)` is 1; without the feature they copy the bits, as in IEC 61131-3 Table 24: 16#3F800000 ([below](#bit_conversions_by_value))",
+      summary: "REAL_TO_DWORD and the like convert the value, not the bits",
+      constructs: [
+        "REAL_TO_DWORD",
+        "DWORD_TO_REAL",
+        "LREAL_TO_LWORD",
+        "LWORD_TO_LREAL",
+      ],
+    },
     empty_constructs: {
       docs: "a `CASE` without a label, with or without an `ELSE`, and a `STRUCT` without a field; IEC 61131-3 asks for at least one of each",
       summary: "a CASE without a label and a STRUCT without a field",

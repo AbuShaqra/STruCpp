@@ -1230,6 +1230,8 @@ export interface FunctionCallExpression extends TypedNode {
   queryInstance?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
   integerAsLreal?: true;
+  /** Set without the feature bit_conversions_by_value: a conversion of Table 24, which copies the bits where its argument is a REAL, LREAL, DWORD or LWORD (bit-conversions.ts). */
+  copiesBits?: true;
   /** Set on ABS of an unsigned expression (feature unsigned_abs), which is unchanged in this type. */
   unsignedAbs?: "UDINT" | "ULINT";
   /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, or ADD, SUB, MUL, DIV or MOD of different types, or NEG of an integer, built as this operator. */

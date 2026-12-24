@@ -9,7 +9,7 @@ shipped here.
 
 | Given                                       | Features in effect                                          |
 | ------------------------------------------- | ----------------------------------------------------------- |
-| no `--dialect`, no `--dialect-file`         | the default set: `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`, `enum_dot_qualify`, `struct_compare`, `dynamic_memory`, `var_inst`, `omitted_named_args`, `trailing_call_commas`, `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`, `contextual_keyword_names`, `statement_labels`, `permissive_for`, `property_header_semicolon`, `trailing_enum_commas`, `set_reset_assignments`, `enum_integer_ops`, `memory_builtins`, `library_inout_arguments`, `reference_property_writes`, `generic_inputs`, `array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`, `fb_input_read`, `default_var_external_access`, `qualified_only_attribute`, `var_in_out_constant`, `chained_assignments`, `persistent_variables`, `address_words`, `standard_parameter_names`, `pou_header_semicolon`, `duration_unit_fractions`, `multiline_strings`, `empty_constructs` |
+| no `--dialect`, no `--dialect-file`         | the default set: `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`, `enum_dot_qualify`, `struct_compare`, `dynamic_memory`, `var_inst`, `omitted_named_args`, `trailing_call_commas`, `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`, `contextual_keyword_names`, `statement_labels`, `permissive_for`, `property_header_semicolon`, `trailing_enum_commas`, `set_reset_assignments`, `enum_integer_ops`, `memory_builtins`, `library_inout_arguments`, `reference_property_writes`, `generic_inputs`, `array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`, `fb_input_read`, `default_var_external_access`, `qualified_only_attribute`, `var_in_out_constant`, `chained_assignments`, `persistent_variables`, `address_words`, `standard_parameter_names`, `pou_header_semicolon`, `duration_unit_fractions`, `multiline_strings`, `bit_conversions_by_value`, `empty_constructs` |
 | `--dialect iec-3`                           | none                                                        |
 | `--dialect <id>`                            | the profile's features plus those it inherits               |
 | one `--dialect-file <path>`, no `--dialect` | that file's profile                                         |
@@ -56,7 +56,7 @@ profile object), so the order the sources are given in never decides which profi
 
 ```bash
 $ strucpp --print-dialect
-{"id":null,"features":["action_arguments","address_words","array_of_arrays","bare_self_caret","chained_assignments","char_integer_compare","contextual_keyword_names","default_var_external_access","duration_unit_fractions","dynamic_memory","empty_array_literals","empty_constructs","empty_init_parens","enum_dot_qualify","enum_integer_ops","fb_input_read","fb_property","generic_inputs","library_inout_arguments","memory_builtins","multiline_strings","omitted_named_args","permissive_for","persistent_variables","pointer_to","pou_header_semicolon","property_header_semicolon","qualified_only_attribute","ref_assign","reference_property_writes","reference_to","set_reset_assignments","short_circuit_boolean_ops","st_actions","standard_parameter_names","statement_labels","struct_compare","trailing_call_commas","trailing_enum_commas","var_in_out_constant","var_inst","void_call_results"]}
+{"id":null,"features":["action_arguments","address_words","array_of_arrays","bare_self_caret","bit_conversions_by_value","chained_assignments","char_integer_compare","contextual_keyword_names","default_var_external_access","duration_unit_fractions","dynamic_memory","empty_array_literals","empty_constructs","empty_init_parens","enum_dot_qualify","enum_integer_ops","fb_input_read","fb_property","generic_inputs","library_inout_arguments","memory_builtins","multiline_strings","omitted_named_args","permissive_for","persistent_variables","pointer_to","pou_header_semicolon","property_header_semicolon","qualified_only_attribute","ref_assign","reference_property_writes","reference_to","set_reset_assignments","short_circuit_boolean_ops","st_actions","standard_parameter_names","statement_labels","struct_compare","trailing_call_commas","trailing_enum_commas","var_in_out_constant","var_inst","void_call_results"]}
 $ strucpp --dialect iec-3 --feature +program_methods --print-dialect
 {"id":"iec-3","features":["program_methods"]}
 ```
@@ -201,6 +201,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `no_new_user_type_arrays`     | no `__NEW(T, n)` of a FUNCTION_BLOCK, STRUCT or UNION `T`, of the sources or a library, an alias of one included, as in TwinCAT; an elementary type, an enumeration and an `ARRAY` TYPE are taken. Without the feature `n` objects are created                                                                                                                                                                                                |
 | `fb_exit`                     | a METHOD `FB_exit` of a FUNCTION_BLOCK runs when `__DELETE` frees an instance, that of a derived block behind a POINTER TO its base included, then those of the instances it holds, then the base block's; nothing else calls it ([below](#fb_exit)). Without the feature it is never called                                                                                                                                                  |
 | `multiline_strings`           | a string or character literal that runs over a line end, which becomes part of its value; IEC 61131-3 writes a line end as `$N`, `$L` or `$R` (default set)                                                                                                                                                                                                                                                                                   |
+| `bit_conversions_by_value`    | `REAL_TO_DWORD`, `DWORD_TO_REAL`, `LREAL_TO_LWORD` and `LWORD_TO_LREAL`, also written `TO_DWORD(r)` and so on, convert the value, as TwinCAT does: `REAL_TO_DWORD(1.0)` is 1; without the feature they copy the bits, as in IEC 61131-3 Table 24: 16#3F800000 ([below](#bit_conversions_by_value)) (default set)                                                                                                                              |
 | `empty_constructs`            | a `CASE` without a label, with or without an `ELSE`, and a `STRUCT` without a field; IEC 61131-3 asks for at least one of each (default set)                                                                                                                                                                                                                                                                                                  |
 
 ### Query operators
@@ -1552,6 +1553,22 @@ before analysis. Their exact results are **this compiler's rules**:
 
 `no_negated_outputs` refuses a form of IEC 61131-3: `f(NOT q => x)` stores the complement of the output `q` in `x`, and TwinCAT
 has no such call. The TwinCAT set has the feature; the default set and `iec-3` take the call.
+
+<a id="bit_conversions_by_value"></a>
+`bit_conversions_by_value` refuses nothing: it changes four conversions. IEC 61131-3 Table 24 defines `REAL_TO_DWORD`,
+`DWORD_TO_REAL`, `LREAL_TO_LWORD` and `LWORD_TO_LREAL` as a copy of the bits, TwinCAT converts the value:
+
+| Call | with the feature | without it (`iec-3`) |
+| ---- | ---------------- | -------------------- |
+| `REAL_TO_DWORD(1.0)`, `TO_DWORD(r)` of a REAL 1.0 | 1 | 16#3F800000 |
+| `DWORD_TO_REAL(16#3F800000)`, `TO_REAL(d)` of that DWORD | 1065353216.0 | 1.0 |
+| `LREAL_TO_LWORD(1.0)` | 1 | 16#3FF0000000000000 |
+
+The argument of a typed name first becomes the type it names. An overloaded name copies the bits where its argument has the type
+of the table: `TO_DWORD` of an LREAL and `TO_LWORD` of a REAL convert the value in every set. An untyped REAL constant counts as
+that type (`TO_LWORD(1.0)` is `LREAL_TO_LWORD(1.0)`), an untyped integer does not: `TO_REAL(16#3F800000)` is 1065353216.0. The other
+pairs, `REAL_TO_WORD` say, convert the value in every set. A library keeps the conversions of the set it was compiled with, the
+defaults of its inputs and types and its constants included. The default set and the TwinCAT set have the feature.
 
 `plain_en_eno` changes what a call does. In IEC 61131-3 a call with `EN` FALSE does not run the body and `ENO` tells whether it
 ran, and a POU that declares `EN` or `ENO` itself keeps that meaning. In TwinCAT a declared `EN` or `ENO` is a parameter like

@@ -1322,6 +1322,16 @@ inline auto CONVERT(From value) noexcept
     return To(iec_convert_value<typename To::value_type>(value));
 }
 
+/** The bits of `value` as a From, taken as a To of the same size (IEC 61131-3 Table 24: REAL and DWORD, LREAL and LWORD). */
+template<typename To, typename From, typename T>
+inline IECVar<To> iec_copy_bits(T value) noexcept {
+    static_assert(sizeof(To) == sizeof(From), "a copy of the bits keeps the size");
+    const From from = static_cast<From>(detail::iec_conversion_source(iec_unwrap(value)));
+    To to;
+    std::memcpy(&to, &from, sizeof(To));
+    return IECVar<To>(to);
+}
+
 // Specific conversion functions (aliases for clarity)
 template<typename T> inline IEC_BOOL TO_BOOL(T v) noexcept { return CONVERT<IEC_BOOL>(v); }
 template<typename T> inline IEC_SINT TO_SINT(T v) noexcept { return CONVERT<IEC_SINT>(v); }

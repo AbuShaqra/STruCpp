@@ -63,6 +63,7 @@ const DEFAULT_PROFILE_FEATURE_IDS = [
   "pou_header_semicolon",
   "duration_unit_fractions",
   "multiline_strings",
+  "bit_conversions_by_value",
   "empty_constructs",
 ] as const satisfies readonly FeatureId[];
 

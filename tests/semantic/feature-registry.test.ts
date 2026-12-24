@@ -121,6 +121,7 @@ const EXPECTED_FEATURE_IDS = [
   "no_new_user_type_arrays",
   "fb_exit",
   "multiline_strings",
+  "bit_conversions_by_value",
   "empty_constructs",
 ];
 
@@ -129,6 +130,7 @@ const DEFAULT_FEATURE_IDS = [
   "address_words",
   "array_of_arrays",
   "bare_self_caret",
+  "bit_conversions_by_value",
   "chained_assignments",
   "char_integer_compare",
   "contextual_keyword_names",

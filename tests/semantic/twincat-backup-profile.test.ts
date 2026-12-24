@@ -21,6 +21,7 @@ const EXPECTED_FEATURES = [
   "address_words",
   "array_of_arrays",
   "bare_self_caret",
+  "bit_conversions_by_value",
   "bit_type",
   "bit_variables",
   "call_result_access",
