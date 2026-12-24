@@ -329,16 +329,26 @@ inline void var_unforce(VarTypeTag, void* ptr) {
 // Lookup Helpers
 // =============================================================================
 
+/** Whether two ST names are one: their case (A to Z) does not matter. */
+inline bool same_name(const std::string& a, const char* b) {
+    const auto upper = [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; };
+    if (a.size() != std::strlen(b)) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (upper(a[i]) != upper(b[i])) return false;
+    }
+    return true;
+}
+
 inline ProgramDescriptor* find_program(ProgramDescriptor* programs, size_t count, const std::string& name) {
     for (size_t i = 0; i < count; ++i) {
-        if (name == programs[i].name) return &programs[i];
+        if (same_name(name, programs[i].name)) return &programs[i];
     }
     return nullptr;
 }
 
 inline VarDescriptor* find_var(ProgramDescriptor* prog, const std::string& name) {
     for (size_t i = 0; i < prog->var_count; ++i) {
-        if (name == prog->vars[i].name) return &prog->vars[i];
+        if (same_name(name, prog->vars[i].name)) return &prog->vars[i];
     }
     return nullptr;
 }
@@ -469,7 +479,7 @@ inline std::string process_command(
     if (cmd == "list_vars") {
         std::string result = "OK:";
         for (size_t p = 0; p < program_count; ++p) {
-            if (!args_str.empty() && args_str != programs[p].name) continue;
+            if (!args_str.empty() && !same_name(args_str, programs[p].name)) continue;
             for (size_t i = 0; i < programs[p].var_count; ++i) {
                 auto& v = programs[p].vars[i];
                 bool forced = var_is_forced(v.type, v.var_ptr);
@@ -1065,13 +1075,13 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
             // Find program index
             size_t prog_idx = SIZE_MAX;
             for (size_t i = 0; i < program_count; ++i) {
-                if (pn == programs[i].name) { prog_idx = i; break; }
+                if (same_name(pn, programs[i].name)) { prog_idx = i; break; }
             }
             if (prog_idx == SIZE_MAX) { ic_printf("[red]Unknown program: %s[/]\n", pn.c_str()); continue; }
             // Find var index
             size_t var_idx = SIZE_MAX;
             for (size_t i = 0; i < programs[prog_idx].var_count; ++i) {
-                if (vn == programs[prog_idx].vars[i].name) { var_idx = i; break; }
+                if (same_name(vn, programs[prog_idx].vars[i].name)) { var_idx = i; break; }
             }
             if (var_idx == SIZE_MAX) { ic_printf("[red]Unknown variable: %s in %s[/]\n", vn.c_str(), pn.c_str()); continue; }
             // Check for duplicates
