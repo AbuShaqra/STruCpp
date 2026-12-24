@@ -410,6 +410,16 @@ describe("checks of numbers in initial values", () => {
     }
   });
 
+  it("takes a wider constant that fits into a STRUCT default as a statement does", () => {
+    const source = `VAR_GLOBAL CONSTANT L : LINT := 1; B : BYTE := 16#0F; W : WORD := 16#F0; END_VAR
+TYPE CO : (red, green, blue); ST : STRUCT c : CO := L; i : SINT := L; w : WORD := NOT (B OR W); END_STRUCT END_TYPE
+PROGRAM Main VAR s : ST; END_VAR s.c := L; s.i := L; s.w := NOT (B OR W); END_PROGRAM`;
+    for (const options of [{}, { features: TWINCAT }]) {
+      const r = check(source, options);
+      expect([r.messages, r.warned]).toEqual([[], []]);
+    }
+  });
+
   it("takes untyped constants into any number type without a word", () => {
     for (const [type, value] of [
       ["ULINT", "5"],

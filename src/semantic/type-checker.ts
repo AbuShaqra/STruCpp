@@ -27533,11 +27533,17 @@ export class TypeChecker {
     // A typed literal (`DINT#5`) keeps its type; an untyped constant or a
     // named constant is judged by its value.
     let bare = value;
-    while (bare.kind === "ParenthesizedExpression") bare = bare.expression;
+    // Also a named constant folded into a STRUCT default
+    let named = false;
+    while (bare.kind === "ParenthesizedExpression") {
+      named ||= bare.foldedConstant === true;
+      bare = bare.expression;
+    }
+    named ||= bare.kind === "VariableExpression";
     const v =
       this.untypedConstantKind(value) === "INT"
         ? this.constantIntegerValue(value)
-        : bare.kind === "VariableExpression" && scope !== undefined
+        : named && scope !== undefined
           ? foldIntegerConstant(bare, scope)
           : undefined;
     if (v !== undefined) return v >= range.min && v <= range.max;
