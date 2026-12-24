@@ -362,6 +362,153 @@ ${program("k : K; x : INT;", "x := k.M(1); x := k.M(a := 1);")}`;
   });
 });
 
+describe("FOR bounds its control variable cannot count to", () => {
+  const loop = (variables: string, control: string): string =>
+    program(variables, `FOR ${control} DO r[0] := r[0] + 1; END_FOR;`);
+  const type = (label: string, bound: string): string =>
+    `FOR ${label} value type ${bound} is not compatible with control variable type INT`;
+
+  it.each<[string, string[]]>([
+    ["j := 0 TO 1.5", [type("end", "REAL")]],
+    ["j := 1.5 TO 3", [type("start", "REAL")]],
+    ["j := 0 TO 3 BY 1.5", [type("step", "REAL")]],
+    ["j := 0 TO l", [type("end", "LREAL")]],
+    ["j := 0 TO TRUE", [type("end", "BOOL")]],
+    [
+      "j := b TO b BY b",
+      [type("start", "BOOL"), type("end", "BOOL"), type("step", "BOOL")],
+    ],
+  ])("a REAL or BOOL bound: %s", (control, expected) => {
+    const source = loop("j : INT; l : LREAL; b : BOOL;", control);
+    for (const [, options] of STANDARD_LISTS) {
+      expect(errorsOf(source, options)).toEqual(expected);
+    }
+    for (const [, options] of LENIENT) {
+      expect(errorsOf(source, options)).toEqual([]);
+      expect(warningsOf(source, options)).toEqual(expected);
+    }
+  });
+
+  const zero =
+    "The increment of the FOR loop is 0: it does not end by its end value";
+  const past = (end: string, base: string, name: string): string =>
+    `FOR end value ${end} is outside ${base}, the type of control variable '${name}': the loop does not end there`;
+  const limit = (end: string, which: string, base: string): string =>
+    `FOR end value ${end} is the ${which} value of ${base}, the type of control variable 'v': the loop does not end there`;
+  const ENDLESS: Array<[string, string, string]> = [
+    ["v : INT;", "v := 0 TO 5 BY 0", zero],
+    ["v : INT; z : INT;", "v := z TO 5 BY 1 - 1", zero],
+    ["v : INT;", "v := 0 TO 70000", past("70000", "INT", "v")],
+    ["v : UINT;", "v := 5 TO -1 BY -1", past("-1", "UINT", "v")],
+    ["v : SINT;", "v := 0 TO 127", limit("127", "largest", "SINT")],
+    ["v : USINT;", "v := 5 TO 0 BY -1", limit("0", "smallest", "USINT")],
+    [
+      "v : DINT;",
+      "v := 0 TO 2147483647",
+      limit("2147483647", "largest", "DINT"),
+    ],
+  ];
+  it.each(ENDLESS)("a loop without an end: %s %s", (variables, control, w) => {
+    for (const [, options] of SETS) {
+      const source = loop(variables, control);
+      expect(errorsOf(source, options)).toEqual([]);
+      expect(warningsOf(source, options)).toContain(w);
+    }
+  });
+
+  it.each([
+    ["v : INT;", "v := 5 TO 0 BY 0"],
+    ["v : INT; z : INT;", "v := 0 TO 5 BY z"],
+    ["v : SINT;", "v := 0 TO 126"],
+    ["v : USINT;", "v := 5 TO 1 BY -1"],
+    ["v : USINT;", "v := 5 TO 0"],
+    ["v : INT;", "v := 0 TO SEL(TRUE, 1, 2)"],
+  ])("a loop that ends gives no warning: %s %s", (variables, control) => {
+    expect(warningsOf(loop(variables, control))).toEqual([]);
+  });
+
+  it("an EXIT may end the loop", () => {
+    expect(
+      warningsOf(
+        program(
+          "v : USINT;",
+          "FOR v := 0 TO 255 DO IF v = 255 THEN EXIT; END_IF END_FOR",
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it("says once that an enumeration cannot count", () => {
+    const source = `TYPE En : (A1, B1, C1); END_TYPE\n${loop("v : En;", "v := A1 TO C1")}`;
+    for (const options of [{}, { dialect: "iec-3" }]) {
+      expect(errorsOf(source, options)).toEqual([
+        "FOR control variable 'v' must be an integer type, got En",
+      ]);
+    }
+  });
+});
+
+describe("a FOR loop that alters what its bounds read", () => {
+  const source = (control: string, body: string): string => `TYPE Sn : STRUCT
+n, m : INT; g : ARRAY[0..1, 0..1] OF INT;
+END_STRUCT END_TYPE
+FUNCTION Inc : INT VAR_IN_OUT z : INT; END_VAR z := z + 1; Inc := z; END_FUNCTION
+FUNCTION Give : INT VAR_OUTPUT o : INT; END_VAR o := 1; Give := 1; END_FUNCTION
+${program("i, e, x : INT; a : ARRAY[0..3] OF INT; s, t : Sn;", `FOR ${control} DO ${body} END_FOR;`)}`;
+  const altered = (verb: string, name: string): string =>
+    `The FOR loop ${verb} '${name}', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)`;
+  const written = "; the loop runs as written";
+
+  it.each([
+    ["i := 0 TO a[0]", "a[0] := 1;", "a[0]"],
+    ["i := 0 TO s.n", "s.n := 1;", "s.n"],
+    ["i := 0 TO s.n", "s := t;", "s.n"],
+    ["i := 0 TO s.g[1, 0]", "s.g[1, 0] := 1;", "s.g[1, 0]"],
+    ["i := 0 TO 3 BY a[1]", "a[1] := 1;", "a[1]"],
+    ["i := 0 TO a[0]", "x := Inc(a[0]);", "a[0]"],
+    ["i := 0 TO a[0]", "x := Give(o => a[0]);", "a[0]"],
+    ["i := 0 TO e", "e.0 := TRUE;", "e"],
+  ])("FOR %s DO %s", (control, body, name) => {
+    const program = source(control, body);
+    for (const [, options] of STANDARD_LISTS) {
+      expect(errorsOf(program, options)).toEqual([altered("alters", name)]);
+    }
+    for (const [, options] of LENIENT) {
+      expect(errorsOf(program, options)).toEqual([]);
+      expect(warningsOf(program, options)).toEqual([
+        altered("alters", name) + written,
+      ]);
+    }
+  });
+
+  it.each([
+    ["i := 0 TO a[0]", "a[e] := 1;", "a[0]"],
+    ["i := 0 TO a[0]", "a[i] := 1;", "a[0]"],
+    ["i := 0 TO a[e]", "a[0] := 1;", "a[...]"],
+  ])("only warns where an index is computed: FOR %s DO %s", (...row) => {
+    const [control, body, name] = row;
+    for (const [, options] of SETS) {
+      expect(errorsOf(source(control, body), options)).toEqual([]);
+      expect(warningsOf(source(control, body), options)).toEqual([
+        altered("may alter", name) + written,
+      ]);
+    }
+  });
+
+  it.each([
+    ["i := 0 TO a[0]", "a[1] := 1;"],
+    ["i := 1 TO a[0]", "a[i] := 1;"],
+    ["i := 0 TO s.n", "s.m := 1; t.n := 1;"],
+    ["i := 0 TO s.g[1, 0]", "s.g[0, 1] := 1;"],
+    ["i := 0 TO UPPER_BOUND(a, 1) - 1", "a[0] := 1;"],
+  ])("says nothing of other storage: FOR %s DO %s", (control, body) => {
+    expect(
+      warningsOf(source(control, body)).filter((w) => w.includes("alter")),
+    ).toEqual([]);
+    expect(errorsOf(source(control, body), { dialect: "iec-3" })).toEqual([]);
+  });
+});
+
 describe.skipIf(!hasGpp)("calls and statements, built and run", () => {
   let tempDir: string;
   let pchPath: string;
