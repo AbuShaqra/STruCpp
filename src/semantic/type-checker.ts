@@ -14510,19 +14510,16 @@ export class TypeChecker {
 
   /** `value` as the base type of the enumeration `selector` stores it. */
   private inSelectorBase(
-    value: number | undefined,
+    value: bigint | undefined,
     selector: IECType | undefined,
-  ): number | undefined {
+  ): bigint | undefined {
     if (value === undefined || selector?.typeKind !== "enum") return value;
     const base = this.enumBaseElementary(selector);
     const range = base && integerTypeRange(base.name);
-    if (!base || !range || !Number.isSafeInteger(value)) return value;
-    const bits = base.sizeBits;
-    return Number(
-      Number(range.min) < 0
-        ? BigInt.asIntN(bits, BigInt(value))
-        : BigInt.asUintN(bits, BigInt(value)),
-    );
+    if (!base || !range) return value;
+    return range.min < 0n
+      ? BigInt.asIntN(base.sizeBits, value)
+      : BigInt.asUintN(base.sizeBits, value);
   }
 
   /** Whether an enumeration's number stands where a number is expected. */
@@ -14989,8 +14986,8 @@ export class TypeChecker {
       this.initializerScope ??
       this.lastResolvedScope ??
       this.symbolTables.globalScope;
-    const value = this.namedLabelValue(e, scope);
-    if (value !== undefined) return value;
+    const value = this.namedConstantValue(e, scope);
+    if (value !== undefined) return Number(value);
     const written = this.writtenConstant(e, scope);
     return written !== undefined ? null : undefined;
   }
@@ -50664,7 +50661,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const enums = new Set<string>();
-    const ranges: Array<{ lo: number; hi: number; named: boolean }> = [];
+    const ranges: Array<{ lo: bigint; hi: bigint; named: boolean }> = [];
     delete stmt.overlappingLabels;
     const selectorType = stmt.selector.resolvedType;
     const selectorBase =
@@ -50707,9 +50704,9 @@ export class TypeChecker {
           : lo;
         // An enumeration value compared numerically once a range is involved
         const num = (
-          v: number | string | undefined,
+          v: bigint | string | undefined,
           e: Expression,
-        ): number | undefined =>
+        ): bigint | undefined =>
           typeof v === "string" ? this.namedLabelValue(e, scope) : v;
         let duplicate = false;
         let text = "";
@@ -50730,12 +50727,12 @@ export class TypeChecker {
         } else {
           const l = num(lo, label.start);
           const h = label.end ? num(hi, label.end) : l;
-          if (typeof l !== "number" || typeof h !== "number" || h < l) continue;
+          if (l === undefined || h === undefined || h < l) continue;
           const over = ranges.filter((r) => l <= r.hi && r.lo <= h);
           duplicate = over.length > 0;
           named ||= over.some((r) => r.named);
           ranges.push({ lo: l, hi: h, named });
-          const shown = (e: Expression, v: number): string =>
+          const shown = (e: Expression, v: bigint): string =>
             e.kind === "LiteralExpression" && isCharLabel(e)
               ? e.rawValue
               : String(v);
@@ -50786,12 +50783,11 @@ export class TypeChecker {
     ) {
       return;
     }
-    const named = this.namedLabelValue(value, scope);
+    const named = this.namedConstantValue(value, scope);
     // A REAL constant, refused as a label of another type
-    if (named !== undefined && !Number.isSafeInteger(named)) return;
+    if (typeof named === "number") return;
     const number =
-      exactIntegerValue(value) ??
-      (named === undefined ? foldIntegerConstant(value, scope) : BigInt(named));
+      exactIntegerValue(value) ?? named ?? foldIntegerConstant(value, scope);
     if (number === undefined || (number >= range.min && number <= range.max)) {
       return;
     }
@@ -51078,17 +51074,15 @@ export class TypeChecker {
   }
 
   /** The value of a label `1 + 1`, or the code of a CHAR or WCHAR literal. */
-  private computedLabelValue(e: Expression): number | undefined {
+  private computedLabelValue(e: Expression): bigint | undefined {
     while (e.kind === "ParenthesizedExpression") e = e.expression;
     if (e.kind === "LiteralExpression" && isCharLabel(e)) {
       const { units } = charLiteralUnits(e.rawValue);
-      return units.length === 1 ? units[0] : undefined;
+      return units.length === 1 ? BigInt(units[0]!) : undefined;
     }
-    if (e.kind !== "BinaryExpression") return undefined;
-    const value = this.constantIntegerValue(e);
-    return value === undefined || !Number.isSafeInteger(Number(value))
-      ? undefined
-      : Number(value);
+    return e.kind === "BinaryExpression"
+      ? this.constantIntegerValue(e)
+      : undefined;
   }
 
   /**
@@ -51096,7 +51090,16 @@ export class TypeChecker {
    * or a value of an enumeration of this compile (explicit values, else the
    * one after the previous); undefined otherwise.
    */
-  private namedLabelValue(e: Expression, scope: Scope): number | undefined {
+  private namedLabelValue(e: Expression, scope: Scope): bigint | undefined {
+    const value = this.namedConstantValue(e, scope);
+    return typeof value === "bigint" ? value : undefined;
+  }
+
+  /** As {@link namedLabelValue}; the value of a REAL constant that is no integer is a number. */
+  private namedConstantValue(
+    e: Expression,
+    scope: Scope,
+  ): bigint | number | undefined {
     while (e.kind === "ParenthesizedExpression") e = e.expression;
     if (e.kind !== "VariableExpression" || e.subscripts.length > 0) {
       return undefined;
@@ -51109,11 +51112,13 @@ export class TypeChecker {
           return undefined;
         }
         const written = evalIntConst(decl.initialValue);
+        if (written === undefined || !Number.isInteger(written)) return written;
         // The value as the declared type holds it; a REAL's stays as written
-        if (written === undefined || !Number.isSafeInteger(written)) {
-          return written;
-        }
-        return Number(foldIntegerConstant(e, scope, true) ?? written);
+        return (
+          foldIntegerConstant(e, scope, true) ??
+          exactIntegerValue(decl.initialValue) ??
+          (Number.isSafeInteger(written) ? BigInt(written) : written)
+        );
       }
     }
     const typed =
@@ -51133,32 +51138,38 @@ export class TypeChecker {
       (typeName === undefined
         ? undefined
         : this.symbolTables.lookupType(typeName)?.declaration?.definition);
-    if (def?.kind !== "EnumDefinition") return undefined;
-    let next = 0;
-    for (const m of def.members) {
-      const v = m.value === undefined ? next : evalIntConst(m.value);
-      if (v === undefined) return undefined;
-      if (m.name.toUpperCase() === member) return v;
-      next = v + 1;
-    }
-    return undefined;
+    return def?.kind === "EnumDefinition"
+      ? this.enumNumbers(def).get(member)
+      : undefined;
   }
 
-  /** An integer (number) or an enum value (its upper-case name), else undefined. */
+  /** The numbers of an enumeration's values by upper-case name, up to the first one not known. */
+  private enumNumbers(def: EnumDefinition): Map<string, bigint> {
+    const numbers = new Map<string, bigint>();
+    let next = 0n;
+    for (const { name, value } of def.members) {
+      const own = value === undefined ? next : exactIntegerValue(value);
+      if (own === undefined) break;
+      const upper = name.toUpperCase();
+      if (!numbers.has(upper)) numbers.set(upper, own);
+      next = own + 1n;
+    }
+    return numbers;
+  }
+
+  /** An integer or an enum value (its upper-case name), else undefined. */
   private caseLabelValue(
     expr: Expression,
     scope: Scope,
-  ): number | string | undefined {
+  ): bigint | string | undefined {
     switch (expr.kind) {
       case "ParenthesizedExpression":
         return this.caseLabelValue(expr.expression, scope);
       case "LiteralExpression":
-        return expr.literalType === "INT" && typeof expr.value === "number"
-          ? expr.value
-          : undefined;
+        return exactIntegerValue(expr);
       case "UnaryExpression": {
         const v = this.caseLabelValue(expr.operand, scope);
-        if (typeof v !== "number") return undefined;
+        if (typeof v !== "bigint") return undefined;
         return expr.operator === "-"
           ? -v
           : expr.operator === "+"

@@ -305,3 +305,58 @@ END_PROGRAM`),
     ).toBe(1);
   });
 });
+
+describe("CASE labels past 2^53", () => {
+  const DECLARED = `VAR_GLOBAL CONSTANT k1 : LINT := 9007199254740992; k2 : LINT := 9007199254740993; END_VAR
+TYPE
+  EB : LINT (a := 9007199254740992, b, c := 9007199254740993);
+  EU : ULINT (u1 := 18446744073709551614, u2);
+END_TYPE`;
+  const program = (type: string, labels: string): string =>
+    `${DECLARED}
+PROGRAM Main VAR v : ${type}; n : INT; END_VAR
+CASE v OF ${labels} END_CASE;
+END_PROGRAM`;
+  const overlaps = (label: string): string =>
+    `CASE label ${label} overlaps an earlier label; only the first that matches runs`;
+
+  it.each([
+    ["EB", "a: n := 1; b: n := 2;"],
+    ["EB", "EB.b: n := 1; EB.a: n := 2;"],
+    ["EU", "u1: n := 1; u2: n := 2;"],
+    ["LINT", "k1: n := 1; k2: n := 2;"],
+    ["LINT", "k1: n := 1; 9007199254740993: n := 2;"],
+    ["LINT", "9007199254740992: n := 1; 9007199254740993: n := 2;"],
+    ["LINT", "-9007199254740993: n := 1; -9007199254740992: n := 2;"],
+    ["ULINT", "18446744073709551614: n := 1; 18446744073709551615: n := 2;"],
+    [
+      "LINT",
+      "9007199254740990..9007199254740992: n := 1; 9007199254740993: n := 2;",
+    ],
+  ])("%s: %s differ", (type, labels) => {
+    const none = { errors: [], warnings: [] };
+    expect(messages(program(type, labels))).toEqual(none);
+    expect(messages(program(type, labels), { strict: true })).toEqual(none);
+  });
+
+  it.each([
+    ["EB", "b: n := 1; c: n := 2;", "C"],
+    ["EB", "a..b: n := 1; c: n := 2;", "C"],
+    ["LINT", "k2: n := 1; 9007199254740993: n := 2;", "9007199254740993"],
+  ])("%s: %s share a value", (type, labels, label) => {
+    expect(messages(program(type, labels)).warnings).toEqual([overlaps(label)]);
+    expect(messages(program(type, labels), { strict: true }).errors).toEqual([
+      `Duplicate CASE label ${label}`,
+    ]);
+  });
+
+  it.skipIf(!hasGpp)("run the branch of their value", () => {
+    expect(
+      result(`${DECLARED}
+PROGRAM Main VAR v : EB := b; l : LINT := 9007199254740993; n : INT; END_VAR
+CASE v OF a: n := 1; b: n := 2; END_CASE;
+CASE l OF k1: n := n + 10; k2: n := n + 20; END_CASE;
+END_PROGRAM`),
+    ).toBe(22);
+  });
+});
