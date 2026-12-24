@@ -10635,16 +10635,17 @@ export class TypeChecker {
       this.markDereferencedChar(expr.left, scope);
       this.markDereferencedChar(expr.right, scope);
       const derefChar = this.charTypeOf(accessed);
-      if (derefChar !== undefined) {
+      const otherRead = otherType ?? this.accessedElementaryType(other, scope);
+      if (derefChar !== undefined || this.charTypeOf(otherRead) !== undefined) {
         const adapted = this.adaptCharLiteral(other, derefChar);
         const otherResolved = adapted
           ? other.resolvedType
-          : (otherType ?? this.resolveExprType(other, scope));
-        if (otherResolved !== undefined) {
+          : (otherRead ?? this.resolveExprType(other, scope));
+        if (accessed !== undefined && otherResolved !== undefined) {
           const [l, r] =
             leftType === undefined
-              ? [accessed!, otherResolved]
-              : [otherResolved, accessed!];
+              ? [accessed, otherResolved]
+              : [otherResolved, accessed];
           return this.inferCharBinaryType(expr, l, r);
         }
       }
@@ -11442,7 +11443,9 @@ export class TypeChecker {
     for (const arg of args) {
       this.adaptCharLiteral(arg.value, charType);
       if (scope) this.markDereferencedChar(arg.value, scope);
-      const t = arg.value.resolvedType;
+      const t =
+        arg.value.resolvedType ??
+        (scope && this.accessedElementaryType(arg.value, scope));
       if (
         t !== undefined &&
         this.charTypeOf(t) !== charType &&
