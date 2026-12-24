@@ -3461,9 +3461,11 @@ export class TypeChecker {
   }
 
   private resolveFieldTypeAnywhere(
-    typeName: string,
+    ownerName: string,
     fieldName: string,
   ): string | undefined {
+    // The members of an alias are those of the type it names
+    const typeName = this.aliasBase(ownerName);
     if (this.ast) {
       const local = resolveFieldType(typeName, fieldName, this.ast);
       if (local) return local;
@@ -8567,7 +8569,7 @@ export class TypeChecker {
           if (this.isUnionStorageType(currentTypeName)) inUnion = true;
           // Resolve struct/FB field (local AST + dependency-library FB members)
           const fieldDecl = resolveFieldDeclaration(
-            currentTypeName,
+            this.aliasBase(currentTypeName),
             step.name,
             this.ast,
           );
