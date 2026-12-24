@@ -107,6 +107,7 @@ import type {
   FunctionSymbol,
   SymbolTables,
   Scope,
+  ConstantSymbol,
   VariableSymbol,
 } from "./symbol-table.js";
 import { Scope as SymbolScope } from "./symbol-table.js";
@@ -2021,7 +2022,13 @@ export class TypeChecker {
         this.resolveFieldTypeAnywhere(owner, step.name) ??
         this.numericPropertyType(owner, step.name);
       if (fieldType === undefined) {
-        this.reportUnknownMember(owner, step.name, expr, scope);
+        this.reportUnknownMember(
+          owner,
+          step.name,
+          expr,
+          scope,
+          step === steps[steps.length - 1],
+        );
         return;
       }
       type = fieldType;
@@ -3744,13 +3751,13 @@ export class TypeChecker {
     name: string,
     expr: VariableExpression | CallResultAccessExpression,
     scope: Scope,
-    /** On a call result: `name` is its last selector. */
-    lastOfCallResult = false,
+    /** `name` is the last selector: a bit may be selected by it. */
+    isLast: boolean,
   ): void {
     if (!this.ast || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return;
     const memberUpper = name.toUpperCase();
     if (memberUpper === "EN" || memberUpper === "ENO") return;
-    const upper = this.aliasBase(ownerName);
+    const upper = this.bitOwnerBase(ownerName);
     if (this.resolveFieldTypeAnywhere(upper, name) !== undefined) return;
     if (this.fbPropertyType(upper, name) !== undefined) return;
     let what: string | undefined;
@@ -3762,19 +3769,20 @@ export class TypeChecker {
       // `w.C_BIT`: a bit selected by a named constant, not a member.
       const sym = scope.lookup(name);
       if (sym?.kind === "constant" || sym?.kind === "variable") {
-        const last =
-          expr.kind === "VariableExpression"
-            ? expr.fieldAccess[expr.fieldAccess.length - 1]
-            : lastOfCallResult
-              ? name
-              : undefined;
-        if (
-          getBitAccessWidth(canonicalElementaryName(upper)) !== undefined &&
-          last?.toUpperCase() === memberUpper
-        ) {
-          expr.namedBitIndex = true;
+        const bits = getBitAccessWidth(canonicalElementaryName(upper));
+        if (isLast) {
+          if (bits === undefined) {
+            this.reportMemberOnce(
+              `Bit access is not valid on type ${ownerName}`,
+              name,
+              expr,
+            );
+          } else {
+            expr.namedBitIndex = true;
+            this.checkNamedBitIndex(ownerName, bits, name, sym, expr, scope);
+          }
+          return;
         }
-        return;
       }
       what = `A value of type '${upper}'`;
     } else if (this.resolveNamedType(upper).typeKind === "enum") {
@@ -3799,16 +3807,97 @@ export class TypeChecker {
       what = `Interface '${upper}'`;
     }
     if (what === undefined) return;
+    this.reportMemberOnce(`${what} has no member '${name}'`, name, expr);
+  }
+
+  /** Report `message` about the member or bit `name` of `expr`, once however often it is visited. */
+  private reportMemberOnce(
+    message: string,
+    name: string,
+    expr: { sourceSpan: SourceSpan },
+  ): void {
     const span = expr.sourceSpan;
-    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${memberUpper}`;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${name.toUpperCase()}`;
     if (this.unknownMemberReported.has(key)) return;
     this.unknownMemberReported.add(key);
-    this.addError(
-      `${what} has no member '${name}'`,
-      span.startLine,
-      span.startCol,
-      span.file,
-    );
+    this.addError(message, span.startLine, span.startCol, span.file);
+  }
+
+  /** The elementary type whose bits a value of `name` has: through aliases and subranges, a library's too; upper case. */
+  private bitOwnerBase(name: string): string {
+    return this.subrangeBase(this.aliasBase(name));
+  }
+
+  /**
+   * `w.K`: a bit is selected by an integer constant inside the value's width.
+   * A constant whose value is not known here is checked at run time.
+   */
+  private checkNamedBitIndex(
+    ownerName: string,
+    bits: number,
+    name: string,
+    found: ConstantSymbol | VariableSymbol,
+    expr: VariableExpression | CallResultAccessExpression,
+    scope: Scope,
+  ): void {
+    delete expr.namedBitWidth;
+    // A VAR_EXTERNAL is the global it names, CONSTANT or not
+    const global =
+      found.isExternal === true
+        ? this.symbolTables.globalScope.lookup(name)
+        : undefined;
+    const sym =
+      global?.kind === "constant" || global?.kind === "variable"
+        ? global
+        : found;
+    if (sym.kind !== "constant" && sym.declaration?.libraryConstant !== true) {
+      this.reportMemberOnce(
+        `A bit is selected by a number or an integer constant, not by the variable '${name}'`,
+        name,
+        expr,
+      );
+      return;
+    }
+    const type = sym.declaration.type;
+    const base = canonicalElementaryName(this.bitOwnerBase(type.name));
+    if (
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      base === "BOOL" ||
+      getBitAccessWidth(base) === undefined
+    ) {
+      this.reportMemberOnce(
+        `A bit is selected by a number or an integer constant, not by '${name}' of type ${type.name}`,
+        name,
+        expr,
+      );
+      return;
+    }
+    // A VAR_INPUT CONSTANT has the value its call gives it
+    const value =
+      sym.kind === "constant" && sym.isInput === true
+        ? undefined
+        : foldIntegerConstant(
+            {
+              kind: "VariableExpression",
+              sourceSpan: expr.sourceSpan,
+              name,
+              subscripts: [],
+              fieldAccess: [],
+              isDereference: false,
+            },
+            global === undefined ? scope : this.symbolTables.globalScope,
+            true,
+          );
+    if (value === undefined) {
+      expr.namedBitWidth = bits;
+    } else if (value < 0n || value >= BigInt(bits)) {
+      this.reportMemberOnce(
+        `Bit index ${value} is out of range for type ${ownerName} (0..${bits - 1})`,
+        name,
+        expr,
+      );
+    }
   }
 
   /** `x.Bb` of a variable `x` of an enumeration: a value belongs to the type, not to its variables. */
@@ -4883,7 +4972,12 @@ export class TypeChecker {
         above === 0 &&
         form !== undefined &&
         elementLevels > 0 &&
-        list.elements.every((e) => e.kind === "ArrayLiteralExpression")
+        list.elements.some((e) => e.kind === "ArrayLiteralExpression") &&
+        list.elements.every(
+          (e) =>
+            e.kind === "ArrayLiteralExpression" ||
+            this.initializerLevels.get(e) === elementLevels,
+        )
       ) {
         list.elementsAreArrays = true;
       }
@@ -7366,9 +7460,14 @@ export class TypeChecker {
                   step.name,
                   expr,
                   scope,
+                  index === expr.accessChain.length - 1,
                 );
               }
-              currentType = undefined;
+              // A bit selected by a named constant (`w.K`)
+              currentType =
+                expr.namedBitIndex === true
+                  ? ELEMENTARY_TYPES["BOOL"]
+                  : undefined;
               currentTypeName = undefined;
             }
           }
@@ -7629,9 +7728,18 @@ export class TypeChecker {
               currentType = this.resolveNamedType(fieldType);
             } else {
               if (currentType?.typeKind !== "reference") {
-                this.reportUnknownMember(currentTypeName, field, expr, scope);
+                this.reportUnknownMember(
+                  currentTypeName,
+                  field,
+                  expr,
+                  scope,
+                  index === expr.fieldAccess.length - 1 && !expr.isDereference,
+                );
               }
-              currentType = undefined;
+              currentType =
+                expr.namedBitIndex === true
+                  ? ELEMENTARY_TYPES["BOOL"]
+                  : undefined;
               currentTypeName = undefined;
             }
           }
@@ -8013,7 +8121,7 @@ export class TypeChecker {
         return refuse("dereference", currentTypeName);
       if (/^\d+$/.test(step.name)) {
         const bits = getBitAccessWidth(
-          canonicalElementaryName(this.aliasBase(currentTypeName)),
+          canonicalElementaryName(this.bitOwnerBase(currentTypeName)),
         );
         if (bits === undefined) return refuse("bit", currentTypeName);
         if (Number(step.name) >= bits) {
@@ -8082,7 +8190,16 @@ export class TypeChecker {
       currentType = this.resolveNamedType(fieldType);
     }
     if (written) {
-      const stored = this.callResultAccessType(expr, steps, scope);
+      // A bit is stored into the value it belongs to
+      const last = steps[steps.length - 1];
+      const bit =
+        last?.kind === "field" &&
+        (/^\d+$/.test(last.name) || expr.namedBitIndex === true);
+      const stored = this.callResultAccessType(
+        expr,
+        bit ? steps.slice(0, -1) : steps,
+        scope,
+      );
       if (stored !== undefined) expr.storeType = stored;
     }
     // The last step itself is a pointer or reference
@@ -14209,7 +14326,13 @@ export class TypeChecker {
       return false;
     }
     const before = this.errors.length;
-    this.reportUnknownMember(ownerType.name, stripped.step.name, at, scope);
+    this.reportUnknownMember(
+      ownerType.name,
+      stripped.step.name,
+      at,
+      scope,
+      true,
+    );
     return this.errors.length > before;
   }
 
@@ -28632,8 +28755,21 @@ export class TypeChecker {
       );
       return;
     }
-    if (leftName === undefined) return;
+    if (leftName === undefined || rightName === undefined) return;
     const isUnion = this.isUnionStorageType(leftName);
+    if (
+      hasFeature(this.features, FEATURES.struct_compare) &&
+      this.aliasTarget(leftName).toUpperCase() !==
+        this.aliasTarget(rightName).toUpperCase()
+    ) {
+      this.addError(
+        `${expr.operator} cannot compare ${leftName.toUpperCase()} with ${rightName.toUpperCase()}: they are different STRUCT types; compare their members`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return;
+    }
     if (hasFeature(this.features, FEATURES.struct_compare)) {
       const why = isUnion
         ? "is a UNION"
@@ -28717,7 +28853,9 @@ export class TypeChecker {
       const inner = unparenthesized(expr);
       if (inner.kind !== "VariableExpression") return undefined;
       const sym = scope.lookup(inner.name);
-      if (sym?.kind !== "variable") return undefined;
+      if (sym?.kind !== "variable" && sym?.kind !== "constant") {
+        return undefined;
+      }
       const declared = sym.declaration as VarDeclaration | undefined;
       if (!declared) return undefined;
       const access = resolveAccessType(declared.type, inner, this.accessLookup);
@@ -32804,7 +32942,11 @@ export class TypeChecker {
       arg = this.callResultAccessType(bare, bare.accessChain, scope);
     } else {
       if (bare.kind !== "VariableExpression") return false;
-      arg = this.accessedDeclaredType(bare, scope);
+      const sym = scope.lookup(bare.name);
+      arg =
+        sym?.kind === "constant"
+          ? resolveAccessType(sym.declaration.type, bare, this.accessLookup)
+          : this.accessedDeclaredType(bare, scope);
     }
     if (arg === undefined) return false;
     const valueType =

@@ -118,6 +118,8 @@ export interface ConstantSymbol extends BaseSymbol {
   declaration: VarDeclaration;
   /** A `VAR_INPUT CONSTANT`: constant inside its own instance only. */
   isInput?: true;
+  /** A `VAR_EXTERNAL CONSTANT`: the global constant it names has the value. */
+  isExternal?: true;
   value?: unknown;
   /** Set on a global reached through a list-qualified name (`name` is then `LIST.NAME`). */
   globalList?: string;

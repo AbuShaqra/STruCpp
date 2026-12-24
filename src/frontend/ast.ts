@@ -1248,6 +1248,8 @@ export interface CallResultAccessExpression extends TypedNode {
   selectorSpan: SourceSpan;
   /** Set by the type checker when the last field is a bit selected by a named constant. */
   namedBitIndex?: true;
+  /** Set with `namedBitIndex` when the constant's value is not known here: the bits the value has, checked at run time. */
+  namedBitWidth?: number;
   /** Set by the type checker on a `REF=` target: the REFERENCE TO property it sets. */
   reboundProperty?: string;
   /** The block or INTERFACE `reboundProperty` belongs to. */
@@ -1380,6 +1382,8 @@ export interface VariableExpression extends TypedNode {
   aliasReferenceBinding?: string;
   /** Set by the type checker when the last field is a bit selected by a named constant (`w.C_BIT`). */
   namedBitIndex?: true;
+  /** Set with `namedBitIndex` when the constant's value is not known here: the bits the value has, checked at run time. */
+  namedBitWidth?: number;
   /** Set by the analyzer when a bare member of several enumerations is settled by the enum type it initialises or is assigned to: that enum's name. */
   enumType?: string;
   /** Set by the type checker on `s[i]`, a character of a STRING or WSTRING. */

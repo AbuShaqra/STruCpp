@@ -99,7 +99,8 @@ const DECLS = `VAR en : E; e2 : E2; s : SB; sa : ASB; u : U1; arr : ARRAY[0..1] 
   p : POINTER TO INT; pia : PI; rto : REF_TO INT; rtoa : RR;
   pv : PVOID; xw : __XWORD; w : WORD; byv : BYTE; dw : DWORD; lw : LWORD;
   fb : FB; it : I_S; ra : RA;
-  C_BIT : INT := 3; b : BOOL := TRUE; c : CHAR := 'a'; k : DINT; END_VAR`;
+  b : BOOL := TRUE; c : CHAR := 'a'; k : DINT; END_VAR
+VAR CONSTANT C_BIT : INT := 3; END_VAR`;
 
 const opts = { features: [...FEATURES] };
 
@@ -429,12 +430,14 @@ END_PROGRAM`,
       `${base}
 TYPE SW : STRUCT w : WORD; END_STRUCT END_TYPE
 FUNCTION_BLOCK FB
-VAR w : WORD; C : DINT := 3; END_VAR
+VAR w : WORD; END_VAR
+VAR CONSTANT C : DINT := 3; END_VAR
 VAR_OUTPUT o : DINT; END_VAR
 o := F(THIS^.w.C);
 END_FUNCTION_BLOCK
 PROGRAM Main
-VAR s : SW; C : DINT := 3; k : DINT; END_VAR
+VAR s : SW; k : DINT; END_VAR
+VAR CONSTANT C : DINT := 3; END_VAR
 k := F(s.w.C);
 END_PROGRAM`,
       opts,

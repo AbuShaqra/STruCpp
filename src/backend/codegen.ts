@@ -573,6 +573,13 @@ function resolveLineResets(
   return out;
 }
 
+/** An access whose last field may be a bit selected by a named constant. */
+interface BitSelection {
+  sourceSpan: SourceSpan;
+  namedBitIndex?: true;
+  namedBitWidth?: number;
+}
+
 /**
  * Parse a located variable address and return descriptor info.
  */
@@ -10349,7 +10356,9 @@ export class CodeGenerator {
           ?.name ?? "",
       )
     ) {
-      this.emit(`${indent}${target}.assign(${value});`);
+      this.emit(
+        `${indent}${target}.assign(${value}, "${stmt.target.name}", ${this.faultSite(stmt)});`,
+      );
       return;
     }
 
@@ -10401,12 +10410,7 @@ export class CodeGenerator {
     ) {
       return undefined;
     }
-    // A store through a REFERENCE TO lands in its target: checked as a store into it
-    const type =
-      declared.referenceKind === "reference_to" &&
-      (declared.referenceChain?.length ?? 1) === 1
-        ? { ...declared, referenceKind: "none" }
-        : declared;
+    const type = this.throughReference(declared);
     const shown =
       target.kind === "VariableExpression"
         ? [target.name, ...target.fieldAccess].join(".")
@@ -10432,6 +10436,26 @@ export class CodeGenerator {
       shown,
       target,
     );
+  }
+
+  /** The type a store lands in: through a REFERENCE TO, its target's. */
+  private throughReference(declared: TypeShape): TypeShape {
+    return declared.referenceKind === "reference_to" &&
+      (declared.referenceChain?.length ?? 1) === 1
+      ? { ...declared, referenceKind: "none" }
+      : declared;
+  }
+
+  /** `value`, `base` with one bit replaced, stored back into `base`: checked when that is of a subrange type. */
+  private bitStoredValue(base: Expression, value: string): string {
+    const declared = this.declaredStoreType(base);
+    const subrange =
+      declared === undefined
+        ? undefined
+        : this.subrangeName(this.throughReference(declared));
+    if (subrange === undefined) return value;
+    const typed = `static_cast<decltype(::strucpp::${subrange}_MIN)>(${value})`;
+    return this.subrangeStore(base, typed) ?? value;
   }
 
   /** The element type of an inline or named ARRAY type (through aliases); undefined for any other. */
@@ -11072,19 +11096,13 @@ export class CodeGenerator {
 
     if (lastField !== undefined) {
       // Base without the trailing bit index, rendered on the lock lambda param.
-      const baseVar: VariableExpression = {
-        ...target,
-        fieldAccess: target.fieldAccess.slice(0, -1),
-      };
-      if (target.accessChain) {
-        const trimmed = this.trimLastFieldFromAccessChain(target.accessChain);
-        if (trimmed) baseVar.accessChain = trimmed;
-        else delete baseVar.accessChain;
-      }
+      const baseVar = this.withoutLastField(target);
       const lv = this.renderAccessTail(base, baseVar, nameUpper);
-      return locked(
-        `${lv} = (${lv} & ~(1ULL << ${lastField})) | ((${tmp} ? 1ULL : 0ULL) << ${lastField});`,
+      const stored = this.bitStoredValue(
+        baseVar,
+        `(${lv} & ~(1ULL << ${lastField})) | ((${tmp} ? 1ULL : 0ULL) << ${lastField})`,
       );
+      return locked(`${lv} = ${stored};`);
     }
 
     if (this.indexesExternalString(target)) {
@@ -11679,6 +11697,21 @@ export class CodeGenerator {
     return {};
   }
 
+  /** `target` without its last field: the value a bit access selects from. */
+  private withoutLastField(target: VariableExpression): VariableExpression {
+    const base: VariableExpression = {
+      ...target,
+      fieldAccess: target.fieldAccess.slice(0, -1),
+    };
+    delete base.namedBitIndex;
+    if (target.accessChain) {
+      const trimmed = this.trimLastFieldFromAccessChain(target.accessChain);
+      if (trimmed) base.accessChain = trimmed;
+      else delete base.accessChain;
+    }
+    return base;
+  }
+
   /** `v.N := value` for a bit access `v.N` (see generateAssignmentStatement); undefined otherwise. */
   private bitStore(
     target: VariableExpression,
@@ -11686,18 +11719,12 @@ export class CodeGenerator {
   ): string | undefined {
     const bitIdx = this.lastFieldBitIndex(target);
     if (bitIdx === undefined) return undefined;
-    const baseVar: VariableExpression = {
-      ...target,
-      fieldAccess: target.fieldAccess.slice(0, -1),
-    };
-    delete baseVar.namedBitIndex;
-    if (target.accessChain) {
-      const trimmed = this.trimLastFieldFromAccessChain(target.accessChain);
-      if (trimmed) baseVar.accessChain = trimmed;
-      else delete baseVar.accessChain;
-    }
-    const bit = (base: string): string =>
-      `(${base} & ~(1ULL << ${bitIdx})) | ((${value} ? 1ULL : 0ULL) << ${bitIdx})`;
+    const baseVar = this.withoutLastField(target);
+    const bit = (base: string, set = value): string =>
+      this.bitStoredValue(
+        baseVar,
+        `(${base} & ~(1ULL << ${bitIdx})) | ((${set} ? 1ULL : 0ULL) << ${bitIdx})`,
+      );
     // `ri.1 := b` through a shared reference: the value first, then one
     // read-modify-write under the lock of the global it is bound into
     if (
@@ -11707,7 +11734,7 @@ export class CodeGenerator {
       this.isLockedSharedReference(target.name.toUpperCase())
     ) {
       const tmp = `__gbv_${this.tempVarCounter++}`;
-      const stored = `(static_cast<uint64_t>(__glk->get()) & ~(1ULL << ${bitIdx})) | ((${tmp} ? 1ULL : 0ULL) << ${bitIdx})`;
+      const stored = bit("static_cast<uint64_t>(__glk->get())", tmp);
       const store = this.lockedReferenceAccess(
         target.name,
         target,
@@ -11725,7 +11752,7 @@ export class CodeGenerator {
       !this.compositeExternals.has(target.name.toUpperCase())
     ) {
       const tmp = `__gbv_${this.tempVarCounter++}`;
-      const stored = `(static_cast<uint64_t>(__glk->get()) & ~(1ULL << ${bitIdx})) | ((${tmp} ? 1ULL : 0ULL) << ${bitIdx})`;
+      const stored = bit("static_cast<uint64_t>(__glk->get())", tmp);
       return `{ const bool ${tmp} = static_cast<bool>(${value}); ${this.externalPointer(target.name)}->with_lock([&](decltype(${this.externalPointer(target.name)}->read())* __glk){ __glk->set(static_cast<decltype(__glk->get())>(${stored})); }); }`;
     }
     // An index that calls (`arr[IDX()].P.2`) is evaluated once: the object is bound first
@@ -11759,7 +11786,7 @@ export class CodeGenerator {
     // Behind a PROPERTY returning a reference: its GET runs once, after the value
     if (/\bget_\w+\(/.test(baseCode)) {
       const tmp = `__gbv_${this.tempVarCounter++}`;
-      return `{ const bool ${tmp} = static_cast<bool>(${value}); auto&& __bv = ${baseCode}; __bv = (__bv & ~(1ULL << ${bitIdx})) | ((${tmp} ? 1ULL : 0ULL) << ${bitIdx}); }`;
+      return `{ const bool ${tmp} = static_cast<bool>(${value}); auto&& __bv = ${baseCode}; __bv = ${bit("__bv", tmp)}; }`;
     }
     return `${baseCode} = ${bit(baseCode)};`;
   }
@@ -16248,16 +16275,20 @@ export class CodeGenerator {
     const chain = target.accessChain;
     const last = chain[chain.length - 1];
     const bit =
-      last?.kind === "field"
-        ? this.bitIndexCode(last.name, target.namedBitIndex === true)
-        : undefined;
+      last?.kind === "field" ? this.bitIndexCode(last.name, target) : undefined;
     if (bit === undefined) return undefined;
-    const base = this.generateCallResultAccess({
+    const baseAccess: CallResultAccessExpression = {
       ...target,
       accessChain: chain.slice(0, -1),
-    });
+    };
+    delete baseAccess.namedBitIndex;
+    const base = this.generateCallResultAccess(baseAccess);
     const tmp = `__gbv_${this.tempVarCounter++}`;
-    return `{ auto&& __gbb = ${base}; const bool ${tmp} = static_cast<bool>(${value()}); __gbb = (__gbb & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit}); }`;
+    const stored = this.bitStoredValue(
+      baseAccess,
+      `(__gbb & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`,
+    );
+    return `{ auto&& __gbb = ${base}; const bool ${tmp} = static_cast<bool>(${value()}); __gbb = ${stored}; }`;
   }
 
   private generateCallResultAccess(expr: CallResultAccessExpression): string {
@@ -16290,14 +16321,7 @@ export class CodeGenerator {
       implicitReference && expr.accessChain[0]?.kind !== "dereference"
         ? this.refTarget(`(${call})`, this.callResultName(expr.call), expr)
         : `(${call})`;
-    return this.generateAccessChain(
-      base,
-      expr.accessChain,
-      "",
-      baseType,
-      expr.namedBitIndex === true,
-      expr,
-    );
+    return this.generateAccessChain(base, expr.accessChain, "", baseType, expr);
   }
 
   /**
@@ -18637,6 +18661,9 @@ export class CodeGenerator {
     if (rest.length === 0) return "(*__glk)";
     const tail = this.accessPrefix(expr, rest);
     if (expr.namedBitIndex === true) tail.namedBitIndex = true;
+    if (expr.namedBitWidth !== undefined) {
+      tail.namedBitWidth = expr.namedBitWidth;
+    }
     return this.renderAccessTail(
       "(*__glk)",
       tail,
@@ -18698,12 +18725,7 @@ export class CodeGenerator {
     const args = this.memberReferenceArgs(target, split);
     const last = split.rest[split.rest.length - 1];
     const bit =
-      last?.kind === "field"
-        ? this.bitIndexCode(
-            last.name,
-            split.rest.length > 0 && target.namedBitIndex,
-          )
-        : undefined;
+      last?.kind === "field" ? this.bitIndexCode(last.name, target) : undefined;
     if (split.rest.length === 0) {
       if (copyBack !== undefined) {
         return `strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${this.structBaseCopyBackStatement(
@@ -18730,11 +18752,19 @@ export class CodeGenerator {
     }
     const tmp = `__gbv_${this.tempVarCounter++}`;
     if (split.rest.length === 1) {
-      const stored = `(static_cast<uint64_t>(__glk->get()) & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`;
+      const stored = this.bitStoredValue(
+        this.withoutLastField(target),
+        `(static_cast<uint64_t>(__glk->get()) & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`,
+      );
       return `{ const bool ${tmp} = static_cast<bool>(${value}); strucpp::iec_ref_lock(${args}, [&](auto* __glk){ __glk->set(static_cast<decltype(__glk->get())>(${stored})); }); }`;
     }
-    const lv = this.memberReferenceTail(target, split, split.rest.slice(0, -1));
-    return `{ const bool ${tmp} = static_cast<bool>(${value}); strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${lv} = (${lv} & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit}); }); }`;
+    const base = this.withoutLastField(target);
+    const lv = this.memberReferenceTail(base, split, split.rest.slice(0, -1));
+    const stored = this.bitStoredValue(
+      base,
+      `(${lv} & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`,
+    );
+    return `{ const bool ${tmp} = static_cast<bool>(${value}); strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${lv} = ${stored}; }); }`;
   }
 
   /** The shared references `stmt` reaches more than once, whose binding it reads once. */
@@ -19868,7 +19898,6 @@ export class CodeGenerator {
         expr.accessChain,
         nameUpper,
         baseType,
-        expr.namedBitIndex === true,
         expr,
       );
     }
@@ -19898,7 +19927,7 @@ export class CodeGenerator {
         const field = expr.fieldAccess[i]!;
         const isLast = i === expr.fieldAccess.length - 1;
         // Bit access: numeric field like .0, .15, .31 → a bool, so NOT() negates it
-        const bit = this.bitIndexCode(field, isLast && expr.namedBitIndex);
+        const bit = this.bitIndexCode(field, isLast ? expr : undefined);
         if (bit !== undefined) {
           result = `static_cast<bool>((static_cast<uint64_t>(${result}) >> ${bit}) & 1)`;
           continue;
@@ -19906,8 +19935,7 @@ export class CodeGenerator {
         // A property read, also when a bit of its value is read (`fb.P.4`)
         const bitNext =
           i === expr.fieldAccess.length - 2 &&
-          this.bitIndexCode(expr.fieldAccess[i + 1]!, expr.namedBitIndex) !==
-            undefined;
+          this.bitIndexCode(expr.fieldAccess[i + 1]!, expr) !== undefined;
         // A property read, also one whose value is accessed further (`fb.P.x`)
         const propName = this.resolvePropertyName(currentType, field);
         if (propName) {
@@ -19959,14 +19987,15 @@ export class CodeGenerator {
 
   /**
    * The C++ bit index a field selects: a numeric field as written, a named
-   * constant (`w.C_BIT`, `named`) as its value; undefined for a member.
+   * constant (`w.C_BIT`, the last field of `access`) as its value, checked
+   * at run time when the compiler does not know it; undefined for a member.
    */
   private bitIndexCode(
     field: string,
-    named: boolean | undefined,
+    access: BitSelection | undefined,
   ): string | undefined {
     if (/^\d+$/.test(field)) return field;
-    if (named !== true) return undefined;
+    if (access?.namedBitIndex !== true) return undefined;
     const index = this.generateExpression({
       kind: "VariableExpression",
       sourceSpan: {
@@ -19981,15 +20010,15 @@ export class CodeGenerator {
       fieldAccess: [],
       isDereference: false,
     });
-    return `static_cast<uint64_t>(${index})`;
+    return access.namedBitWidth === undefined
+      ? `static_cast<uint64_t>(${index})`
+      : `strucpp::iec_bit_index(${index}, ${access.namedBitWidth}, ${this.faultSite(access)})`;
   }
 
   /** The bit index the last field of `expr` selects, if it is a bit access. */
   private lastFieldBitIndex(expr: VariableExpression): string | undefined {
     const last = expr.fieldAccess[expr.fieldAccess.length - 1];
-    return last === undefined
-      ? undefined
-      : this.bitIndexCode(last, expr.namedBitIndex);
+    return last === undefined ? undefined : this.bitIndexCode(last, expr);
   }
 
   /**
@@ -20009,8 +20038,7 @@ export class CodeGenerator {
     chain: AccessStep[],
     baseNameUpper: string,
     baseType?: string,
-    namedBit = false,
-    site?: { sourceSpan: SourceSpan },
+    site?: BitSelection,
   ): string {
     let result = base;
     const initialType = baseType ?? this.rootVariableType(baseNameUpper);
@@ -20036,7 +20064,7 @@ export class CodeGenerator {
         case "field": {
           path = path === "" ? step.name : `${path}.${step.name}`;
           // Bit access: numeric field like .0, .15, .31, read as a bool
-          const bit = this.bitIndexCode(step.name, isLast && namedBit);
+          const bit = this.bitIndexCode(step.name, isLast ? site : undefined);
           if (bit !== undefined) {
             result = `static_cast<bool>((static_cast<uint64_t>(${result}) >> ${bit}) & 1)`;
             continue;
@@ -20047,7 +20075,7 @@ export class CodeGenerator {
           const bitNext =
             i === chain.length - 2 &&
             next?.kind === "field" &&
-            this.bitIndexCode(next.name, namedBit) !== undefined;
+            this.bitIndexCode(next.name, site) !== undefined;
           if (
             isLast ||
             bitNext ||
@@ -23078,10 +23106,7 @@ export class CodeGenerator {
       const bit =
         field === undefined
           ? undefined
-          : this.bitIndexCode(
-              field,
-              operand.namedBitIndex === true || !/^\d+$/.test(field),
-            );
+          : this.bitIndexCode(field, { ...operand, namedBitIndex: true });
       if (stripped === undefined || bit === undefined) {
         throw new Error(
           `Internal error: argument '${any.input}' of '${any.callee}' is not a bit access`,

@@ -637,6 +637,17 @@ const TEMPORAL_FRACTION_DIGITS: Readonly<
   LDATE_AND_TIME: ["LDT", 9, "a nanosecond"],
 };
 
+/** `diagnostics` without a message repeated at one place (`[100(-1)]`: each copy of the value has its own). */
+function oncePerPlace(diagnostics: readonly CompileError[]): CompileError[] {
+  const seen = new Set<string>();
+  return diagnostics.filter((d) => {
+    const key = `${d.file ?? ""}:${d.line}:${d.column}:${d.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /**
  * The start of the diagnostic for a TOD, DT, LTOD or LDT literal with a
  * non-zero digit below its type's resolution (`TOD#12:00:00.1234`,
@@ -942,7 +953,7 @@ export class SemanticAnalyzer {
     const typeResult = this.typeChecker.check(ast);
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);
-    this.warnings.push(...typeResult.warnings);
+    this.warnings.push(...oncePerPlace(typeResult.warnings));
     this.validateSubrangeInitialValues(
       ast,
       undefined,
@@ -3323,6 +3334,9 @@ export class SemanticAnalyzer {
                 ...(block.blockType === "VAR_INPUT"
                   ? { isInput: true as const }
                   : {}),
+                ...(block.blockType === "VAR_EXTERNAL"
+                  ? { isExternal: true as const }
+                  : {}),
               });
             } else {
               scope.define({
@@ -4438,13 +4452,21 @@ export class SemanticAnalyzer {
     const span = literal.sourceSpan;
     const where = depth === 0 ? "" : ` at nesting level ${depth + 1}`;
     const elementArray = this.elementArrayShape(shape, ast);
+    const elementLevels =
+      elementArray === undefined ? 0 : this.arrayListLevels(elementArray, ast);
+    // A list of its own, or a constant or variable of the whole element's ARRAY type
+    const isWholeElement = (e: Expression): boolean =>
+      e.kind === "ArrayLiteralExpression" ||
+      (elementLevels > 0 &&
+        this.typeChecker.initializerLevels.get(e) === elementLevels);
     // `[[1, 2], [3, 4], ...]` for `ARRAY[0..1, 0..1] OF <array>`: its elements in storage order
     if (
       depth === 0 &&
       elementArray !== undefined &&
       shape.dims.length > 1 &&
       literal.listForm === "flat" &&
-      literal.elements.every((e) => e.kind === "ArrayLiteralExpression")
+      literal.elements.some((e) => e.kind === "ArrayLiteralExpression") &&
+      literal.elements.every(isWholeElement)
     ) {
       const total = arrayTotalSize(shape.dims);
       return this.checkArrayLiteralShape(
@@ -4462,7 +4484,11 @@ export class SemanticAnalyzer {
       (e) => e.kind === "ArrayLiteralExpression",
     ).length;
 
-    if (nestedCount > 0 && nestedCount !== literal.elements.length) {
+    if (
+      nestedCount > 0 &&
+      nestedCount !== literal.elements.length &&
+      !(shape.dims.length === 1 && literal.elements.every(isWholeElement))
+    ) {
       this.addError(
         `Initializer for '${declName}' mixes nested and flat values${where}. ` +
           `Either give every element its own list, or write the whole array flat.`,
@@ -4489,10 +4515,7 @@ export class SemanticAnalyzer {
         );
         return true;
       }
-      const expected =
-        elementArray === undefined
-          ? 0
-          : this.arrayListLevels(elementArray, ast);
+      const expected = elementLevels;
       const other =
         shape.elementIsReference === true
           ? undefined
@@ -4572,8 +4595,9 @@ export class SemanticAnalyzer {
 
     for (const element of literal.elements) {
       if (
+        element.kind === "ArrayLiteralExpression" &&
         this.checkArrayLiteralShape(
-          element as ArrayLiteralExpression,
+          element,
           innerShape,
           declName,
           ast,
@@ -13107,6 +13131,11 @@ export class SemanticAnalyzer {
     let referenced = false;
     for (let depth = 0; depth < 32; depth++) {
       const def = this.symbolTables.lookupType(upper)?.declaration?.definition;
+      // A subrange has the bits of its base
+      if (def?.kind === "SubrangeDefinition") {
+        upper = def.baseType.name.toUpperCase();
+        continue;
+      }
       if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         break;
       }
