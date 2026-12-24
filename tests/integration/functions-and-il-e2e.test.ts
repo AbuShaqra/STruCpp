@@ -178,3 +178,95 @@ describe("calls in IL that are refused", () => {
     expect(errorsOf(il("LD 1\nF 2, 3, 4\nST r")).length).toBe(1);
   });
 });
+
+describeIfGpp("a selection of string literals", () => {
+  const FORMS = `FUNCTION_BLOCK FB
+VAR_INPUT s : STRING(20); END_VAR
+VAR_OUTPUT n : INT; END_VAR
+METHOD M : INT
+VAR_INPUT q : STRING; END_VAR
+M := LEN(q);
+END_METHOD
+n := LEN(s);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; b : BOOL := TRUE; r, s, t, u : INT; k : STRING(5); p : REF_TO STRING; END_VAR
+f(s := SEL(b, 'abc', 'de'));
+r := f.n * 10 + f.M(SEL(b, 'abc', 'defg'));
+k := SEL(b, 'a', 'bbbbbbbbbb');
+s := LEN(k);
+CASE LEN(SEL(b, 'x', 'yy')) OF 2: t := 7; END_CASE;
+IF SEL(b, 'x', 'yy') = 'yy' AND SEL(b, 'x', 'yy') <> k THEN u := 1; END_IF;
+IF 'yy' = SEL(b, 'x', 'yy') AND EQ(SEL(b, 'x', 'yy'), 'yy') AND LEN(MID(SEL(b, 'x', 'yyz'), 2, 1)) = 2 THEN u := u + 10; END_IF;
+IF LEN(INSERT(SEL(b, 'x', 'yy'), SEL(b, 'q', 'rr'), 1)) = 4 AND LEN(REPLACE(SEL(b, 'x', 'yy'), 'abc', 1, 1)) = 4 AND LEN(DELETE(SEL(b, 'x', 'yy'), 1, 1)) = 1 AND LEN(RIGHT(SEL(b, 'x', 'yy'), 1)) = 1 THEN u := u + 100; END_IF;
+END_PROGRAM
+`;
+  const INITIAL = `TYPE ST : STRUCT s : STRING := SEL(TRUE, 'abc', 'de'); n : INT := LEN(SEL(TRUE, 'abc', 'de')); END_STRUCT; END_TYPE
+VAR_GLOBAL g : STRING := MAX('ab', 'x'); gn : INT := LEN(SEL(FALSE, 'abc', 'de')); END_VAR
+PROGRAM Main
+VAR x : ST; r, s, t : INT; u : INT := LEN(MOVE('four')); v : INT := LEN(MUX(2, 'a', 'bb', 'ccc')); z : ARRAY[0..1] OF STRING := [SEL(TRUE, 'a', 'bb'), 'c']; END_VAR
+r := LEN(x.s) * 10 + x.n;
+s := LEN(g) * 10 + gn;
+t := LEN(z[0]);
+END_PROGRAM
+`;
+  const CALLS = `PROGRAM Main
+VAR b : BOOL := TRUE; i : INT := 1; n : ARRAY[0..8] OF INT; r : DINT; c : CHAR; END_VAR
+n[0] := LEN(SEL(b, 'abc', 'de'));
+n[1] := LEN(MUX(i, 'abc', 'defg', 'x'));
+n[2] := LEN(MAX('abc', 'de'));
+n[3] := LEN(LIMIT('abc', 'de', 'zzz'));
+n[4] := LEN(MOVE('abcde'));
+n[5] := LEN(SEL(b, "abc", "de"));
+n[6] := LEN(LEFT(SEL(b, 'abc', 'defgh'), 4));
+n[7] := LEN(IN := SEL(G := b, IN0 := 'abc', IN1 := 'de'));
+n[8] := LEN(SEL(b, SEL(b, 'a', 'bb'), (SEL(b, 'ccc', 'dddd'))));
+c := SEL(b, 'a', 'b');
+FOR i := 0 TO 8 DO r := r * 10 + n[i]; END_FOR;
+IF c = 'b' THEN r := -r; END_IF;
+END_PROGRAM
+`;
+  it.each(Object.keys(SETS))("is a string value (%s)", (set) => {
+    expect(run(CALLS, ["R"], SETS[set])).toBe("-242252424");
+    expect(run(FORMS, ["R", "S", "T", "U"], SETS[set])).toBe("24 5 7 111");
+    expect(run(INITIAL, ["R", "S", "T", "U", "V"], SETS[set])).toBe(
+      "22 13 2 4 3",
+    );
+  });
+  it("keeps a literal longer than the default length", () => {
+    const long = "x".repeat(300);
+    const src = `PROGRAM Main
+VAR b : BOOL := TRUE; r : INT; END_VAR
+r := LEN(SEL(b, 'a', '${long}'));
+END_PROGRAM
+`;
+    expect(run(src, ["R"])).toBe("300");
+  });
+});
+
+describeIfGpp("an enumeration as wide text", () => {
+  it.each(Object.keys(SETS))("is its number (%s)", (set) => {
+    const src = `TYPE E : INT (A := 5, B := 17, C); END_TYPE
+TYPE EA : E; END_TYPE
+TYPE U : (X, Y); END_TYPE
+TYPE ST : STRUCT e : E := B; END_STRUCT; END_TYPE
+FUNCTION WL : INT
+VAR_INPUT w : WSTRING; END_VAR
+WL := LEN(w);
+END_FUNCTION
+PROGRAM Main
+VAR e : E := B; aa : EA := A; u : U := Y; st : ST; t2 : ARRAY[0..1] OF E := [2(B)]; p : REF_TO E; w : WSTRING; r, s, t : INT; END_VAR
+p := REF(e);
+w := TO_WSTRING(e);
+IF w = "17" THEN r := r + 1; END_IF;
+IF TO_WSTRING(aa) = "5" THEN r := r + 10; END_IF;
+IF TO_WSTRING(st.e) = "17" AND TO_WSTRING(t2[1]) = "17" AND TO_WSTRING(p^) = "17" THEN r := r + 100; END_IF;
+IF TO_WSTRING(E#B) = "17" AND WSTRING_TO_STRING(TO_WSTRING(u)) = TO_STRING(u) THEN r := r + 1000; END_IF;
+t := WL(TO_WSTRING(e));
+w := CONCAT(TO_WSTRING(e), "x"); 
+IF w = "17x" THEN t := t + 10; END_IF;
+END_PROGRAM
+`;
+    expect(run(src, ["R", "T"], SETS[set])).toBe("1111 12");
+  });
+});

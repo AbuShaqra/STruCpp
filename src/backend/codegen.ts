@@ -193,6 +193,7 @@ import {
   mixedSignComparisonCpp,
   stringComparisonCpp,
   stringLiteralLength,
+  selectedLiteralValue,
   stringLiteralValue,
   parenthesizedCpp,
   isNegation,
@@ -23607,7 +23608,7 @@ export class CodeGenerator {
           expr.arguments.some((a) => a.value.integerAddress === true)
             ? "strucpp::mux_address"
             : stdFunc.cppName;
-        return `${selector}(${args.join(", ")})`;
+        return selectedLiteralValue(expr, `${selector}(${args.join(", ")})`);
       }
 
       // 2b. Typed truncation (TRUNC_INT, REAL_TRUNC_INT): runtime helpers of
