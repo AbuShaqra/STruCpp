@@ -30420,8 +30420,10 @@ export class CodeGenerator {
   protected needsFieldMangling(
     fieldName: string,
     fieldTypeName: string | undefined,
-    parentTypeName?: string,
+    accessedType?: string,
   ): boolean {
+    // An alias has no members of its own: those of the type it names count
+    const parentTypeName = this.resolvedTypeName(accessedType);
     // A library member on the chain: the C++ name its archive records, if any
     const chainMember =
       parentTypeName !== undefined
@@ -30480,9 +30482,10 @@ export class CodeGenerator {
    * METHOD hides it in C++. Empty otherwise, and for a member its base renamed.
    */
   private hiddenMemberQualifier(
-    ownerType: string | undefined,
+    accessedType: string | undefined,
     field: string,
   ): string {
+    const ownerType = this.resolvedTypeName(accessedType);
     if (ownerType === undefined) return "";
     const declaring = this.declaringFBOf(ownerType, field)?.toUpperCase();
     if (declaring === undefined) return "";
