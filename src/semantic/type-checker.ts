@@ -8397,6 +8397,21 @@ export class TypeChecker {
         expr.resolvedType = type;
         return type;
       }
+      // A subrange or STRUCT, known by its name as a METHOD's result is
+      const name = this.aliasBase(result.name);
+      if (
+        this.subrangeBase(name).toUpperCase() !== name.toUpperCase() ||
+        this.isStructType(name) ||
+        this.symbolTables.lookupType(name)?.resolvedType?.typeKind === "struct"
+      ) {
+        const named: ElementaryType = {
+          typeKind: "elementary",
+          name,
+          sizeBits: 0,
+        };
+        expr.resolvedType = named;
+        return named;
+      }
     }
     if (
       expr.fieldAccess.length === 1 &&

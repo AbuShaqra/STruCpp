@@ -350,6 +350,83 @@ ul : ULINT := 18446744073709551615; d : DINT := -1; s : SINT := -100; w : BYTE :
     },
     60_000,
   );
+
+  const NAMED = `TYPE AU : UDINT; END_TYPE
+TYPE AA : AU; END_TYPE
+TYPE SD : DINT(-54..60); END_TYPE
+TYPE AS : SINT; END_TYPE
+TYPE AR : REAL; END_TYPE
+TYPE AB : WORD; END_TYPE
+`;
+
+  it.each(
+    SETS.flatMap(([name, options]) =>
+      [true, false].map((library) => [name, options, library] as const),
+    ),
+  )(
+    "arguments of an alias or subrange (%s), of a library: %3$s",
+    (_, options, library) => {
+      run(
+        "LREAL",
+        `u : UDINT := 3; a : AU := 5; sd : SD := 2; d : DINT := 3; s : AS := -9; aa : AA := 5; ar : AR := 1.5;
+w : WORD := 9; ab : AB := 13; x : REAL := 2.0;`,
+        [
+          ["r := MUL(u, a);", "15"],
+          ["r := ADD(sd, d);", "5"],
+          ["r := SUB(d, sd + 1);", "0"],
+          ["r := MUL(s, d);", "-27"],
+          ["r := MOD(aa, u);", "2"],
+          ["r := DIV(a + 1, a);", "1"],
+          ["r := WORD_TO_INT(AND(w, ab));", "9"],
+          ["r := WORD_TO_INT(ROL(ab, 1));", "26"],
+          ["r := MUL(ar, x);", "3"],
+          ["r := ADD(MUL(ar, 5.0), ar + 1.0);", "10"],
+        ],
+        options,
+        library ? { library: NAMED } : { types: NAMED },
+      );
+    },
+    60_000,
+  );
+
+  it.each([false, true])(
+    "a FUNCTION's, METHOD's or PROPERTY's own result (types of a library: %s)",
+    (library) => {
+      const named = `TYPE SS : SINT(-90..100); END_TYPE
+TYPE SDD : DINT(0..1000); END_TYPE
+TYPE S : STRUCT a : INT; END_STRUCT; END_TYPE
+`;
+      const pous = `FUNCTION F1 : SS VAR_INPUT i : INT; END_VAR F1 := 5; F1 := MOD(F1, i); END_FUNCTION
+FUNCTION F2 : S VAR_INPUT p : S; END_VAR
+F2 := p; IF F2 = F2 AND F2 = p THEN F2.a := 5; END_IF; IF F2 <> p THEN F2.a := F2.a + 1; END_IF;
+END_FUNCTION
+FUNCTION F3 : SDD F3 := 3; F3 := ROL(F3, 1); F3 := ADD(F3, F3); END_FUNCTION
+FUNCTION_BLOCK FB
+VAR s : S; END_VAR
+METHOD PUBLIC M : SS M := 5; M := MOD(M, 3); END_METHOD
+METHOD PUBLIC N : S N.a := 7; IF N = s THEN N.a := 1; END_IF; END_METHOD
+PROPERTY PUBLIC P : SDD GET P := 3; P := ROL(P, 1); P := ADD(P, P); END_GET END_PROPERTY
+PROPERTY PUBLIC Q : S GET Q := s; IF Q = s THEN Q.a := 4; END_IF; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+`;
+      run(
+        "LINT",
+        "s, t : S; fb : FB;",
+        [
+          ["r := F1(3);", "2"],
+          ["t := F2(s); r := t.a;", "6"],
+          ["r := F3();", "12"],
+          ["r := fb.M();", "2"],
+          ["t := fb.N(); r := t.a;", "7"],
+          ["r := fb.P;", "12"],
+          ["t := fb.Q; r := t.a;", "4"],
+        ],
+        {},
+        library ? { library: named, types: pous } : { types: named + pous },
+      );
+    },
+    60_000,
+  );
 });
 
 describe("CASE labels outside a computed selector's type", () => {
