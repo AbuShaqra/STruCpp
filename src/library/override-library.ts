@@ -302,13 +302,13 @@ function overrideMismatch(
       const r = replaced.entry as LibraryFunctionEntry;
       const u = user.entry as LibraryFunctionEntry;
       if (
-        r.returnType.toUpperCase() !== u.returnType.toUpperCase() ||
+        r.returnType?.toUpperCase() !== u.returnType?.toUpperCase() ||
         r.returnReferenceKind !== u.returnReferenceKind ||
         // An older archive does not record the levels
         (r.returnReferenceChain !== undefined &&
           r.returnReferenceChain.join() !== u.returnReferenceChain?.join())
       ) {
-        return `it returns ${u.returnType}, not ${r.returnType}`;
+        return `it returns ${u.returnType ?? "nothing"}, not ${r.returnType ?? "nothing"}`;
       }
       return paramsMismatch("", r.parameters, u.parameters);
     }

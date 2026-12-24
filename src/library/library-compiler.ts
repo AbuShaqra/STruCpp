@@ -1534,8 +1534,12 @@ function buildLibraryManifest(
             withCppName(
               {
                 name: fn.name,
-                returnType: fn.returnType.name,
-                ...returnShape(fn.returnType),
+                ...(fn.returnType !== undefined
+                  ? {
+                      returnType: fn.returnType.name,
+                      ...returnShape(fn.returnType),
+                    }
+                  : {}),
                 ...recordedEffects(
                   input.result.pouEffects,
                   fn.name.toUpperCase(),

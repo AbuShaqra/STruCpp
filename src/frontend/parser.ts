@@ -162,15 +162,18 @@ export class STParser extends CstParser {
   public functionDeclaration = this.RULE("functionDeclaration", () => {
     this.CONSUME(tokens.FUNCTION);
     this.SUBRULE(this.identifierOrKeyword);
-    this.CONSUME(tokens.Colon);
-    // An inline array result (`FUNCTION F : ARRAY[0..2] OF INT`)
-    this.OR([
-      {
-        GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
-        ALT: (): CstNode => this.SUBRULE(this.arrayType),
-      },
-      { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
-    ]);
+    // No result type: a FUNCTION without a result, called as a statement
+    this.OPTION2(() => {
+      this.CONSUME(tokens.Colon);
+      // An inline array result (`FUNCTION F : ARRAY[0..2] OF INT`)
+      this.OR([
+        {
+          GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
+          ALT: (): CstNode => this.SUBRULE(this.arrayType),
+        },
+        { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
+      ]);
+    });
     this.MANY(() => {
       this.SUBRULE(this.varBlock);
     });

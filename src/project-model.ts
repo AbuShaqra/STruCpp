@@ -200,7 +200,8 @@ export interface ConfigurationDecl {
  */
 export interface FunctionDecl {
   name: string;
-  returnType: string;
+  /** Absent for a FUNCTION without a result. */
+  returnType?: string;
   parameters: ProjectVarDeclaration[];
 }
 
@@ -838,7 +839,9 @@ export class ProjectModelBuilder {
 
     this.functions.set(name, {
       name: func.name,
-      returnType: func.returnType.name,
+      ...(func.returnType !== undefined
+        ? { returnType: func.returnType.name }
+        : {}),
       parameters,
     });
     this.functionExternals.set(name, externals);

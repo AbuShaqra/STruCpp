@@ -6025,6 +6025,13 @@ export class CodeGenerator {
     }
   }
 
+  /** The C++ result type of a FUNCTION; `void` without a result. */
+  protected functionReturnType(
+    func: Pick<FunctionDeclaration, "returnType">,
+  ): string {
+    return func.returnType ? this.mapTypeRefToCpp(func.returnType) : "void";
+  }
+
   private generateFunctionHeaderDeclaration(
     func: CompilationUnit["functions"][0],
   ): void {
@@ -6033,7 +6040,7 @@ export class CodeGenerator {
     this.emitHeaderLineDirective(func.sourceSpan.startLine);
     const declLine = this.currentHeaderLine;
     this.emitHeader(
-      `${this.mapTypeRefToCpp(func.returnType)} ${func.name}(${params.join(", ")});`,
+      `${this.functionReturnType(func)} ${func.name}(${params.join(", ")});`,
     );
     this.recordHeaderLineMapping(func.sourceSpan.startLine, declLine);
     this.emitHeaderLineReset();
@@ -6064,7 +6071,7 @@ export class CodeGenerator {
           if (made === undefined) continue;
           const params = this.generateFunctionParams(made);
           this.emitHeader(
-            `${this.mapTypeRefToCpp(made.returnType)} ${made.name}(${params.join(", ")});`,
+            `${this.functionReturnType(made)} ${made.name}(${params.join(", ")});`,
           );
         }
       }
@@ -7690,20 +7697,23 @@ export class CodeGenerator {
     func: CompilationUnit["functions"][0],
   ): void {
     const params = this.generateFunctionParams(func);
-    const retType = this.mapTypeRefToCpp(func.returnType);
+    const retType = this.functionReturnType(func);
+    const { returnType } = func;
 
     // Helper to emit local variable declarations (VAR/VAR_TEMP) and body
     const emitFunctionBody = (funcName: string) => {
       const savedReferenceScope = this.currentReferenceScope;
       this.currentReferenceScope = functionReferenceScope(func.name);
       try {
-        this.emit(
-          `    ${retType} ${funcName}_result${this.resultInit(func.returnType, retType, func.resultDefault)};`,
-        );
-        this.emitResultFbInit(func.returnType, `${funcName}_result`);
-        this.currentFunctionName = func.name;
-        this.currentFunctionResultType = func.returnType.name;
-        this.currentFunctionResult = func.returnType;
+        if (returnType !== undefined) {
+          this.emit(
+            `    ${retType} ${funcName}_result${this.resultInit(returnType, retType, func.resultDefault)};`,
+          );
+          this.emitResultFbInit(returnType, `${funcName}_result`);
+          this.currentFunctionName = func.name;
+          this.currentFunctionResultType = returnType.name;
+          this.currentFunctionResult = returnType;
+        }
         this.enterScope(func.varBlocks, func.varBlocks, func.name);
 
         // A VAR_EXTERNAL of a CONFIGURATION global: a local pointer to its GlobalVar, accessed like a PROGRAM's.
@@ -7740,7 +7750,9 @@ export class CodeGenerator {
         this.programExternals = new Set();
         this.compositeExternals = new Set();
         this.currentFunctionName = undefined;
-        this.emit(`    return ${funcName}_result;`);
+        if (returnType !== undefined) {
+          this.emit(`    return ${funcName}_result;`);
+        }
       } finally {
         this.currentReferenceScope = savedReferenceScope;
       }
@@ -20170,7 +20182,7 @@ export class CodeGenerator {
     const upper = this.currentFunctionName?.toUpperCase();
     if (upper === undefined || !this.ast) return undefined;
     const fn = declarationNamed(this.ast.functions, upper);
-    if (fn) return fn.returnType.name.toUpperCase();
+    if (fn) return fn.returnType?.name.toUpperCase();
     const owner = (
       this.currentFBName ?? this.currentProgramName
     )?.toUpperCase();

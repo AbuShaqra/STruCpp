@@ -127,7 +127,8 @@ export interface ConstantSymbol extends BaseSymbol {
 export interface FunctionSymbol extends BaseSymbol {
   kind: "function";
   declaration: FunctionDeclaration;
-  returnType: IECType;
+  /** Absent for a FUNCTION without a result. */
+  returnType?: IECType;
   parameters: VariableSymbol[];
   /** Name of the library this function came from, set only by `registerLibrarySymbols`. */
   libraryName?: string;

@@ -1757,6 +1757,15 @@ export class TypeChecker {
       },
       value: mock.returnValue,
     };
+    if (fn.returnType === undefined) {
+      this.addError(
+        `FUNCTION '${fn.name}' has no result: MOCK_FUNCTION has none to replace`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+      return;
+    }
     this.currentReturn = { name: fn.name, type: fn.returnType };
     this.checkStatements([store], new SymbolScope("mock", scope));
     this.currentReturn = undefined;
@@ -2530,7 +2539,9 @@ export class TypeChecker {
       if (scope) {
         this.checkVarBlocks(func.varBlocks, scope);
         this.checkAddressInitialOrder(func.varBlocks);
-        this.currentReturn = { name: func.name, type: func.returnType };
+        if (func.returnType) {
+          this.currentReturn = { name: func.name, type: func.returnType };
+        }
         this.checkStatements(func.body, scope);
         this.refuseInputViewStores(func.varBlocks, func.body);
         this.warnOutlivingStores(func.varBlocks, func.body, scope);
@@ -4735,7 +4746,7 @@ export class TypeChecker {
     if (name.includes(".") || call.instance !== undefined) return undefined;
     const fn = this.symbolTables.lookupFunction(name);
     if (fn !== undefined && fn.libraryName !== STD_FUNCTIONS_LIBRARY) {
-      return fn.returnType.typeKind === "elementary" ? 0 : undefined;
+      return fn.returnType?.typeKind === "elementary" ? 0 : undefined;
     }
     // SEL, MUX and MOVE pass on a value, which may be an ARRAY
     if (name === "SEL" || name === "MUX" || name === "MOVE") {
@@ -9833,7 +9844,7 @@ export class TypeChecker {
     const upper = name.toUpperCase();
     const fn = this.symbolTables.lookupFunction(upper);
     if (fn !== undefined && fn.libraryName !== STD_FUNCTIONS_LIBRARY) {
-      return isGenericGroupType(fn.returnType)
+      return fn.returnType === undefined || isGenericGroupType(fn.returnType)
         ? undefined
         : this.numericOperandKind(expr, fn.returnType, scope);
     }
@@ -14700,6 +14711,7 @@ export class TypeChecker {
     // only its own signature takes (OSCAT's ROUND(IN, N)).
     const overload = this.libraryOverload(expr);
     if (overload) {
+      if (overload.returnType === undefined) return undefined;
       const result = this.libraryStructResult(overload.returnType);
       expr.resolvedType = result;
       return result;
@@ -14746,6 +14758,7 @@ export class TypeChecker {
           return real;
         }
       }
+      if (funcSymbol.returnType === undefined) return undefined;
       let returnType = this.libraryStructResult(funcSymbol.returnType);
       // A stdlib overload returns a generic constraint (NOT -> ANY_BIT). When
       // the result type follows the first argument, use the operand's
@@ -36745,7 +36758,7 @@ export class TypeChecker {
     if (expr.kind === "FunctionCallExpression") {
       const fn = this.findUserFunction(expr.functionName);
       if (fn !== undefined) {
-        const shape = this.referenceShapeOfType(fn.returnType);
+        const shape = fn.returnType && this.referenceShapeOfType(fn.returnType);
         if (shape !== undefined) {
           return shape.chain.length === 0
             ? this.aliasExpandedShape(shape)
@@ -38816,7 +38829,11 @@ export class TypeChecker {
             ? this.dottedMethodAnywhere(name, scope)
             : this.ownMethod(name);
     }
-    if (method === undefined || method.returnType !== undefined) return;
+    if (method === undefined) {
+      this.refuseValuelessFunctionCall(expr, scope);
+      return;
+    }
+    if (method.returnType !== undefined) return;
     if (
       !this.strict &&
       hasFeature(this.features, FEATURES.void_call_results) &&
@@ -38831,6 +38848,26 @@ export class TypeChecker {
       expr.sourceSpan.file,
     );
   }
+
+  /** `x := F(1)`: a FUNCTION without a result, called as a value. */
+  private refuseValuelessFunctionCall(
+    expr: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): void {
+    if (expr.kind !== "FunctionCallExpression") return;
+    if (this.calledInstance(expr.functionName, scope)) return;
+    const fn =
+      this.libraryOverload(expr) ??
+      this.symbolTables.lookupFunction(expr.functionName);
+    if (fn === undefined || fn.declaration.returnType !== undefined) return;
+    this.addError(
+      `FUNCTION '${fn.name}' returns no value: call it as a statement`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
   /** PROGRAM body calls used as a value or condition (no result). */
   private checkedProgramCallValues = new WeakSet<
     FunctionCallExpression | MethodCallExpression

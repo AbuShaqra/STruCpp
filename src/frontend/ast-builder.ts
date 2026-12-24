@@ -670,20 +670,11 @@ export class ASTBuilder {
     // Get return type from the dataType subrule, or an inline ARRAY
     const dataTypeNode = getFirstNode(children.dataTypeOrSubrange);
     const arrayTypeNode = getFirstNode(children.arrayType);
-    let returnType: TypeReference;
+    let returnType: TypeReference | undefined;
     if (arrayTypeNode) {
       returnType = this.buildArrayResultType(arrayTypeNode);
     } else if (dataTypeNode) {
       returnType = this.buildResultType(dataTypeNode);
-    } else {
-      // Fallback to VOID if no return type specified
-      returnType = {
-        kind: "TypeReference",
-        sourceSpan: nodeToSourceSpan(node),
-        name: "VOID",
-        isReference: false,
-        referenceKind: "none",
-      };
     }
 
     const varBlocks: VarBlock[] = [];
@@ -706,7 +697,7 @@ export class ASTBuilder {
       kind: "FunctionDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
-      returnType,
+      ...(returnType !== undefined ? { returnType } : {}),
       varBlocks,
       body,
     };

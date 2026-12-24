@@ -232,7 +232,8 @@ export interface ProgramDeclaration extends ASTNode {
 export interface FunctionDeclaration extends ASTNode {
   kind: "FunctionDeclaration";
   name: string;
-  returnType: TypeReference;
+  /** Absent for a FUNCTION without a result. */
+  returnType?: TypeReference;
   /** Set by type-defaults on an array result type: every element at its element default (Table 11). */
   resultDefault?: ArrayLiteralExpression;
   varBlocks: VarBlock[];

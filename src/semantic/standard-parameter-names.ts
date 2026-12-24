@@ -164,7 +164,8 @@ function addDeclarations(
   }
 }
 
-function libraryResult(fn: LibraryFunctionEntry): AccessType {
+function libraryResult(fn: LibraryFunctionEntry): AccessType | undefined {
+  if (fn.returnType === undefined) return undefined;
   return {
     name: fn.returnType,
     referenceKind: fn.returnReferenceKind ?? "none",
@@ -263,7 +264,7 @@ class StandardParameterNames {
   /** Functions declared by the sources or by another library. */
   private readonly declaredFunctions = new Set<string>();
   /** The function results: the sources' first, then the libraries'. */
-  private readonly functionResults = new Map<string, AccessType>();
+  private readonly functionResults = new Map<string, AccessType | undefined>();
   private readonly interfaces = new Map<
     string,
     InterfaceDeclaration | LibraryInterfaceEntry
@@ -1135,7 +1136,9 @@ class StandardParameterNames {
         const fn = node as FunctionDeclaration;
         inner = {
           ...this.scope(fn.varBlocks, undefined),
-          result: { name: fn.name, type: fn.returnType },
+          ...(fn.returnType !== undefined
+            ? { result: { name: fn.name, type: fn.returnType } }
+            : {}),
         };
         break;
       }

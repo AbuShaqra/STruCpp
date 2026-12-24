@@ -426,7 +426,8 @@ export function getChildren(node: ASTNode): ASTNode[] {
 
     case "FunctionDeclaration": {
       const fd = node as FunctionDeclaration;
-      children.push(fd.returnType, ...fd.varBlocks, ...fd.body);
+      if (fd.returnType) children.push(fd.returnType);
+      children.push(...fd.varBlocks, ...fd.body);
       break;
     }
 

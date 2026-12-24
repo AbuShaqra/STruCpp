@@ -214,7 +214,9 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
     scopes.push(withMethods(prog.varBlocks, prog.methods, []));
   }
   for (const fn of ast.functions) {
-    scopes.push(withMethods(fn.varBlocks, [], [fn.returnType]));
+    scopes.push(
+      withMethods(fn.varBlocks, [], fn.returnType ? [fn.returnType] : []),
+    );
   }
   const enumTypes = new Set<string>();
   const enumOwners = new Map<string, string[]>();

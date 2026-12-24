@@ -42,8 +42,8 @@ export interface LibraryFunctionEntry {
   cppName?: string;
   /** Effects beyond the parameters (see LibraryEffects). */
   effects?: LibraryEffects;
-  /** Return type name (concrete IEC type or generic — see above) */
-  returnType: string;
+  /** Return type name (concrete IEC type or generic — see above); absent for a FUNCTION without a result. */
+  returnType?: string;
   /** Length of a STRING(n) / WSTRING(n) result; absent in older archives. */
   returnMaxLength?: number | string;
   /** A POINTER TO, REF_TO or REFERENCE TO result (`returnType` is its target); absent in older archives, a REFERENCE TO in more of them. */
