@@ -20718,7 +20718,7 @@ export class CodeGenerator {
         this.rootVariableType(prefixUpper) === undefined &&
         this.ownPropertyValueType(prefix) !== undefined
           ? this.ownPropertyReceiver(prefix, expr)
-          : undefined;
+          : this.ownResultReceiver(prefixUpper, instance, expr);
       receiver =
         ownProperty !== undefined
           ? this.isInterfaceType(ownerType)
@@ -22464,13 +22464,13 @@ export class CodeGenerator {
               ? { globalList: expr.globalList }
               : {}),
           });
-        // `PJ.M()`: the FB's own property, read through its getter
+        // `PJ.M()`: the FB's own property, read through its getter, or the own result
         const ownProperty =
           varType === undefined &&
           this.rootVariableType(prefix.toUpperCase()) === undefined &&
           this.ownPropertyValueType(prefix) !== undefined
             ? this.ownPropertyReceiver(prefix, expr)
-            : undefined;
+            : this.ownResultReceiver(prefixUpper, instance, expr);
         const receiver =
           ownProperty !== undefined
             ? ownerType !== undefined && this.isInterfaceType(ownerType)
@@ -23087,10 +23087,30 @@ export class CodeGenerator {
     }
     if (prefixUpper === "SUPER") return this.currentFBExtends;
     return (
+      this.calledOnOwnResult(prefixUpper) ??
       this.rootVariableType(prefixUpper) ??
       this.reachedProgramNamed(prefix) ??
       this.ownPropertyValueType(prefix)
     );
+  }
+
+  /** `F.M()` in the body of F: the type of the result variable the call is for. */
+  private calledOnOwnResult(prefixUpper: string): string | undefined {
+    return this.isCurrentFunctionResult(prefixUpper)
+      ? this.currentFunctionResult?.name
+      : undefined;
+  }
+
+  /** The object of that call: the result variable, or what a REFERENCE TO result refers to. */
+  private ownResultReceiver(
+    prefixUpper: string,
+    instance: () => string,
+    node: ASTNode,
+  ): string | undefined {
+    if (this.calledOnOwnResult(prefixUpper) === undefined) return undefined;
+    return this.resultIsReference()
+      ? this.refTarget(instance(), prefixUpper, node)
+      : instance();
   }
 
   /** `PJ.M()` in the FB's own body: the type of its own PROPERTY `PJ`, or the target's of a REFERENCE TO one. */
