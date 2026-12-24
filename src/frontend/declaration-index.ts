@@ -2,7 +2,11 @@
 // Copyright (c) 2026 Autonomy®
 /** Declarations of a unit by name, for lookups repeated per expression. */
 
-import type { FunctionBlockDeclaration, TypeDeclaration } from "./ast.js";
+import type {
+  FunctionBlockDeclaration,
+  InterfaceDeclaration,
+  TypeDeclaration,
+} from "./ast.js";
 
 interface Named {
   name: string;
@@ -20,6 +24,11 @@ let renames = 0;
 /** Call after renaming a declaration (a POU, METHOD, INTERFACE or TYPE) in place. */
 export function declarationsRenamed(): void {
   renames++;
+}
+
+/** Changes with each {@link declarationsRenamed}, for indexes kept elsewhere. */
+export function declarationRenames(): number {
+  return renames;
 }
 
 /** The declarations of `list` by upper-case name; the first of a name wins. */
@@ -84,6 +93,39 @@ export function declarationNamed<T extends Named>(
   return list === undefined || upper === undefined
     ? undefined
     : declarationsByName(list).get(upper);
+}
+
+const interfaceIndexes = new WeakMap<
+  readonly InterfaceDeclaration[],
+  {
+    renames: number;
+    length: number;
+    byName: ReadonlyMap<string, InterfaceDeclaration>;
+  }
+>();
+
+/** The first INTERFACE of `list` with the name or alias `upper` (upper-cased). */
+export function interfaceNamed(
+  list: readonly InterfaceDeclaration[],
+  upper: string,
+): InterfaceDeclaration | undefined {
+  let index = interfaceIndexes.get(list);
+  if (
+    index === undefined ||
+    index.renames !== renames ||
+    index.length !== list.length
+  ) {
+    const byName = new Map<string, InterfaceDeclaration>();
+    for (const declaration of list) {
+      for (const name of [declaration.name, ...(declaration.aliases ?? [])]) {
+        const key = name.toUpperCase();
+        if (!byName.has(key)) byName.set(key, declaration);
+      }
+    }
+    index = { renames, length: list.length, byName };
+    interfaceIndexes.set(list, index);
+  }
+  return index.byName.get(upper);
 }
 
 /** The first TYPE of `unit` named `upper` (upper-cased). */

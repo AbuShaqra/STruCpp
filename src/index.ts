@@ -1771,10 +1771,23 @@ function refusedNameDeclarations(
   return declared;
 }
 
-/** The declarations of one scope: a POU's, a method's, or the global lists'. */
-function declarationScopes(ast: CompilationUnit): VarBlock[][] {
+/**
+ * The declarations of one scope: a POU's, a method's, or the global lists',
+ * each its own scope with `ownLists` (feature named_global_lists).
+ */
+function declarationScopes(
+  ast: CompilationUnit,
+  ownLists: boolean,
+): VarBlock[][] {
+  const lists = new Map<string | undefined, VarBlock[]>();
+  for (const block of ast.globalVarBlocks) {
+    const name = ownLists ? block.globalListName?.toUpperCase() : undefined;
+    const list = lists.get(name);
+    if (list === undefined) lists.set(name, [block]);
+    else list.push(block);
+  }
   return [
-    ast.globalVarBlocks,
+    ...lists.values(),
     ...[...ast.programs, ...ast.functionBlocks].flatMap((pou) => [
       pou.varBlocks,
       ...pou.methods.map((m) => m.varBlocks),
@@ -1787,13 +1800,15 @@ function declarationScopes(ast: CompilationUnit): VarBlock[][] {
  * Each variable one scope declares twice with two types (the symbol table
  * keeps the first, and its type checks run against that one): its scope's
  * index in {@link declarationScopes} and its upper-case name. Two
- * CONFIGURATIONs declaring a global are not one scope and are not listed.
+ * CONFIGURATIONs declaring a global are not one scope and are not listed;
+ * nor, with `ownLists`, are two global lists.
  */
 function variablesDeclaredTwice(
   ast: CompilationUnit,
+  ownLists: boolean,
 ): Array<{ scope: number; name: string }> {
   const found: Array<{ scope: number; name: string }> = [];
-  declarationScopes(ast).forEach((blocks, scope) => {
+  declarationScopes(ast, ownLists).forEach((blocks, scope) => {
     const shapes = new Map<string, string[]>();
     for (const block of blocks) {
       for (const d of block.declarations) {
@@ -1821,13 +1836,14 @@ function variablesDeclaredTwice(
 function pickedEchoes(
   result: { typeErrors?: ReadonlySet<CompileError> },
   other: CompilationUnit,
+  ownLists: boolean,
   analyze: (unit: CompilationUnit) => { errors: CompileError[] },
 ): Set<CompileError> {
   const echoes = new Set<CompileError>();
   const typeErrors = result.typeErrors;
   if (typeErrors === undefined || typeErrors.size === 0) return echoes;
-  const scopes = declarationScopes(other);
-  for (const { scope, name } of variablesDeclaredTwice(other)) {
+  const scopes = declarationScopes(other, ownLists);
+  for (const { scope, name } of variablesDeclaredTwice(other, ownLists)) {
     const blocks = scopes[scope] ?? [];
     const decl = blocks
       .flatMap((b) => b.declarations)
@@ -3284,7 +3300,8 @@ function runPipeline(
   anchorIlOperators(ast, ilOrigins, mergedOptions.fileName ?? "main.st");
   // A variable declared twice with two types: the tree as it is before
   // analysis, to check it again with the other declaration (pickedEchoes).
-  const doubled = variablesDeclaredTwice(ast);
+  const ownLists = hasFeature(dialect.features, FEATURES.named_global_lists);
+  const doubled = variablesDeclaredTwice(ast, ownLists);
   let other: CompilationUnit | undefined;
   try {
     other = doubled.length > 0 ? structuredClone(ast) : undefined;
@@ -3300,7 +3317,7 @@ function runPipeline(
     const echoes =
       other === undefined
         ? new Set<CompileError>()
-        : pickedEchoes(semanticResult, other, (unit) =>
+        : pickedEchoes(semanticResult, other, ownLists, (unit) =>
             newAnalyzer().analyze(unit, freshSymbolTables()),
           );
     // Incomplete tables after a pass threw are not handed on (as when it threw out)

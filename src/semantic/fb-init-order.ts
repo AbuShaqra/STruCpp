@@ -111,6 +111,26 @@ export function staleFbInitReads(
     maybeOverlaps(s, r) && s.path.length <= r.path.length;
   const out: StaleFbInitRead[] = [];
   const inOrder = (sequence: readonly Instance[]): void => {
+    // The stores of the sequence by the global stored into, in its order
+    let byGlobal:
+      | Map<string, Array<{ at: number; store: GlobalAccess }>>
+      | undefined;
+    const storesInto = (
+      global: string,
+    ): ReadonlyArray<{ at: number; store: GlobalAccess }> => {
+      if (byGlobal === undefined) {
+        byGlobal = new Map();
+        for (const [at, instance] of sequence.entries()) {
+          for (const store of storesOf(instance.decl)) {
+            const known = byGlobal.get(store.global);
+            if (known === undefined)
+              byGlobal.set(store.global, [{ at, store }]);
+            else known.push({ at, store });
+          }
+        }
+      }
+      return byGlobal.get(global) ?? [];
+    };
     sequence.forEach((reader, i) => {
       // An exact read first: it names the hit
       const exactFirst = [...readsOf(reader.decl)].sort(
@@ -120,11 +140,20 @@ export function staleFbInitReads(
         (r) =>
           r.global !== reader.global &&
           !storesOf(reader.decl).some((s) => overlaps(s, r)) &&
-          !sequence
-            .slice(0, i)
-            .some((e) => storesOf(e.decl).some((s) => covers(s, r))),
+          !storesInto(r.global).some((e) => e.at < i && covers(e.store, r)),
       );
-      const later = sequence.slice(i + 1);
+      if (read.length === 0) return;
+      const later = [
+        ...new Set(
+          read.flatMap((r) =>
+            storesInto(r.global)
+              .filter((e) => e.at > i)
+              .map((e) => e.at),
+          ),
+        ),
+      ]
+        .sort((a, b) => a - b)
+        .map((at) => sequence[at]!);
       // A certain later writer first: it keeps the error under --strict
       for (const writer of later) {
         const hit = read.find(
@@ -165,11 +194,10 @@ export function staleFbInitReads(
       // No later writer: an earlier store that may, but does not certainly,
       // cover the read (a non-constant index)
       for (const r of read) {
-        const prior = sequence
-          .slice(0, i)
-          .find((e) =>
-            storesOf(e.decl).some((s) => maybeCovers(s, r) && !covers(s, r)),
-          );
+        const at = storesInto(r.global).find(
+          (e) => e.at < i && maybeCovers(e.store, r) && !covers(e.store, r),
+        )?.at;
+        const prior = at === undefined ? undefined : sequence[at];
         if (prior === undefined) continue;
         out.push({
           span: reader.decl.sourceSpan,

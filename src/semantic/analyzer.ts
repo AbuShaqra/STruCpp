@@ -1721,14 +1721,10 @@ export class SemanticAnalyzer {
   /** Show `LIST.NAME` in place of the internal name of a list-qualified global. */
   private displayGlobalListNames(diags: CompileError[]): void {
     if (this.globalListDisplayNames.size === 0) return;
-    const re = new RegExp(
-      `\\b(${[...this.globalListDisplayNames.keys()].join("|")})\\b`,
-      "gi",
-    );
     for (const d of diags) {
       if (this.verbatimDiagnostics.has(d)) continue;
       d.message = d.message.replace(
-        re,
+        /\w+/g,
         (m) => this.globalListDisplayNames.get(m.toUpperCase()) ?? m,
       );
     }
