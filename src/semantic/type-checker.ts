@@ -212,7 +212,11 @@ import {
 } from "../dialect.js";
 import { bindStdFunctionArguments } from "./std-function-args.js";
 import { keepState } from "./state-journal.js";
-import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
+import {
+  STD_FUNCTIONS_LIBRARY,
+  YIELDING_FUNCTIONS_LIBRARY,
+} from "../library/library-manifest.js";
+import { calendarParts, impossibleParts } from "./calendar-parts.js";
 import {
   libraryOverloadFor,
   standardOverQualified,
@@ -12980,6 +12984,41 @@ export class TypeChecker {
     });
   }
 
+  private impossibleDatesWarned = new WeakSet<FunctionCallExpression>();
+
+  /** `CONCAT_DATE(2023, 2, 29)`: constant parts that name no date or time of day (calendar-parts.ts). */
+  private warnImpossibleDate(expr: FunctionCallExpression, scope: Scope): void {
+    const parts = calendarParts(expr.functionName);
+    if (
+      parts === undefined ||
+      expr.instance !== undefined ||
+      this.impossibleDatesWarned.has(expr) ||
+      this.findUserFunction(expr.functionName) ||
+      this.ownMethod(expr.functionName) !== undefined ||
+      this.symbolTables.lookupFunction(expr.functionName)?.libraryName !==
+        YIELDING_FUNCTIONS_LIBRARY
+    ) {
+      return;
+    }
+    const given = new Map<string, Expression>();
+    stripEnEno(expr.arguments).forEach((arg, i) => {
+      const part = arg.name?.toUpperCase() ?? parts[i];
+      if (part !== undefined && !arg.isOutput) given.set(part, arg.value);
+    });
+    const values = new Map<string, bigint>();
+    for (const [part, value] of given) {
+      const constant =
+        this.constantIntegerValue(value) ?? foldIntegerConstant(value, scope);
+      if (constant !== undefined) values.set(part, constant);
+    }
+    const found = impossibleParts(expr.functionName, values);
+    if (found.length > 0) this.impossibleDatesWarned.add(expr);
+    for (const { part, message } of found) {
+      const { startLine, startCol, file } = given.get(part)!.sourceSpan;
+      this.addWarning(message, startLine, startCol, file);
+    }
+  }
+
   private stringCountsWarned = new WeakSet<Expression>();
 
   /**
@@ -17482,6 +17521,7 @@ export class TypeChecker {
     this.checkCharStdArguments(expr, scope);
     this.checkStringStdArguments(expr, scope);
     this.warnStringCounts(expr, scope);
+    this.warnImpossibleDate(expr, scope);
     this.checkStringPairArguments(expr, scope);
     const helped = this.runtimeTextCall(expr, scope);
     if (helped !== undefined) return helped;
