@@ -4131,6 +4131,13 @@ export class TypeChecker {
         this.referenceKindOfIECType(iecType) ?? targetShape?.chain[0];
       if (
         nested &&
+        kind === "reference_to" &&
+        this.refuseElementBinding(type, value, scope)
+      ) {
+        return;
+      }
+      if (
+        nested &&
         (kind === "ref_to" || kind === "reference_to") &&
         this.refuseReferenceElement(iecType, value, scope)
       ) {
@@ -19750,6 +19757,50 @@ export class TypeChecker {
     }
   }
 
+  /** `[REF(x)]`, `(r := REF(x))`: x is of the type the REFERENCE TO names. True when refused. */
+  private refuseElementBinding(
+    type: AccessType,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const operand = this.referencedOperand(value);
+    if (operand === undefined) return false;
+    // An ARRAY is compared by its bounds and elements, as REF= does
+    const array = this.arrayReferenceBinding(type, operand, scope);
+    if (array === "ok") return false;
+    if (array !== undefined) {
+      const at = operand.sourceSpan;
+      this.addError(array.message, at.startLine, at.startCol, at.file);
+      return true;
+    }
+    const target = this.aliasExpandedShape(
+      this.referenceShapeOfType(type) ?? { chain: [], base: type.name },
+    );
+    this.resolveExprType(operand, scope);
+    const source = this.declaredReferenceShape(operand, scope);
+    if (
+      target.chain[0] !== "reference_to" ||
+      source === undefined ||
+      target.arrayKey !== undefined ||
+      source.arrayKey !== undefined
+    ) {
+      return false;
+    }
+    const mismatch = this.referenceBindingMismatch(target, source, operand);
+    if (mismatch === undefined) return false;
+    const span = operand.sourceSpan;
+    this.addError(mismatch, span.startLine, span.startCol, span.file);
+    return true;
+  }
+
+  /** The variable `x` of `REF(x)`. */
+  private referencedOperand(value: Expression): VariableExpression | undefined {
+    const inner = unparenthesized(value);
+    if (inner.kind !== "RefExpression") return undefined;
+    const operand = unparenthesized(inner.operand);
+    return operand.kind === "VariableExpression" ? operand : undefined;
+  }
+
   /**
    * A structure initializer element for a REFERENCE TO member other than
    * REF(x) or NULL (`(r := x)`) would copy into the unbound reference, not
@@ -20379,8 +20430,17 @@ export class TypeChecker {
       }
       return;
     }
-    const targetShape = referenceShapeOf(decl.type);
     const sourceShape = this.declaredReferenceShape(source, scope);
+    const alias = this.aliasExpandedShape({ chain: [], base: decl.type.name });
+    // `x : REA REF= e`, REA an alias of REFERENCE TO an enumeration
+    const throughAlias =
+      (decl.type.referenceKind ?? "none") === "none" &&
+      alias.chain.join() === "reference_to" &&
+      sourceShape !== undefined &&
+      [alias.base, this.aliasExpandedShape(sourceShape).base].some((name) =>
+        this.isEnumerationTypeName(this.aliasBase(name)),
+      );
+    const targetShape = throughAlias ? alias : referenceShapeOf(decl.type);
     if (
       targetShape === undefined ||
       (targetShape.chain.length !== 1 &&
@@ -21604,6 +21664,48 @@ export class TypeChecker {
     }
   }
 
+  /** One argument the FB_init of a block and of its base take as references to different types. True when refused. */
+  private refuseMixedInitInputs(
+    name: string,
+    inputs: readonly VarDeclaration[],
+    arg: Argument,
+    bound: VariableExpression,
+    scope: Scope,
+  ): boolean {
+    if (inputs.length < 2) return false;
+    const shapes = inputs.map(({ type }) =>
+      this.aliasExpandedShape(
+        referenceShapeOf(type) ?? { chain: [], base: type.name },
+      ),
+    );
+    const kinds = new Set(
+      shapes.map(
+        ({ chain, base }) =>
+          `${chain.join()} ${this.aliasBase(base).toUpperCase()}`,
+      ),
+    );
+    const given = this.declaredReferenceShape(bound, scope);
+    if (
+      kinds.size < 2 ||
+      given === undefined ||
+      !shapes.some(
+        ({ chain, base }) =>
+          chain.join() === "reference_to" &&
+          this.sharesEnumBase(base, this.aliasExpandedShape(given).base),
+      )
+    ) {
+      return false;
+    }
+    const span = arg.sourceSpan;
+    this.addError(
+      `Input '${name}' has different types in FB_init of the block and of its base: a variable of another enumeration cannot be bound to both`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
+  }
+
   /**
    * Resolve each named init argument of an FB instance (feature fb_init) and
    * check it against every FB_init input of that name in the chain; the
@@ -21651,10 +21753,33 @@ export class TypeChecker {
           scope,
         );
       }
+      for (const { type } of binds ? taken : []) {
+        if (this.refuseElementBinding(type, arg.value, scope)) break;
+      }
       if (this.errors.length > checked) continue;
+      const bound = this.referencedOperand(arg.value) ?? arg.value;
+      if (
+        bound.kind === "VariableExpression" &&
+        this.refuseMixedInitInputs(name, taken, arg, bound, scope)
+      ) {
+        continue;
+      }
       for (const { method } of inits) {
         const input = fbInitInput(method, name);
         if (!input) continue;
+        // Bound to a REFERENCE TO an enumeration, not converted to its value
+        if (
+          bound.kind === "VariableExpression" &&
+          bound.boundAs !== undefined &&
+          this.aliasExpandedShape(
+            referenceShapeOf(input.type) ?? {
+              chain: [],
+              base: input.type.name,
+            },
+          ).chain[0] === "reference_to"
+        ) {
+          continue;
+        }
         const before = this.errors.length;
         this.refuseIntegerPointerArguments(
           [{ name, type: input.type, inOut: false }],
@@ -27413,6 +27538,25 @@ export class TypeChecker {
     }
     const levelsOk =
       have.length === want.length && have.every((k, i) => k === want[i]);
+    if (
+      value.kind === "VariableExpression" ||
+      value.kind === "FunctionCallExpression" ||
+      value.kind === "MethodCallExpression"
+    ) {
+      delete value.boundAs;
+      if (
+        levelsOk &&
+        want.length === 0 &&
+        target.chain[0] === "reference_to" &&
+        this.sharesEnumBase(target.base, source.base)
+      ) {
+        value.boundAs = this.aliasBase(target.base);
+        if (value.kind === "VariableExpression") {
+          delete value.aliasReferenceBinding;
+        }
+        return undefined;
+      }
+    }
     if (levelsOk) {
       // A library's subrange is recorded as an alias of its base
       const sameRange =
@@ -27454,6 +27598,38 @@ export class TypeChecker {
       }
     }
     return `${describeReferenceShape(target)} cannot refer to ${withArticle(describeReferenceShape(source))} variable${levelsOk ? this.referenceMismatchReason(source.base) : ""}${this.selfPointerHint(value, "THIS^")}`;
+  }
+
+  /**
+   * Whether a and b are different types of one integer base type, at least
+   * one of them an enumeration (feature enum_conversions).
+   */
+  private sharesEnumBase(a: string, b: string): boolean {
+    if (!hasFeature(this.features, FEATURES.enum_conversions)) return false;
+    if (
+      this.subrangeThroughAliases(a) !== undefined ||
+      this.subrangeThroughAliases(b) !== undefined
+    ) {
+      return false;
+    }
+    const [first, second] = [a, b].map((name) => {
+      const type = this.aliasBase(name).toUpperCase();
+      const isEnum = this.isEnumerationTypeName(type);
+      const base = isEnum
+        ? this.enumBaseElementary({ typeKind: "enum", name: type } as EnumType)
+            ?.name
+        : canonicalElementaryName(type);
+      return { type, isEnum, base };
+    }) as [
+      { type: string; isEnum: boolean; base: string | undefined },
+      { type: string; isEnum: boolean; base: string | undefined },
+    ];
+    return (
+      first.type !== second.type &&
+      (first.isEnum || second.isEnum) &&
+      first.base !== undefined &&
+      first.base === second.base
+    );
   }
 
   /**
@@ -31545,9 +31721,7 @@ export class TypeChecker {
     const upper = name.toUpperCase();
     return (
       this.isLibraryStructType(upper) ||
-      // With conversions one enumeration's variable may stand for another's
-      (!hasFeature(this.features, FEATURES.enum_conversions) &&
-        this.isEnumerationTypeName(upper)) ||
+      this.isEnumerationTypeName(upper) ||
       typeNamed(this.ast, upper) !== undefined ||
       // A library alias whose archive records its base (`TS : STRING(20)`)
       this.libraryAliasDefinition(upper) !== undefined
