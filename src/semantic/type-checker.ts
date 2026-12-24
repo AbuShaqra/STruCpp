@@ -27358,6 +27358,13 @@ export class TypeChecker {
   ): boolean {
     const value = unparenthesized(operand);
     if (value.kind !== "VariableExpression") return false;
+    // A constant instance's is refused as the constant
+    if (
+      !hasFeature(this.features, FEATURES.constant_addresses) &&
+      this.constantStorage(value, scope) !== undefined
+    ) {
+      return false;
+    }
     const steps: AccessStep[] =
       value.accessChain ??
       value.fieldAccess.map((name) => ({ kind: "field" as const, name }));
