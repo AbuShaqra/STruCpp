@@ -445,6 +445,10 @@ This file is the summary; that file is the detail.
   named like a global, and after `THIS^.`). Test: `property-call-results-e2e` (6 receivers, 7 forms, declaring and derived block).
   The arguments of such calls are checked now. A library's INTERFACE takes a literal, constant or expression for a VAR_IN_OUT through a copy, as a library's block did (`library_inout_arguments`, `interfaceMethodInputs`):
   manuals leave out CONSTANT. TC Toolkit's Compile Project writes library declarations as plain sources with `VAR_IN_OUT` only, so `msg.args.Clear().AddString(K)` is an error there (2 in one private project; it failed in g++ before). To fix in the toolkit.
+- **`method_under_property`, TwinCAT only (2026-12-24, branch `fix/method-hides-property`, merged):** a METHOD or ACTION may be named like a PROPERTY its block inherits, with a warning; the name stays the PROPERTY and a call is refused, as measured in XAE.
+  The METHOD gets an internal name while its body is checked and is left out of the C++ and the manifest (`src/semantic/hidden-methods.ts`). Ed. 3 asks for names that are unique in base and derived blocks, so other sets keep the error.
+  Left, TwinCAT takes it (Probe, 4026.29): a hidden METHOD that provides the METHOD of an implemented INTERFACE; here "does not provide method". The other way, TwinCAT lets a PRIVATE PROPERTY of the base hide the METHOD too; here it stays callable. Not measured: OVERRIDE and ABSTRACT on such a METHOD, refused here.
+  Fixed with it: a call of a library block's PROPERTY that holds no block (`b.P()`) reached g++; now "has no method" (`isLibraryValueProperty`). Test: `method-under-property-e2e`.
 - **Calls on a block's own PROPERTY, left (review, 2026-12-24):** a PROPERTY named like a PROGRAM is taken as the PROGRAM; PRIVATE and PROTECTED are not checked on a bare head (`checkDottedFunctionCallAccess`, `analyzer.ts`); the own result `Val.Clear().Done` has no type; a PROPERTY without a GET is not refused. All fail in g++.
 - **Compiling with many libraries, renamed declarations (fixed, same branch):** `respellClashRenames` (`clash-renames.ts`) scanned all sources of a library for every renamed name, also
   without a message to show it in. It now reads them only for a name in a message, once per library. 41 stub packs: 12 s before, 4.5 s now (39b9762: 4.5 s), generated C++ byte-identical.
@@ -3010,8 +3014,9 @@ The account runs about 13 containers at once (measured 2026-12-24). A run beyond
 `Allocating sandbox`: a run of the worker trigger waits, a scheduled one is tried again about every 6 minutes. Test shards wait in
 the same line. So NO-BRANCH mostly means waiting: do not start the job twice. `list_runs` shows `worker_status: running` for a real one.
 QUIET (no push for 25 minutes): read the run's log (`RemoteTrigger`, `get_run_log`) and start the job again if it ended. Start a job with `RemoteTrigger` `run` on `trig_01HP8WN3zaBu9AbJZKdWT4dk` and the body
-`{"text": "JOB: ..."}`, then add its line to the list. The timer that repeats the check (`CronCreate`, every 12 minutes)
-ends with its session: create it again. Keep as many workers busy as is useful until Saturday morning, 2026-12-26. Nothing
+`{"text": "JOB: ..."}`, then add its line to the list. The timer that repeats the check (`CronCreate`, every 30 minutes)
+ends with its session: create it again. Limit new workers (user, 2026-12-24: usage runs out faster than
+planned): no hunts, reviews or new packages; list new findings, and start a job only when the work cannot go on without it. Nothing
 private may go into a job. A worker never merges: its branch is reviewed, tested as a whole and merged from here.
 
 - **No test run without a memory limit (user, 2026-12-13).** vitest puts itself under one before its workers start, here
