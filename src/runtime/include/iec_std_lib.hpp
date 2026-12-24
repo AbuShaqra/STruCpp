@@ -1346,9 +1346,11 @@ template<typename T> inline IEC_LWORD TO_LWORD(T v) noexcept { return CONVERT<IE
 // `TEMPORAL_CONVERSION_UNITS` in codegen.ts). A temporal argument of the
 // other width converts by its meaning (TO_LTIME of a TIME gives ns).
 
-/** The raw count of a number or a 32-bit temporal value. */
-template<typename T, std::enable_if_t<std::is_arithmetic<T>::value, int> = 0>
+/** The raw count of a number (a REAL as iec_count gives it) or a 32-bit temporal value. */
+template<typename T, std::enable_if_t<std::is_integral<T>::value, int> = 0>
 constexpr T iec_raw(T v) noexcept { return v; }
+template<typename T, std::enable_if_t<std::is_floating_point<T>::value, int> = 0>
+inline int64_t iec_raw(T v) noexcept { return iec_count(v); }
 template<int K>
 constexpr uint32_t iec_raw(IecTemporal32<K> v) noexcept { return v.raw; }
 
@@ -2023,7 +2025,7 @@ inline IEC_TIME TIME_FROM_MS(int64_t ms) noexcept {
 
 /** A TIME from seconds, truncated to ms, modulo 2^32. */
 inline IEC_TIME TIME_FROM_S(double s) noexcept {
-    return TIME_FROM_MS(static_cast<int64_t>(s * 1000.0));
+    return TIME_FROM_MS(iec_count(s * 1000.0));
 }
 
 /** The milliseconds of a TIME (or an LTIME, truncated). */
@@ -2250,20 +2252,6 @@ inline auto iec_temporal_div(const A& a, const N& n, iec_site site)
     if (detail::temporal_zero(d)) iec_site_fault(IecFault::DivideByZero, "Division by zero", site);
     return iec_unwrap(a) / d;
 }
-
-namespace detail {
-/** A REAL result in ns: truncated toward zero, modulo 2^64 (not finite: 0), as a TIME wraps modulo 2^32. */
-inline int64_t ltime_from_double(double v) noexcept {
-    if (!std::isfinite(v)) return 0;
-    const double t = std::trunc(v);
-    if (t >= -9223372036854775808.0 && t < 9223372036854775808.0) return static_cast<int64_t>(t);
-    const double two64 = 18446744073709551616.0;
-    const double m = std::fmod(t, two64);
-    const double p = m < 0 ? m + two64 : m;
-    if (p >= two64) return 0;
-    return static_cast<int64_t>(static_cast<uint64_t>(p));
-}
-}  // namespace detail
 
 /** An LTIME times a REAL or LREAL (either order): in double, truncated toward zero, modulo 2^64. */
 template<typename A, typename N>

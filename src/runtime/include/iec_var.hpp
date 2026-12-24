@@ -145,6 +145,26 @@ constexpr auto iec_sub(T a, T b) noexcept { return a - b; }
 template<typename T, std::enable_if_t<!detail::iec_wrap_int<T>::value, int> = 0>
 constexpr auto iec_mul(T a, T b) noexcept { return a * b; }
 
+namespace detail {
+/** A REAL result in ns: truncated toward zero, modulo 2^64 (not finite: 0), as a TIME wraps modulo 2^32. */
+inline int64_t ltime_from_double(double v) noexcept {
+    if (!std::isfinite(v)) return 0;
+    const double t = std::trunc(v);
+    if (t >= -9223372036854775808.0 && t < 9223372036854775808.0) return static_cast<int64_t>(t);
+    const double two64 = 18446744073709551616.0;
+    const double m = std::fmod(t, two64);
+    const double p = m < 0 ? m + two64 : m;
+    if (p >= two64) return 0;
+    return static_cast<int64_t>(static_cast<uint64_t>(p));
+}
+}  // namespace detail
+
+/** A REAL or LREAL as a date or time's count: truncated toward zero, modulo 2^64 (not finite: 0). */
+template<typename V>
+inline int64_t iec_count(const V& v) noexcept {
+    return detail::ltime_from_double(static_cast<double>(v));
+}
+
 // Forward declaration for pointer-to-integer assignment
 template<typename T> class IEC_Ptr;
 

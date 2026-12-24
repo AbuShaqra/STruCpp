@@ -690,20 +690,30 @@ export function temporalArithmeticCpp(
       ? undefined
       : `${wl} ${operator === "=" ? "==" : operator === "<>" ? "!=" : operator} ${wr}`;
   }
+  if (operator !== "+" && operator !== "-") return undefined;
   const raw = (code: string): string =>
     `static_cast<int64_t>(iec_unwrap(${code}))`;
   if (operator === "-" && lk[0] === "date" && rk[0] === "date") {
-    return `IEC_LTIME((${raw(wl)} - ${raw(wr)}) * ${NS_PER_DAY})`;
+    return `IEC_LTIME(iec_mul<LTIME_t>(iec_sub<LTIME_t>(${raw(wl)}, ${raw(wr)}), ${NS_PER_DAY}))`;
   }
   if (lk[0] === "date" && rk[0] === "duration") {
-    const signed = operator === "-" ? `-${raw(wr)}` : raw(wr);
+    const signed = operator === "-" ? `iec_neg<LTIME_t>(${raw(wr)})` : raw(wr);
     return `IEC_LDATE(${raw(wl)} + iec_floor_div(${signed}, ${NS_PER_DAY}))`;
   }
   if (operator === "+" && lk[0] === "duration" && rk[0] === "date") {
     return `IEC_LDATE(iec_floor_div(${raw(wl)}, ${NS_PER_DAY}) + ${raw(wr)})`;
   }
-  if (lk[1] === rk[1]) return undefined;
-  return `${wl} ${operator} ${wr}`;
+  return longTemporalCpp(operator, wl, wr);
+}
+
+/** `+`, `-` or `*` of a long date or time (int64), wrapping instead of overflowing, operands in order. */
+export function longTemporalCpp(
+  operator: "+" | "-" | "*",
+  left: string,
+  right: string,
+): string {
+  const fn = { "+": "iec_add", "-": "iec_sub", "*": "iec_mul" }[operator];
+  return `IEC_LTIME(strucpp::${fn}<LTIME_t>({${left}, ${right}}))`;
 }
 
 /** The temporal type a literal names (`D#...`, `T#...`, `LTIME#...`), canonical; else undefined. */

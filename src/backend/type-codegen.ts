@@ -33,6 +33,7 @@ import { TypeRegistry, isElementaryType } from "../semantic/type-registry.js";
 import {
   temporalArithmeticCpp,
   signedCpp,
+  longTemporalCpp,
   temporalLiteralCpp,
   formatArrayType,
   formatIntegerLiteral,
@@ -1439,6 +1440,17 @@ export class TypeCodeGenerator {
       right,
     );
     if (dated !== undefined) return dated;
+    // An LTIME times an integer wraps, as in a body
+    const integer = (e: Expression): boolean =>
+      isUntypedIntegerConstant(e) ||
+      WRAPPING_COMPUTE_TYPE[this.elementaryBase(e) ?? ""] !== undefined;
+    if (
+      expr.operator === "*" &&
+      ((temporal(expr.left) === "LTIME" && integer(expr.right)) ||
+        (temporal(expr.right) === "LTIME" && integer(expr.left)))
+    ) {
+      return longTemporalCpp("*", left, right);
+    }
 
     const opMap: Record<string, string> = {
       "+": "+",

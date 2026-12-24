@@ -164,6 +164,7 @@ import {
 import {
   temporalArithmeticCpp,
   signedCpp,
+  longTemporalCpp,
   temporalLiteralCpp,
   NS_PER_DAY,
   formatArrayType,
@@ -1263,6 +1264,11 @@ const LONG_TEMPORAL_OF: Readonly<Record<string, string>> = {
   TOD: "LTOD",
   DT: "LDT",
 };
+
+/** Whether a canonical type name is an LTIME, LDATE, LTOD or LDT. */
+function isLongTemporal(name: string | undefined): boolean {
+  return name !== undefined && Object.values(LONG_TEMPORAL_OF).includes(name);
+}
 
 /** The short spelling of a date or time type name. */
 const SHORT_TEMPORAL: Readonly<Record<string, string>> = {
@@ -19727,6 +19733,16 @@ export class CodeGenerator {
       return `iec_ltime_scale(${right}, ${left})`;
     }
 
+    // An LTIME times an integer, and an integer added to a long date or time, wrap
+    if (
+      (expr.operator === "*" && (lk === "LTIME" || rk === "LTIME")) ||
+      ((expr.operator === "+" || expr.operator === "-") &&
+        ((isLongTemporal(lk) && this.isIntegerExpression(expr.right)) ||
+          (isLongTemporal(rk) && this.isIntegerExpression(expr.left))))
+    ) {
+      return longTemporalCpp(expr.operator, left, right);
+    }
+
     // LTIME `/` an LTIME or an integer that may be 0: a fault, as for integers
     if (
       expr.operator === "/" &&
@@ -20491,6 +20507,13 @@ export class CodeGenerator {
             : this.wrappingComputeType(expr.operand);
         if (computed !== undefined) {
           return `strucpp::iec_neg<${computed}_t>(${operand})`;
+        }
+        // A duration wraps at its minimum too
+        if (
+          this.temporalBase(expr.operand) === "LTIME" &&
+          expr.operand.kind !== "LiteralExpression"
+        ) {
+          return `IEC_LTIME(strucpp::iec_neg<LTIME_t>(${operand}))`;
         }
         return signedCpp("-", operand);
       }
@@ -21511,8 +21534,10 @@ export class CodeGenerator {
     }
     const unit = this.temporalConversionUnit(toTypeUpper);
     if (!unit) return argExpr;
-    return unit.fromUnit === undefined
-      ? argExpr
+    if (unit.fromUnit === undefined) return argExpr;
+    // A REAL past the 64-bit range is cut to it first
+    return fromTypeUpper === "REAL" || fromTypeUpper === "LREAL"
+      ? `${unit.fromUnit}(strucpp::iec_count(${argExpr}))`
       : `${unit.fromUnit}(${argExpr})`;
   }
 
@@ -21933,11 +21958,7 @@ export class CodeGenerator {
         continue;
       }
       // A long date or time literal is a raw int64, which no template takes
-      if (
-        Object.values(LONG_TEMPORAL_OF).includes(
-          canonicalElementaryName(litType),
-        )
-      ) {
+      if (isLongTemporal(canonicalElementaryName(litType))) {
         args[i] = `static_cast<${this.iecValueType(litType)}>(${args[i]})`;
         continue;
       }

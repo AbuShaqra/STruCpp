@@ -498,3 +498,50 @@ END_PROGRAM
     }
   });
 });
+
+describe.skipIf(!hasGpp)(
+  "long durations and REAL conversions past their range",
+  () => {
+    it("wrap without undefined behaviour", () => {
+      const source = `
+TYPE S : STRUCT a : LTIME := LTIME#106751d * 3; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR r : ARRAY[1..18] OF LINT; l : LTIME := LTIME#106751d; m : LTIME := LTIME#-9223372036854775808ns; i : INT := 3;
+  x : LREAL := 1.0E30; y : REAL := -1.0E30; z : LREAL := -5.5; a : LDT := LDT#2262-04-11-00:00:00; d : LDATE := LDATE#2262-04-11; q : S; END_VAR
+r[1] := LTIME_TO_LINT(l * 3); r[2] := LTIME_TO_LINT(i * l); r[3] := LTIME_TO_LINT(MUL_LTIME(l, i));
+r[4] := LTIME_TO_LINT(ADD_LTIME(l, l)); r[5] := LTIME_TO_LINT(-m); r[6] := LTIME_TO_LINT(l * 3 + l);
+r[7] := LTIME_TO_LINT(a - LDT#1700-01-01-00:00:00); r[8] := LTIME_TO_LINT(d - LDATE#1700-01-01);
+r[9] := LTIME_TO_LINT(MUL_LTIME(l, x)); r[10] := TIME_TO_LINT(LREAL_TO_TIME(x)); r[11] := LTIME_TO_LINT(LREAL_TO_LTIME(x));
+r[12] := TIME_TO_LINT(REAL_TO_TIME(y)); r[13] := LTIME_TO_LINT(TO_LTIME(z)); r[14] := DT_TO_LINT(LREAL_TO_DT(x));
+r[15] := DATE_TO_LINT(LREAL_TO_DATE(x)); r[16] := TIME_TO_LINT(LREAL_TO_TIME(1500.7)); r[17] := LTIME_TO_LINT(q.a);
+r[18] := TIME_TO_LINT(LREAL_TO_TIME(z));
+END_PROGRAM
+`;
+      expect(
+        run(source, 18, {}, [
+          "-fsanitize=undefined,float-cast-overflow",
+          "-fno-sanitize-recover=all",
+        ]),
+      ).toEqual([
+        "9223115126290448384",
+        "9223115126290448384",
+        "9223115126290448384",
+        "-171273709551616",
+        "-9223372036854775808",
+        "-342547419103232",
+        "-703121673709551616",
+        "-703121673709551616",
+        "0",
+        "0",
+        "5076964154930102272",
+        "0",
+        "-5",
+        "0",
+        "0",
+        "1500",
+        "9223115126290448384",
+        "4294967291",
+      ]);
+    });
+  },
+);
