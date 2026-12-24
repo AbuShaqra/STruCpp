@@ -106,6 +106,17 @@ function integerOf(e: Expression): bigint | undefined {
   }
 }
 
+/** STRING literal `e` cut to `length` characters; undefined for one with other than plain ASCII. */
+function cutLiteral(
+  e: LiteralExpression,
+  length: number,
+): LiteralExpression | undefined {
+  const text = /^(['"])([ -#%-~]*)\1$/.exec(e.rawValue);
+  if (text === null) return undefined;
+  const value = text[2]!.slice(0, length);
+  return { ...e, value, rawValue: `${text[1]}${value}${text[1]}` };
+}
+
 /** The item of a list of one per index at `place`; undefined past its end. */
 function itemAt(
   list: ArrayLiteralExpression,
@@ -459,14 +470,13 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
         }
         const at = constantAt(path, root);
         if (at === undefined || active.has(root)) return undefined;
-        // Cut to its declared length, which no default text can say
         const length = lookup.stringLength(at.type);
         if (
           length !== undefined &&
           at.value.kind === "LiteralExpression" &&
           (stringLiteralLength(at.value) ?? 0) > length
         ) {
-          return undefined;
+          return cutLiteral(at.value, length);
         }
         active.add(root);
         const outer = numeric;

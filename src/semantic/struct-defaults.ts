@@ -132,6 +132,8 @@ class Folder {
   own: ReadonlySet<string> = new Set();
   /** Leave a constant whose value is a structure or an array by its name. */
   keepLists = false;
+  /** Read the values of the libraries' constants too, where a name hides them. */
+  libraryValues = false;
   private lookup: ConstantLookup | undefined;
   private readonly sizes: TypeSizes | undefined;
 
@@ -182,6 +184,7 @@ class Folder {
       { dependencies: this.libraries },
       (value) =>
         value.kind === "VariableExpression" ? this.withoutList(value) : value,
+      this.libraryValues,
     );
     return this.lookup;
   }
@@ -339,6 +342,14 @@ class Folder {
     switch (expr.kind) {
       case "VariableExpression": {
         if (this.refuseDottedField(expr)) return expr;
+        if (
+          this.libraryValues &&
+          expr.globalDot === undefined &&
+          !expr.isDereference &&
+          this.globals.libraryConstants.has(expr.name.toUpperCase())
+        ) {
+          return this.memberOfConstant(expr) ?? expr;
+        }
         if (
           expr.globalDot === undefined &&
           this.own.has(expr.name.toUpperCase()) &&
@@ -887,6 +898,8 @@ export function foldStructFieldDefaults(
     );
   const folder = folderFor(errors);
   const typeDefaults = new Set(unit.types.flatMap((t) => t.defaultValue ?? []));
+  // First, as a field without a value of its own shares its TYPE's
+  foldHiddenTypeDefaults(unit, libraries, globals, folderFor);
   for (const type of unit.types) {
     if (type.definition.kind !== "StructDefinition") continue;
     // A default may name another field of the STRUCT (own or inherited,
@@ -980,7 +993,6 @@ export function foldStructFieldDefaults(
       }
     }
   }
-  foldHiddenTypeDefaults(unit, libraries, globals, folderFor);
   return errors;
 }
 
@@ -1154,9 +1166,29 @@ function pouNames(
   return names;
 }
 
+/** The upper-case names of the fields the STRUCTs of `unit` have, a library base's included. */
+function structFieldNames(
+  unit: CompilationUnit,
+  libraries: readonly StlibArchive[],
+): string[] {
+  const names = unit.types.flatMap((t) =>
+    t.definition.kind === "StructDefinition"
+      ? t.definition.fields.flatMap((f) => f.names)
+      : [],
+  );
+  if (unit.types.some((t) => t.extends && !typeNamed(unit, t.extends.name))) {
+    names.push(
+      ...libraries.flatMap((l) =>
+        l.manifest.types.flatMap((t) => (t.fields ?? []).map((f) => f.name)),
+      ),
+    );
+  }
+  return names.map((n) => n.toUpperCase());
+}
+
 /**
- * A TYPE's default names the globals, but its copies stand in POUs whose own
- * names may hide them: fold such a default, in place, as the copies share the
+ * A TYPE's default names the globals, but its copies stand in POUs and STRUCTs
+ * whose own names may hide them: fold such a default, in place, as the copies share the
  * expression. A global that stays in it is named as `.K` names it.
  */
 function foldHiddenTypeDefaults(
@@ -1168,6 +1200,7 @@ function foldHiddenTypeDefaults(
   const written = unit.types.flatMap((t) => t.defaultValue ?? []);
   if (written.length === 0) return;
   const hidden = pouNames(unit, libraries);
+  for (const name of structFieldNames(unit, libraries)) hidden.add(name);
   /** The global variable `node` reads or calls through, where a POU's name hides it. */
   const hiddenGlobal = (
     node: ASTNode,
@@ -1191,6 +1224,7 @@ function foldHiddenTypeDefaults(
     // What the folder refuses it leaves as written
     const folder = folderFor([]);
     folder.keepLists = true;
+    folder.libraryValues = true;
     const folded = folder.fold(value, "");
     if (folded !== value) {
       for (const key of Object.keys(value)) Reflect.deleteProperty(value, key);
@@ -1207,6 +1241,7 @@ function foldHiddenTypeDefaults(
       if (
         globals.constants.has(upper) ||
         globals.variables.has(upper) ||
+        globals.libraryConstants.has(upper) ||
         globals.lists.has(upper)
       ) {
         named.globalDot = named.sourceSpan;

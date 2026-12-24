@@ -193,10 +193,10 @@ describe("structure initializers — PROGRAM variables", () => {
     expectOk(result);
     const inits = initList(result.cppCode);
     expect(inits).toContain(
-      "strucpp::iec_struct_init<POINT>([](auto& v0) { v0.X = 1.0; v0.Y = 2.0; })",
+      "strucpp::iec_struct_init<::strucpp::POINT>([](auto& v0) { v0.X = 1.0; v0.Y = 2.0; })",
     );
     expect(inits).toContain(
-      "strucpp::iec_struct_init<POINT>([](auto& v0) { v0.X = 3.0; v0.Y = 4.0; })",
+      "strucpp::iec_struct_init<::strucpp::POINT>([](auto& v0) { v0.X = 3.0; v0.Y = 4.0; })",
     );
   });
 

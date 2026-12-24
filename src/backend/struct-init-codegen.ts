@@ -203,10 +203,15 @@ export function generateInitializerValue(
     const elementStType = rows
       ? stTypeName
       : emitter.arrayElementTypeName(stTypeName);
-    const leafCppType =
+    const leafCppName =
       rows || elementStType === undefined
         ? undefined
         : emitter.typeCppName?.(elementStType);
+    // A member or local may have the type's name
+    const leafCppType =
+      leafCppName !== undefined && /^\w+$/.test(leafCppName)
+        ? `::strucpp::${leafCppName}`
+        : leafCppName;
     // The rows of four dimensions or more are arrays of their own in C++
     const nested = value.nestedRank;
     const typedRows = rows && nested !== undefined;

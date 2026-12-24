@@ -135,6 +135,10 @@ export interface FunctionSymbol extends BaseSymbol {
   parameters: VariableSymbol[];
   /** Name of the library this function came from, set only by `registerLibrarySymbols`. */
   libraryName?: string;
+  /** The C++ name the archive records, when it cannot keep the declared name (`LIMIT__L`). */
+  cppName?: string;
+  /** Called instead of the standard function of its name, where its arguments fit it. */
+  replacesStandard?: true;
   /** A library function: the global instances with FB_init work calling it reads (manifest `fbInitReads`). */
   fbInitReads?: readonly string[];
   /** A library function whose parameters carry their POINTER TO, REF_TO and ARRAY shapes. */

@@ -567,6 +567,8 @@ export interface LibraryGlobalEntry {
   value?: number;
   /** The CONSTANT's value where `value` cannot hold it: past 2^53, BOOL, ARRAY or STRUCT. Absent in older archives. */
   constantValue?: LibraryConstantValue;
+  /** The CONSTANT's initial value as ST text that names no other constant, where `value` does not tell it. Absent in older archives. */
+  initialValue?: string;
   /**
    * The library's global FB_init function (chunk `__FB_INIT_GLOBALS_<LIB>`)
    * runs its FB_init work (the library was compiled with the feature
@@ -637,6 +639,8 @@ export interface LibraryManifest {
   headers: string[];
   /** Whether this is a built-in C++ runtime library */
   isBuiltin: boolean;
+  /** Its FUNCTIONs named like standard ones overload them: a call that fits the standard function keeps it. */
+  overloadsStandard?: true;
   /** Original ST source files (for ST libraries) */
   sourceFiles?: string[];
   /** The declared spelling of each name above that its source does not write

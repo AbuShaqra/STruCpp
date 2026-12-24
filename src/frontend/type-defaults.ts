@@ -731,6 +731,15 @@ const writtenRows = new WeakMap<ArrayLiteralExpression, Expression[]>();
 
 /** `value` as written, without the element defaults completePartial gave its lists. */
 export function writtenInitializer(value: Expression): Expression {
+  if (value.kind === "StructInitializerExpression") {
+    return {
+      ...value,
+      elements: value.elements.map((e) => ({
+        ...e,
+        value: writtenInitializer(e.value),
+      })),
+    };
+  }
   if (value.kind !== "ArrayLiteralExpression" || value.fill === true) {
     return value;
   }

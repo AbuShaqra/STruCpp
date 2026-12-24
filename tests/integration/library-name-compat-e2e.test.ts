@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * E2E: programs an older compiler ran keep their values next to libraries
- * whose declarations are named like runtime functions. OSCAT's TRIM,
- * UPPERCASE, LOWERCASE and ATAN2 keep their names, and a call of the first
- * three is the library's for a STRING of any length; user declarations named
- * like a C++ name a library declaration takes (ROUND_, TRIM_, LT_, LT__L,
- * LN_) build beside it. Also: a user block
- * extending a library block and implementing its interface, and a library
- * block member named like its renamed type, and the variables a REFERENCE
- * TO ARRAY input binds. g++ and run.
+ * E2E: programs an older compiler ran next to libraries whose declarations
+ * are named like runtime functions. OSCAT's ATAN2 overloads the standard one
+ * and each call resolves as before; its TRIM, UPPERCASE and LOWERCASE are
+ * called for a STRING of any length. User declarations named like a C++ name
+ * a library declaration takes (ROUND_, TRIM_, LT_, LT__L, LN_) build beside
+ * it. Also: a user block extending a library block and implementing its
+ * interface, and a library block member named like its renamed type, and the
+ * variables a REFERENCE TO ARRAY input binds. g++ and run.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -85,7 +84,7 @@ END_PROGRAM
 `,
       ["L1", "L2", "L3", "L4", "U1", "U2", "U3", "D1", "D2", "D3"],
     );
-    // OSCAT's TRIM removes every blank, whatever the length of its argument
+    // OSCAT's TRIM, which removes every blank, for a STRING of any length
     expect(out).toBe("2 2 2 2 1 1 1 1 1 1");
   });
 
