@@ -38,6 +38,7 @@ import type {
   FunctionCallExpression,
   MethodCallExpression,
   Statement,
+  TestStatement,
   TypeDeclaration,
   TypeReference,
   VarDeclaration,
@@ -819,7 +820,10 @@ export class GlobalListResolver {
   }
 
   /** Rewrite every qualified access in `stmts` (recursively) in place. */
-  rewriteStatements(stmts: Statement[], scope: GlobalListScope): void {
+  rewriteStatements(
+    stmts: ReadonlyArray<Statement | TestStatement>,
+    scope: GlobalListScope,
+  ): void {
     if (this.idle) return;
     for (const stmt of stmts) this.rewriteStatement(stmt, scope);
   }
@@ -919,7 +923,10 @@ export class GlobalListResolver {
     });
   }
 
-  private rewriteStatement(stmt: Statement, scope: GlobalListScope): void {
+  private rewriteStatement(
+    stmt: Statement | TestStatement,
+    scope: GlobalListScope,
+  ): void {
     const ex = (e: Expression): Expression => this.rewriteExpression(e, scope);
     switch (stmt.kind) {
       case "AssignmentStatement":
@@ -989,9 +996,29 @@ export class GlobalListResolver {
       case "AdvanceTimeStatement":
         stmt.duration = ex(stmt.duration);
         break;
+      case "MockFunctionStatement":
+        stmt.returnValue = ex(stmt.returnValue);
+        break;
+      case "MockVerifyCallCountStatement":
+        stmt.expectedCount = ex(stmt.expectedCount);
+        this.rewriteInstance(stmt, scope);
+        break;
+      case "MockFBStatement":
+      case "MockVerifyCalledStatement":
+        this.rewriteInstance(stmt, scope);
+        break;
       default:
         break;
     }
+  }
+
+  /** Rewrite the instance a mock statement names. */
+  private rewriteInstance(
+    stmt: { instance: VariableExpression },
+    scope: GlobalListScope,
+  ): void {
+    const instance = this.rewriteExpression(stmt.instance, scope);
+    if (instance.kind === "VariableExpression") stmt.instance = instance;
   }
 
   /** Rewrite the children of `expr`, then `expr` itself; returns its replacement. */

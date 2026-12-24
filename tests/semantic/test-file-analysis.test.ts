@@ -586,7 +586,7 @@ describe("Test File Analysis - nested asserts", () => {
 // =============================================================================
 
 describe("Test File Analysis - Mock validation", () => {
-  it("should warn on MOCK with unknown variable", () => {
+  it("should refuse MOCK of an unknown variable", () => {
     const result = analyzeTest(
       `
         FUNCTION_BLOCK Counter
@@ -606,7 +606,7 @@ describe("Test File Analysis - Mock validation", () => {
       `,
     );
     expect(
-      result.warnings.some((w) => w.message.includes("Unknown variable") && w.message.includes("GHOSTINSTANCE")),
+      result.errors.some((e) => /Undeclared variable 'ghostInstance'/i.test(e.message)),
     ).toBe(true);
   });
 

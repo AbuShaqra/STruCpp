@@ -521,9 +521,11 @@ function emitTestMain(
   // Generate main() with --json flag support
   lines.push("int main(int argc, char* argv[]) {");
   lines.push("    bool json_mode = false;");
+  lines.push("    bool progress = false;");
   lines.push("    for (int i = 1; i < argc; i++) {");
   lines.push(
-    '        if (strcmp(argv[i], "--json") == 0) { json_mode = true; break; }',
+    '        if (strcmp(argv[i], "--json") == 0) json_mode = true;',
+    '        if (strcmp(argv[i], "--progress") == 0) progress = true;',
   );
   lines.push("    }");
   lines.push("");
@@ -542,6 +544,7 @@ function emitTestMain(
     const [fileName, regs] = [...fileGroups.entries()][0]!;
     lines.push(`    strucpp::TestRunner runner("${escapeString(fileName)}");`);
     lines.push("    runner.set_json_mode(json_mode);");
+    lines.push("    runner.set_progress(progress);");
     for (const reg of regs) {
       lines.push(
         `    runner.add("${escapeString(reg.name)}", ${reg.funcName}, ${reg.line});`,
@@ -557,6 +560,7 @@ function emitTestMain(
         `        strucpp::TestRunner runner("${escapeString(fileName)}");`,
       );
       lines.push("        runner.set_json_mode(json_mode);");
+      lines.push("        runner.set_progress(progress);");
       for (const reg of regs) {
         lines.push(
           `        runner.add("${escapeString(reg.name)}", ${reg.funcName}, ${reg.line});`,
@@ -695,8 +699,6 @@ class TestFunctionGenerator {
   private indent = "    ";
   /** What a top-level RETURN returns: `" true"` in a TEST body, nothing in SETUP or TEARDOWN. */
   private returnValueCpp = " true";
-  /** Names of variables from SETUP block (need s. prefix for mock paths) */
-  private setupVarNames: Set<string> | undefined;
   /** The test file's parsed text, by line: spells an assertion's operands as written. */
   private readonly sourceLines: readonly string[] | undefined;
 
@@ -756,33 +758,17 @@ class TestFunctionGenerator {
 
     // Member variables from SETUP VAR blocks; a fault in an initial value names SETUP
     this.testCodegen.withTestFaultSite("SETUP", () => {
-      for (const varBlock of setupVarBlocks) {
-        for (const decl of varBlock.declarations) {
-          const cppType = this.testCodegen.resolveType(decl.type);
-          const shared = this.testCodegen.sharedInstanceOfType(decl.type.name);
-          // A SETUP variable starts from its initial value, as a TEST local does
-          const init =
-            decl.initialValue !== undefined
-              ? ` = ${this.testCodegen.emitInitializer(
-                  decl.initialValue,
-                  cppType,
-                  decl.type.name,
-                )}`
-              : "";
-          const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
-          for (const name of decl.names) {
-            const cppName = this.testCodegen.setupDeclarationName(name);
-            lines.push(
-              shared !== undefined
-                ? `    ${cppType}& ${cppName} = ${shared};`
-                : ctorArgs !== undefined && decl.initialValue !== undefined
-                  ? `    ${cppType} ${cppName} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`
-                  : ctorArgs !== undefined
-                    ? `    ${cppType} ${cppName}{${ctorArgs}};`
-                    : `    ${cppType} ${cppName}${init};`,
-            );
-          }
-        }
+      const stores = this.generateDeclarations(
+        lines,
+        setupVarBlocks,
+        "    ",
+        (name) => this.testCodegen.setupDeclarationName(name),
+        false,
+      );
+      if (stores.length > 0) {
+        lines.push("", `    ${structName}() {`);
+        for (const store of stores) lines.push(`        ${store}`);
+        lines.push("    }");
       }
     });
     lines.push("");
@@ -927,7 +913,7 @@ class TestFunctionGenerator {
         `${this.indent}if (!__set_up) { s.teardown(ctx); return false; }`,
       );
       // Track setup var names so we prefix accesses with s.
-      this.setupVarNames = new Set<string>();
+      const setupVarNames = new Set<string>();
       // A TEST variable named like a SETUP variable hides it in the test
       const own = new Set(
         tc.varBlocks.flatMap((b) =>
@@ -938,14 +924,13 @@ class TestFunctionGenerator {
         for (const varBlock of setup.varBlocks) {
           for (const decl of varBlock.declarations) {
             for (const name of decl.names) {
-              if (!own.has(name.toUpperCase())) this.setupVarNames.add(name);
+              if (!own.has(name.toUpperCase())) setupVarNames.add(name);
             }
           }
         }
       }
-      this.testCodegen.setSetupVars(this.setupVarNames);
+      this.testCodegen.setSetupVars(setupVarNames);
     } else {
-      this.setupVarNames = undefined;
       this.testCodegen.clearSetupVars();
     }
 
@@ -1009,11 +994,14 @@ class TestFunctionGenerator {
   /** A TEST's VAR declarations, then each instance's FB_init, which may read any of them. */
   private generateTestLocals(lines: string[], varBlocks: VarBlock[]): void {
     this.testCodegen.markInitialValues(varBlocks);
-    for (const varBlock of varBlocks) {
-      for (const decl of varBlock.declarations) {
-        this.generateVarDeclaration(lines, decl);
-      }
-    }
+    const stores = this.generateDeclarations(
+      lines,
+      varBlocks,
+      this.indent,
+      (name) => this.testCodegen.localDeclarationName(name),
+      true,
+    );
+    for (const store of stores) lines.push(`${this.indent}${store}`);
     for (const varBlock of varBlocks) {
       for (const decl of varBlock.declarations) {
         if (
@@ -1031,37 +1019,59 @@ class TestFunctionGenerator {
     }
   }
 
-  private generateVarDeclaration(lines: string[], decl: VarDeclaration): void {
-    const cppType = this.testCodegen.resolveType(decl.type);
-    // A reached PROGRAM has one instance: the test's variable names it.
-    const shared = this.testCodegen.sharedInstanceOfType(decl.type.name);
-    const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
-
-    for (const name of decl.names) {
-      const cppName = this.testCodegen.localDeclarationName(name);
-      if (shared !== undefined) {
-        lines.push(`${this.indent}${cppType}& ${cppName} = ${shared};`);
-      } else if (ctorArgs !== undefined && !decl.initialValue) {
-        lines.push(`${this.indent}${cppType} ${cppName}(${ctorArgs});`);
-      } else if (ctorArgs !== undefined && decl.initialValue) {
-        lines.push(
-          `${this.indent}${cppType} ${cppName} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`,
-        );
-      } else if (decl.initialValue) {
-        // A SETUP/TEST var is a declaration, so `p : Point := (x := 1.0)` is the
-        // legal form and must go through the initializer lowering — the plain
-        // expression emitter has no target type and cannot lower it.
-        lines.push(
-          `${this.indent}${cppType} ${cppName} = ${this.testCodegen.emitInitializer(
-            decl.initialValue,
-            cppType,
-            decl.type.name,
-          )};`,
-        );
-      } else {
-        lines.push(`${this.indent}${cppType} ${cppName};`);
+  /**
+   * The declarations of `varBlocks`, in the order written. Returns the stores
+   * of the initial values that read a variable declared later, or their own.
+   */
+  private generateDeclarations(
+    lines: string[],
+    varBlocks: readonly VarBlock[],
+    indent: string,
+    cppNameOf: (name: string) => string,
+    locals: boolean,
+  ): string[] {
+    const { testCodegen } = this;
+    const late = testCodegen.lateValuesOf(varBlocks, locals);
+    for (const decl of varBlocks.flatMap((b) => b.declarations)) {
+      const cppType = testCodegen.resolveType(decl.type);
+      // A reached PROGRAM has one instance: the test's variable names it.
+      const shared = testCodegen.sharedInstanceOfType(decl.type.name);
+      const ctorArgs = testCodegen.programInstanceArgs(decl.type.name);
+      const fresh = ctorArgs === undefined ? "" : `{${ctorArgs}}`;
+      // A declaration's `p : Point := (x := 1.0)` takes the initializer lowering
+      const value =
+        shared !== undefined || decl.initialValue === undefined
+          ? undefined
+          : ctorArgs !== undefined
+            ? this.programInstanceInit(decl, cppType, ctorArgs)
+            : testCodegen.emitInitializer(
+                decl.initialValue,
+                cppType,
+                decl.type.name,
+              );
+      for (const name of decl.names) {
+        const cppName = cppNameOf(name);
+        let declared: string;
+        if (shared !== undefined) {
+          declared = `${cppType}& ${cppName} = ${shared}`;
+        } else if (value === undefined) {
+          declared = `${cppType} ${cppName}${fresh}`;
+        } else if (late.has(name.toUpperCase())) {
+          const first = testCodegen.declareLate(
+            late,
+            name,
+            cppName,
+            value,
+            decl.type,
+          );
+          declared = `${cppType} ${cppName}${ctorArgs === undefined ? first : fresh}`;
+        } else {
+          declared = `${cppType} ${cppName} = ${value}`;
+        }
+        lines.push(`${indent}${declared};`);
       }
     }
+    return testCodegen.lateStores(late);
   }
 
   private generateTestStatement(lines: string[], stmt: TestStatement): void {
@@ -1096,6 +1106,7 @@ class TestFunctionGenerator {
         break;
       case "MockVerifyCalledStatement":
         this.generateMockVerifyCalled(lines, stmt);
+        declareTemps();
         break;
       case "MockVerifyCallCountStatement":
         this.generateMockVerifyCallCount(lines, stmt);
@@ -1132,10 +1143,8 @@ class TestFunctionGenerator {
   // ===========================================================================
 
   private generateMockFB(lines: string[], stmt: MockFBStatement): void {
-    this.checkMockTarget(stmt.instancePath, "MOCK", stmt);
-    const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
-    const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
-    lines.push(`${this.indent}${path}.__mocked_ = true;`);
+    this.checkMockTarget(stmt, "MOCK");
+    lines.push(...this.testCodegen.emitMock(stmt.instance, this.indent));
   }
 
   private generateMockFunction(
@@ -1179,12 +1188,11 @@ class TestFunctionGenerator {
     lines: string[],
     stmt: MockVerifyCalledStatement,
   ): void {
-    this.checkMockTarget(stmt.instancePath, "MOCK_VERIFY_CALLED", stmt);
+    this.checkMockTarget(stmt, "MOCK_VERIFY_CALLED");
     const line = stmt.sourceSpan.startLine;
-    const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
-    const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
+    const count = this.testCodegen.emitMockCallCount(stmt.instance);
     lines.push(
-      `${this.indent}if (!ctx.assert_true(${path}.__mock_state_.call_count > 0, "MOCK_VERIFY_CALLED(${escapeString(this.writtenPath(stmt.instancePath, stmt))})", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_true(${count} > 0, "MOCK_VERIFY_CALLED(${escapeString(this.writtenPath(stmt.instancePath, stmt))})", ${line})) return false;`,
     );
   }
 
@@ -1192,36 +1200,31 @@ class TestFunctionGenerator {
     lines: string[],
     stmt: MockVerifyCallCountStatement,
   ): void {
-    this.checkMockTarget(stmt.instancePath, "MOCK_VERIFY_CALL_COUNT", stmt);
+    this.checkMockTarget(stmt, "MOCK_VERIFY_CALL_COUNT");
     const line = stmt.sourceSpan.startLine;
-    const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
-    const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
+    const count = this.testCodegen.emitMockCallCount(stmt.instance);
     const expected = this.testCodegen.emitExpression(stmt.expectedCount);
     lines.push(
-      `${this.indent}if (!ctx.assert_call_count(${path}.__mock_state_.call_count, static_cast<int>(${expected}), "${escapeString(this.writtenPath(stmt.instancePath, stmt))}", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_call_count(${count}, ${expected}, "${escapeString(this.writtenPath(stmt.instancePath, stmt))}", ${line})) return false;`,
     );
   }
 
   /** Refuse a mock statement on a library FB instance that cannot take the hooks. */
   private checkMockTarget(
-    path: string[],
+    stmt:
+      | MockFBStatement
+      | MockVerifyCalledStatement
+      | MockVerifyCallCountStatement,
     what: string,
-    stmt: { sourceSpan: SourceSpan },
   ): void {
-    this.testCodegen.checkMockTarget(path, {
+    const { instance } = stmt;
+    this.testCodegen.checkMockTarget([instance.name, ...instance.fieldAccess], {
       what,
-      written: this.writtenPath(path, stmt),
+      written: this.writtenPath(stmt.instancePath, stmt),
       line: stmt.sourceSpan.startLine,
       column: stmt.sourceSpan.startCol,
       file: stmt.sourceSpan.file,
     });
-  }
-
-  /**
-   * Resolve SETUP prefix for a variable name.
-   */
-  private resolveSetupPrefix(name: string): string {
-    return this.setupVarNames && this.setupVarNames.has(name) ? "s." : "";
   }
 
   // ===========================================================================

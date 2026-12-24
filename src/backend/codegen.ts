@@ -259,7 +259,10 @@ import {
 import { bitPlaceOf, bitRunMemberName } from "./bit-runs.js";
 import type { StructDefinition } from "../frontend/ast.js";
 import { typeDefaultOf } from "../frontend/type-defaults.js";
-import { withLibraryMockHooks } from "./library-mock-hooks.js";
+import {
+  MOCK_STATE_MEMBERS,
+  withLibraryMockHooks,
+} from "./library-mock-hooks.js";
 import {
   adapterName,
   inputTypes,
@@ -346,7 +349,7 @@ interface RepeatedMemberReference {
 }
 
 /** By upper-cased name, the members a constructor's body stores the initial values of, in order. */
-type LateInitialValues = Map<
+export type LateInitialValues = Map<
   string,
   { readsItself: boolean; member?: string; value?: string }
 >;
@@ -4308,6 +4311,7 @@ export class CodeGenerator {
     this.emitHeader('#include "iec_pointer.hpp"');
     this.emitHeader('#include "iec_string.hpp"');
     this.emitHeader('#include "iec_wstring.hpp"');
+    if (this.options.isTestBuild) this.emitHeader('#include "iec_mock.hpp"');
     this.emitHeader("#include <array>");
     this.emitHeader("#include <cstddef>");
     this.emitHeader("#include <string>");
@@ -5525,8 +5529,7 @@ export class CodeGenerator {
     if (this.options.isTestBuild) {
       this.emitHeader("");
       this.emitHeader("    // Test mock infrastructure");
-      this.emitHeader("    bool __mocked_ = false;");
-      this.emitHeader("    struct { int call_count = 0; } __mock_state_;");
+      for (const member of MOCK_STATE_MEMBERS) this.emitHeader(member);
     }
 
     this.emitHeader("};");
@@ -7342,7 +7345,7 @@ export class CodeGenerator {
    * each other): stored in the constructor's body, in this order. The C++
    * member and value of each are filled in.
    */
-  private lateInitialValues(
+  protected lateInitialValues(
     blocks: readonly VarBlock[],
     pou: LateValuesPou | undefined,
   ): LateInitialValues {
@@ -7395,7 +7398,7 @@ export class CodeGenerator {
    * The value a member stored late (`late`) has until then: its TYPE's
    * default, which a member of a cycle reads. The store itself is noted.
    */
-  private noteLateValue(
+  protected noteLateValue(
     late: LateInitialValues,
     name: string,
     member: string,
@@ -7454,15 +7457,22 @@ export class CodeGenerator {
 
   /** The stores of {@link lateInitialValues}, in a constructor's body. */
   private emitLateInitialValues(late: LateInitialValues): void {
+    for (const line of this.lateValueStores(late)) this.emit(`    ${line}`);
+  }
+
+  /** The stores of the values noted in `late`, in order. */
+  protected lateValueStores(late: LateInitialValues): string[] {
+    const lines: string[] = [];
     for (const { member, value, readsItself } of late.values()) {
       if (member === undefined || value === undefined) continue;
       const type = `std::remove_const_t<decltype(${member})>`;
-      this.emit(
+      lines.push(
         readsItself
-          ? `    const_cast<${type}&>(${member}) = ${type}(${value});`
-          : `    ::new (strucpp::iec_destroyed(const_cast<${type}&>(${member}))) ${type}(${value});`,
+          ? `const_cast<${type}&>(${member}) = ${type}(${value});`
+          : `::new (strucpp::iec_destroyed(const_cast<${type}&>(${member}))) ${type}(${value});`,
       );
     }
+    return lines;
   }
 
   private generateFBImplementationBody(
@@ -10027,7 +10037,7 @@ export class CodeGenerator {
       case "AdvanceTimeStatement":
         // Only in test files: lowered in place, so every pass of a loop advances time
         this.emit(
-          `${indent}strucpp::__CURRENT_TIME_NS += strucpp::iec_duration_ns(${this.generateExpression(stmt.duration)});`,
+          `${indent}strucpp::advance_time(${this.generateExpression(stmt.duration)}, ${this.faultSite(stmt)});`,
         );
         break;
       default: {
@@ -26536,6 +26546,8 @@ export class CodeGenerator {
           : rawName.includes(".")
             ? this.generateExpression(this.dottedInstanceExpression(call))
             : this.scopeRefKind(rawName.toUpperCase()) === "reference_to" ||
+                this.scopeRefKind(call.functionName.toUpperCase()) ===
+                  "reference_to" ||
                 this.isGlobalReferenceRoot(rawName.toUpperCase())
               ? this.refTarget(
                   this.programExternals.has(rawName.toUpperCase())
