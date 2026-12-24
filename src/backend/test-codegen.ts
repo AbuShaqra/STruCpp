@@ -231,10 +231,10 @@ export class TestCodeGenerator extends CodeGenerator {
     cppType: string,
     fn: Pick<FunctionDeclaration, "name" | "returnType">,
   ): string {
-    const code = this.emitInitializer(value, cppType, fn.returnType.name);
-    return (
-      this.subrangeChecked(fn.returnType, code, value, fn.name, value) ?? code
-    );
+    return this.emitInitializer(value, cppType, fn.returnType.name, {
+      names: [fn.name],
+      type: fn.returnType,
+    });
   }
 
   /**
@@ -550,12 +550,21 @@ export class TestCodeGenerator extends CodeGenerator {
     expr: Expression,
     cppType: string,
     stTypeName: string | undefined,
+    /** The variable declared, for a subrange fault. */
+    declared?: Pick<VarDeclaration, "names" | "type">,
   ): string {
     const saved = this.outputTempFrame;
     const temps: string[] = [];
     this.outputTempFrame = temps;
     try {
-      const value = this.generateInitializer(expr, cppType, stTypeName);
+      const value = this.generateInitializer(
+        expr,
+        cppType,
+        stTypeName,
+        undefined,
+        declared?.names.join(", "),
+        declared?.type,
+      );
       return temps.length === 0
         ? value
         : `[&]() -> ${cppType} { ${temps.join(" ")} return ${value}; }()`;

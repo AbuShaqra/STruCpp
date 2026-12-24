@@ -464,7 +464,8 @@ function structInPlace(
   return assignments.filter((a) => a !== "").join(" ");
 }
 
-function withoutParens(value: Expression): Expression {
+/** `value` without its enclosing parentheses. */
+export function withoutParens(value: Expression): Expression {
   let e = value;
   while (e.kind === "ParenthesizedExpression") e = e.expression;
   return e;
