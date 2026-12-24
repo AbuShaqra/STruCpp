@@ -282,6 +282,29 @@ END_FUNCTION`,
 VAR p : REF_TO INT := REF(x); END_VAR
 END_FUNCTION_BLOCK`,
   },
+  {
+    name: "refuses a variable named as its FUNCTION",
+    options: [DEFAULT, TWINCAT],
+    errors: [
+      "2: Variable 'F' has the name of its FUNCTION 'F', which names the result; rename the variable",
+    ],
+    source: `FUNCTION F : INT
+VAR x : INT := 3; f : REFERENCE TO INT := x; END_VAR
+f := 9;
+END_FUNCTION`,
+  },
+  {
+    name: "refuses a VAR_TEMP named as its FUNCTION",
+    options: [DEFAULT, IEC3, TWINCAT],
+    errors: [
+      "3: Variable 'F' has the name of its FUNCTION 'F', which names the result; rename the variable",
+    ],
+    source: `FUNCTION F : INT
+VAR_INPUT i : INT; END_VAR
+VAR_TEMP a, f : INT; END_VAR
+F := 1;
+END_FUNCTION`,
+  },
 ];
 
 describe("pointer and reference refusals", () => {

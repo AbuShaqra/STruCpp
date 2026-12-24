@@ -2937,6 +2937,7 @@ export class SemanticAnalyzer {
 
     // Register function declarations
     for (const funcDecl of ast.functions) {
+      this.refuseVariableNamedAsFunction(funcDecl);
       try {
         const returnType = this.resolveVarType(
           funcDecl.returnType.name.toUpperCase(),
@@ -5921,6 +5922,25 @@ export class SemanticAnalyzer {
           }
         }
       }
+    }
+  }
+
+  /** `FUNCTION F : INT VAR f : ...`: the result is the variable of that name. */
+  private refuseVariableNamedAsFunction(
+    func: CompilationUnit["functions"][0],
+  ): void {
+    for (const decl of func.varBlocks.flatMap((block) => block.declarations)) {
+      const name = decl.names.find(
+        (n) => n.toUpperCase() === func.name.toUpperCase(),
+      );
+      if (name === undefined) continue;
+      const { startLine, startCol, file } = decl.sourceSpan;
+      this.addError(
+        `Variable '${name}' has the name of its FUNCTION '${func.name}', which names the result; rename the variable`,
+        startLine,
+        startCol,
+        file,
+      );
     }
   }
 
