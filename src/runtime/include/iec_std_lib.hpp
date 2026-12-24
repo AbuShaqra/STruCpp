@@ -1829,6 +1829,23 @@ inline IECWString<254> TO_WSTRING(const IEC_WCHAR& c) noexcept { return TO_WSTRI
 // a STRING's first character the WCHAR and a WSTRING's first unit the CHAR.
 inline IECWString<254> TO_WSTRING(CHAR_t c) noexcept { return TO_WSTRING(TO_WCHAR(c).get()); }
 inline IECWString<254> TO_WSTRING(const IEC_CHAR& c) noexcept { return TO_WSTRING(c.get()); }
+
+// A number, bit string or BOOL is the wide form of its STRING text.
+template<typename T,
+    std::enable_if_t<std::is_arithmetic<decltype(iec_unwrap(std::declval<T>()))>::value
+                  && !std::is_same<decltype(iec_unwrap(std::declval<T>())), CHAR_t>::value
+                  && !std::is_same<decltype(iec_unwrap(std::declval<T>())), WCHAR_t>::value, int> = 0>
+inline IECWString<254> TO_WSTRING(T v) noexcept { return STRING_TO_WSTRING(TO_STRING(v)); }
+
+// WSTRING to WSTRING keeps the text, however long the source is declared.
+template<size_t N>
+inline IECWString<(N > 254 ? N : 254)> TO_WSTRING(const IECWString<N>& s) noexcept {
+    return IECWString<(N > 254 ? N : 254)>(s);
+}
+template<size_t N>
+inline IECWString<(N > 254 ? N : 254)> TO_WSTRING(const IECWStringVar<N>& s) noexcept {
+    return TO_WSTRING(s.get());
+}
 inline IECString<254> TO_STRING(WCHAR_t c) noexcept { return TO_STRING(TO_CHAR(c).get()); }
 inline IECString<254> TO_STRING(const IEC_WCHAR& c) noexcept { return TO_STRING(c.get()); }
 template<size_t N> inline IEC_WCHAR TO_WCHAR(const IECString<N>& s) noexcept {
