@@ -3789,6 +3789,14 @@ export class TypeChecker {
     member: string,
     expr: VariableExpression | CallResultAccessExpression,
   ): void {
+    // `e.Zz` of a variable e of E: as `E.Zz`, which it may be
+    if (
+      expr.kind === "VariableExpression" &&
+      expr.name.toUpperCase() === enumName.toUpperCase() &&
+      this.refuseUnknownEnumValue(expr)
+    ) {
+      return;
+    }
     const type = this.symbolTables.lookupType(enumName);
     const isValue =
       type?.resolvedType?.typeKind === "enum" &&
