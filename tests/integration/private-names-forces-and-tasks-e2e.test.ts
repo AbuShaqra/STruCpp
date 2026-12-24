@@ -146,6 +146,42 @@ END_PROGRAM
   });
 });
 
+describe("a library's own namespace without the feature", () => {
+  const K = "VAR_GLOBAL CONSTANT K : INT := 3; END_VAR\n";
+  const refusals = (source: string): string[] =>
+    compileStlib([{ source, fileName: "x.st" }], {
+      name: "LA",
+      version: "1.0.0",
+      namespace: "LA",
+    }).errors.map((e) => `${e.line}:${e.column} ${e.message}`);
+  const at = (place: string): string =>
+    `${place} Qualifying 'K' by the namespace of library LA needs the feature library_namespaces`;
+
+  it.each([
+    ["TYPE T : ARRAY[0..1] OF INT := [LA.K, 1]; END_TYPE", "2:33"],
+    ["TYPE T : INT := LA.K; END_TYPE", "2:17"],
+    [
+      "TYPE S : STRUCT x : INT; END_STRUCT; T : S := (x := LA.K); END_TYPE",
+      "2:53",
+    ],
+    ["TYPE T : STRUCT a : INT := LA.K; END_STRUCT; END_TYPE", "2:28"],
+  ])("refuses the default of %s once", (type, place) => {
+    expect(
+      refusals(
+        `${K}${type}\nVAR_GLOBAL v, w : T; END_VAR\nFUNCTION F : INT VAR x : T; END_VAR F := 1; END_FUNCTION`,
+      ),
+    ).toEqual([at(place)]);
+  });
+
+  it("refuses each place of its own", () => {
+    expect(
+      refusals(
+        `${K}TYPE T : ARRAY[0..1] OF INT := [LA.K, LA.K]; END_TYPE\nVAR_GLOBAL v : T; END_VAR`,
+      ),
+    ).toEqual([at("2:33"), at("2:39")]);
+  });
+});
+
 let tempDir = "";
 let pchPath = "";
 let count = 0;
