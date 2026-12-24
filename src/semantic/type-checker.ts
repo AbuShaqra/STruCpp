@@ -32169,7 +32169,10 @@ export class TypeChecker {
       if (
         (last?.kind === "field" && /^\d+$/.test(last.name)) ||
         inner.namedBitIndex === true ||
-        inner.stringElement === true
+        inner.stringElement === true ||
+        // An enumeration value, though a global of its name exists
+        inner.typedLiteral === true ||
+        inner.enumType !== undefined
       ) {
         return undefined;
       }

@@ -396,7 +396,9 @@ VAR s : ST := (r := 5); END_VAR
 END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message),
-    ).toEqual(["Element 'r' of ST is a REF_TO: an initializer takes only REF(...) of a variable or NULL"]);
+    ).toEqual([
+      "Element 'r' of ST is a REF_TO: an initializer takes only REF(...) of a variable or NULL",
+    ]);
   });
 
   it("refuses an alias REF_TO target, keeps references", () => {
