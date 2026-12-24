@@ -19,7 +19,7 @@ import type {
   TypeDeclaration,
   VarBlock,
 } from "../frontend/ast.js";
-import { pragmaSourceText } from "../frontend/lexer.js";
+import { blockCommentAt, pragmaSourceText } from "../frontend/lexer.js";
 
 const QUALIFIED_ONLY = /^\{\s*attribute\s+'qualified_only'\s*\}$/i;
 
@@ -113,25 +113,9 @@ function stripTrivia(text: string): string {
   let out = "";
   let i = 0;
   while (i < text.length) {
-    if (text.startsWith("(*", i)) {
-      let depth = 1;
-      i += 2;
-      while (i < text.length && depth > 0) {
-        if (text.startsWith("(*", i)) {
-          depth++;
-          i += 2;
-        } else if (text.startsWith("*)", i)) {
-          depth--;
-          i += 2;
-        } else {
-          i++;
-        }
-      }
-      continue;
-    }
-    if (text.startsWith("/*", i)) {
-      const end = text.indexOf("*/", i + 2);
-      i = end < 0 ? text.length : end + 2;
+    const block = blockCommentAt(text, i);
+    if (block !== undefined) {
+      i = block.end;
       continue;
     }
     if (text.startsWith("//", i)) {

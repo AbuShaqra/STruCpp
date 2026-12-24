@@ -48,6 +48,7 @@ import type {
   BinaryExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import { blockCommentAt } from "../frontend/lexer.js";
 import { translateIECString } from "./codegen-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
@@ -1379,7 +1380,7 @@ class TestFunctionGenerator {
 }
 
 /**
- * `text` with its ST comments (parenthesis-star, nested as the lexer nests
+ * `text` with its ST comments (block comments, nested as the lexer nests
  * them, and `//` to the end of the line) replaced by a space; string literals
  * are kept whole.
  */
@@ -1389,27 +1390,15 @@ function withoutComments(text: string): string {
   while (i < text.length) {
     const c = text[i]!;
     const two = text.slice(i, i + 2);
+    const block = blockCommentAt(text, i);
     if (c === "'" || c === '"') {
       // A literal up to its closing quote; `$` escapes the next character
       let j = i + 1;
       while (j < text.length && text[j] !== c) j += text[j] === "$" ? 2 : 1;
       out += text.slice(i, j + 1);
       i = j + 1;
-    } else if (two === "(*") {
-      let depth = 1;
-      i += 2;
-      while (i < text.length && depth > 0) {
-        const pair = text.slice(i, i + 2);
-        if (pair === "(*") {
-          depth++;
-          i += 2;
-        } else if (pair === "*)") {
-          depth--;
-          i += 2;
-        } else {
-          i++;
-        }
-      }
+    } else if (block !== undefined) {
+      i = block.end;
       out += " ";
     } else if (two === "//") {
       const end = text.indexOf("\n", i);

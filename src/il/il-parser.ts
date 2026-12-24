@@ -15,6 +15,7 @@ import type {
   ILOperator,
 } from "./il-types.js";
 import { IL_OPERATORS } from "./il-types.js";
+import { blankSlashComments } from "./il-detector.js";
 
 /** Parse error from IL parsing. */
 export interface ILParseError {
@@ -45,7 +46,7 @@ export function parseILBody(
 ): ILParseResult {
   const instructions: ILElement[] = [];
   const errors: ILParseError[] = [];
-  const lines = bodyText.split("\n");
+  const lines = blankSlashComments(bodyText).split("\n");
   const labels: ILParseResult["labels"] = [];
   let hasControlFlow = false;
   let inComment = false;

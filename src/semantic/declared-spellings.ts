@@ -27,6 +27,7 @@ import { displayDirectAddresses } from "./lower-direct-addresses.js";
 import type { CompileError } from "../types.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
+import { blockCommentAt } from "../frontend/lexer.js";
 import {
   type DeclaredName,
   sourceNameLocator,
@@ -735,22 +736,10 @@ function maskCommentsAndStrings(text: string): string {
       i = end;
       continue;
     }
-    if (text.startsWith("(*", i)) {
-      let depth = 1;
-      let end = i + 2;
-      while (end < text.length && depth > 0) {
-        if (text.startsWith("(*", end)) {
-          depth++;
-          end += 2;
-        } else if (text.startsWith("*)", end)) {
-          depth--;
-          end += 2;
-        } else {
-          end++;
-        }
-      }
-      blank(i, end);
-      i = end;
+    const block = blockCommentAt(text, i);
+    if (block !== undefined) {
+      blank(i, block.end);
+      i = block.end;
       continue;
     }
     if (text[i] === "'" || text[i] === '"') {

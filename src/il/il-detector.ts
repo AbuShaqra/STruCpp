@@ -9,6 +9,7 @@
 
 import type { POURegion } from "./il-types.js";
 import { IL_OPERATORS } from "./il-types.js";
+import { blockCommentAt } from "../frontend/lexer.js";
 
 /** Diagnostic emitted by extractPOURegions when a POU is malformed. */
 export interface POURegionError {
@@ -23,7 +24,7 @@ export interface ExtractPOURegionsResult {
 }
 
 /**
- * Replace every comment ((* ... *) and // ... to end of line) and every
+ * Replace every comment (block comments and // ... to end of line) and every
  * string literal ('...' and "...") in the source with same-length spaces.
  * This preserves byte offsets and line numbers so subsequent regex scans
  * report correct positions while no longer false-matching POU keywords
@@ -36,10 +37,9 @@ export function maskCommentsAndStrings(source: string): string {
   while (i < source.length) {
     const c = source[i]!;
     const c2 = source[i + 1];
-    // Multi-line (* ... *) comment.
-    if (c === "(" && c2 === "*") {
-      const end = source.indexOf("*)", i + 2);
-      const stop = end < 0 ? source.length : end + 2;
+    const block = blockCommentAt(source, i);
+    if (block !== undefined) {
+      const stop = block.end;
       for (let k = i; k < stop; k++) out[k] = source[k] === "\n" ? "\n" : " ";
       i = stop;
       continue;
@@ -113,6 +113,37 @@ const IL_LINE_PATTERN = new RegExp(
   "i",
 );
 
+/**
+ * `text` with its `/* ... *\/` comments as spaces, offsets and line breaks
+ * kept: the line-based IL passes track the `(* ... *)` ones themselves.
+ */
+export function blankSlashComments(text: string): string {
+  if (!text.includes("/*")) return text;
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i]!;
+    let end = i + 1;
+    const block = blockCommentAt(text, i);
+    if (block !== undefined) {
+      end = block.end;
+    } else if (text.startsWith("//", i)) {
+      const stop = text.indexOf("\n", i);
+      end = stop < 0 ? text.length : stop;
+    } else if (c === "'" || c === '"') {
+      while (end < text.length && text[end] !== c && text[end] !== "\n") {
+        end += text[end] === "$" ? 2 : 1;
+      }
+      end = Math.min(end + 1, text.length);
+    }
+    const part = text.slice(i, end);
+    out +=
+      block !== undefined && c === "/" ? part.replace(/[^\r\n]/g, " ") : part;
+    i = end;
+  }
+  return out;
+}
+
 /** Matches a label-only line: "name:" with nothing after it. */
 const LABEL_ONLY_PATTERN = /^\s*\w+\s*:\s*$/;
 
@@ -139,7 +170,7 @@ function stripLineComment(line: string): string {
  * - Otherwise it's ST.
  */
 export function isILBody(bodyText: string): boolean {
-  const lines = bodyText.split("\n");
+  const lines = blankSlashComments(bodyText).split("\n");
   let inComment = false;
   let sawLabelOnly = false;
 

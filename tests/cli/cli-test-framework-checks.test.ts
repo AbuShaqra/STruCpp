@@ -394,3 +394,53 @@ END_TEST
     expect(r.out + r.err).toContain("1 test, 1 passed, 0 failed");
   }, 120000);
 });
+
+describe.skipIf(!hasGpp)("comments between /* and */", () => {
+  it("nest and stand anywhere in ST, IL and a test file", async () => {
+    const [st, il] = await Promise.all([
+      test(
+        `/* head /* nested */ still ' " (* */
+FUNCTION F : INT /* a */ F := 1 /* two
+lines; END_FUNCTION */ + 2; // x /* not open
+(* /* *) END_FUNCTION
+FUNCTION G : INT VAR s : STRING := '/* no */'; END_VAR G := LEN(s); /**/ END_FUNCTION
+`,
+        `TEST 'a' /* b ' */ VAR /* c */ i /* d */ : INT; END_VAR
+ASSERT_EQ(F() /* x */ , 3); ASSERT_EQ(G(), 8); ASSERT_EQ(10 / 2 * 3, 15);
+ASSERT_EQ(i /* seen */ + 1, 2);
+END_TEST
+`,
+      ),
+      test(
+        `FUNCTION_BLOCK F
+VAR_INPUT a : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
+/* first
+LD 5 */
+LD a /* ADD 5 */
+ADD 2 /* multi
+ADD 100
+*/
+ADD 3 (* c /* *)
+ST o
+END_FUNCTION_BLOCK
+`,
+        "TEST 'a' VAR f1 : F; END_VAR f1(a := 1); ASSERT_EQ(f1.o, 6); END_TEST",
+        "--dialect",
+        "iec-3",
+      ),
+    ]);
+    // The operand's text leaves its comment out
+    expect(st.out).toContain("i + 1 expected 2, got 1");
+    expect(st.out.match(/failed:/g)).toHaveLength(1);
+    expect(il.out).toContain("1 test, 1 passed, 0 failed");
+  }, 120000);
+
+  it("are refused when not closed", async () => {
+    const r = await cli(
+      { "s.st": "FUNCTION F : INT F := 1; END_FUNCTION\n  /* open /* */\n" },
+      ["-o", "s.cpp"],
+    );
+    expect(r.status).toBe(1);
+    expect(r.err).toContain("s.st:2:3: error: Unclosed block comment");
+  });
+});

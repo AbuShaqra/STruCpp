@@ -8,7 +8,7 @@
  */
 
 import type { ILTranspileResult, POURegion } from "./il-types.js";
-import { extractPOURegions } from "./il-detector.js";
+import { blankSlashComments, extractPOURegions } from "./il-detector.js";
 import { parseILBody } from "./il-parser.js";
 import {
   convertILToST,
@@ -232,7 +232,7 @@ function takeOrigins(
  */
 function ilOperandOffset(line: string, operand: string): number {
   // Comments blanked, offsets kept
-  const code = line
+  const code = blankSlashComments(line)
     .replace(/\(\*.*?\*\)/g, (c) => " ".repeat(c.length))
     .replace(/\/\/.*$/, (c) => " ".repeat(c.length))
     .toUpperCase();
