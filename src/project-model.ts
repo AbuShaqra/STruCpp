@@ -1160,6 +1160,8 @@ export class ProjectModelBuilder {
         );
       }
 
+      this.refuseUnboundInOuts(instance);
+
       // Add to appropriate task
       if (instance.taskName) {
         const task = taskMap.get(instance.taskName.toUpperCase());
@@ -1194,6 +1196,23 @@ export class ProjectModelBuilder {
       processor: resource.onType,
       tasks,
     };
+  }
+
+  /** A program instance whose PROGRAM has a VAR_IN_OUT: no caller binds it. */
+  private refuseUnboundInOuts(instance: ProgramInstance): void {
+    const names = (
+      declarationNamed(this.unit?.programs, instance.programType.toUpperCase())
+        ?.varBlocks ?? []
+    )
+      .filter((b) => b.blockType === "VAR_IN_OUT")
+      .flatMap((b) => b.declarations.flatMap((d) => d.names));
+    if (names.length === 0) return;
+    this.addError(
+      `Program instance '${instance.instanceName}' cannot bind ${names.map((n) => `'${n}'`).join(", ")}, a VAR_IN_OUT of PROGRAM '${instance.programType}': a task calls the program without arguments; use a VAR_EXTERNAL of a global`,
+      instance.sourceSpan.startLine,
+      instance.sourceSpan.startCol,
+      instance.sourceSpan.file,
+    );
   }
 
   /**
