@@ -17956,6 +17956,7 @@ export class TypeChecker {
         this.checkMeaninglessConversion(expr, scope);
         this.warnConversionWraps(expr, scope);
         this.checkAddressConversion(expr, scope);
+        this.warnPointerAsValue(expr, scope);
       }
     }
 
@@ -53260,6 +53261,37 @@ export class TypeChecker {
 
   private readonly refusedPointerConversions =
     new WeakSet<FunctionCallExpression>();
+
+  /**
+   * `TO_STRING(p)`, `TO_WSTRING(p)` or `TO_BOOL(p)` of a POINTER TO or REF_TO
+   * converts the address, not the value it points to; reported once.
+   */
+  private warnPointerAsValue(expr: FunctionCallExpression, scope: Scope): void {
+    const name = expr.functionName.toUpperCase();
+    const arg = stripEnEno(expr.arguments)[0];
+    if (
+      arg === undefined ||
+      !/^TO_(W?STRING|BOOL)$/.test(name) ||
+      this.refusedPointerConversions.has(expr) ||
+      !this.isStandardFunctionCall(expr, scope)
+    ) {
+      return;
+    }
+    const got = this.pointerValueText(arg.value, scope);
+    if (got === undefined) return;
+    this.refusedPointerConversions.add(expr);
+    const { startLine, startCol, file } = arg.value.sourceSpan;
+    const meant =
+      name === "TO_BOOL"
+        ? "compare the pointer with NULL"
+        : `write ${name}(TO_LWORD(...))`;
+    this.addWarning(
+      `'${name}' converts the address itself, got ${got}: write '^' after the pointer to convert what it points to, or ${meant} if the address is meant`,
+      startLine,
+      startCol,
+      file,
+    );
+  }
 
   /** The value `value` stands for, through parentheses and the names of constants. */
   private constantInitial(value: Expression, scope: Scope): Expression {

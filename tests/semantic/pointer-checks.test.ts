@@ -324,6 +324,12 @@ re := REF(e); pe := ADR(e);
 s := TO_STRING(re); s := TO_STRING(pe); s := TO_STRING(re^); s := TO_STRING(pe^);
 END_PROGRAM
 `);
-    expect([...errors, ...warnings]).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(warnings.map((w) => w.message)).toEqual(
+      ["REF_TO", "POINTER TO"].map(
+        (kind) =>
+          `'TO_STRING' converts the address itself, got ${kind} EN: write '^' after the pointer to convert what it points to, or write TO_STRING(TO_LWORD(...)) if the address is meant`,
+      ),
+    );
   });
 });

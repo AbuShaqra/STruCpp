@@ -311,6 +311,63 @@ END_CONFIGURATION
   });
 });
 
+describe("an address converted to a text or BOOL", () => {
+  const program = (body: string, kind = "POINTER TO"): string =>
+    `TYPE Al : ${kind} TIME; St : STRUCT p : ${kind} TIME; END_STRUCT; END_TYPE
+FUNCTION Fp : ${kind} TIME Fp := NULL; END_FUNCTION
+PROGRAM Main
+VAR t : TIME := T#1s; q : ${kind} TIME; al : Al; st : St; s, s2 : STRING; w : WSTRING; b : BOOL; o : ARRAY[0..3] OF INT; END_VAR
+${body}
+END_PROGRAM
+`;
+  const warningsOf = (source: string, options: Options = {}): string[] => {
+    const r = build(source, [], options);
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    return r.warnings.map((w) => w.message);
+  };
+  const warning = (name: string, type: string): string =>
+    `'${name}' converts the address itself, got ${type}: write '^' after the pointer to convert what it points to, or ${
+      name === "TO_BOOL"
+        ? "compare the pointer with NULL"
+        : `write ${name}(TO_LWORD(...))`
+    } if the address is meant`;
+
+  it.each([
+    ["s := TO_STRING(q);", "TO_STRING"],
+    ["w := TO_WSTRING(q);", "TO_WSTRING"],
+    ["b := TO_BOOL(q);", "TO_BOOL"],
+    ["s := TO_STRING(IN := q);", "TO_STRING"],
+    ["s := TO_STRING(al);", "TO_STRING"],
+    ["b := TO_BOOL(st.p);", "TO_BOOL"],
+    ["s := TO_STRING(Fp());", "TO_STRING"],
+  ])("warns about %s", (body, name) => {
+    const message = warning(name, "POINTER TO TIME");
+    expect(warningsOf(program(body))).toEqual([message]);
+    expect(warningsOf(program(body), TWINCAT)).toEqual([message]);
+    expect(warningsOf(program(body, "REF_TO"), { dialect: "iec-3" })).toEqual([
+      warning(name, "REF_TO TIME"),
+    ]);
+  });
+
+  it.each([
+    "s := TO_STRING(q^);",
+    "b := TO_BOOL(st.p^);",
+    "s := TO_STRING(TO_LWORD(q));",
+    "s := TO_STRING(ADR(t));",
+    "b := q <> NULL;",
+  ])("takes %s without a warning", (body) => {
+    expect(warningsOf(program(body))).toEqual([]);
+  });
+
+  it.skipIf(!hasGpp)("gives the same text the long way", () => {
+    const body = `q := ADR(t); s := TO_STRING(q); s2 := TO_STRING(TO_LWORD(q));
+IF s = s2 THEN o[0] := 1; END_IF;
+IF TO_STRING(q^) = 'T#1s' THEN o[1] := 1; END_IF;
+IF TO_BOOL(q) THEN o[2] := 1; END_IF;`;
+    expect(run(program(body), "O", 3)).toBe("1 1 1");
+  });
+});
+
 let tempDir = "";
 let pchPath = "";
 let count = 0;
