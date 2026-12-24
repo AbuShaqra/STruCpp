@@ -474,7 +474,7 @@ export function lowerAnyInputs(
         }
         const element = systemTypeNamed(type.elementTypeName);
         if (element !== undefined) {
-          type.elementTypeName = element;
+          setElementType(type, element);
           used = true;
         }
       } else if (node.kind === "VariableExpression") {
@@ -612,7 +612,7 @@ export function lowerTestFileSystemNames(
         if (system !== undefined) refuse(systemSpelling(system), type);
       } else {
         type.name = named ?? type.name;
-        if (element !== undefined) type.elementTypeName = element;
+        if (element !== undefined) setElementType(type, element);
       }
     } else if (kind === "VariableExpression") {
       const expr = node as VariableExpression;
@@ -658,6 +658,15 @@ function systemSpelling(internal: string): string {
 /** The iec-3 refusal of a generic type written in a user POU. */
 function iec3Message(name: string, what: string): string {
   return `Generic type '${name}' in ${what} is not IEC 61131-3 Ed. 3: ANY and ANY_<type> type only the standard functions' inputs`;
+}
+
+/** The element of an inline ARRAY, which the ARRAY's internal name spells too. */
+function setElementType(type: TypeReference, element: string): void {
+  type.elementTypeName = element;
+  type.name = type.name.replace(
+    /^(__INLINE_ARRAY_|__VLA_\d+D_)__SYSTEM\.\w+$/i,
+    (_, prefix: string) => prefix + element,
+  );
 }
 
 /** The internal name of `__SYSTEM.AnyType` / `__SYSTEM.TYPE_CLASS` (any case), or undefined. */

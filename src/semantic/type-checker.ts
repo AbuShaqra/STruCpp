@@ -617,6 +617,16 @@ function bareName(e: Expression): string | undefined {
     : undefined;
 }
 
+/** Whether the access path selects an element. */
+function hasElementStep(
+  e: VariableExpression | CallResultAccessExpression,
+): boolean {
+  return (
+    (e.kind === "VariableExpression" && e.subscripts.length > 0) ||
+    e.accessChain?.some((step) => step.kind === "subscript") === true
+  );
+}
+
 /** `body` assigns (or captures an output into) `name` or a part of it, not through a dereference. */
 function assignsName(body: readonly Statement[], name: string): boolean {
   const upper = name.toUpperCase();
@@ -1794,6 +1804,9 @@ export class TypeChecker {
     }
     for (const block of varBlocks) this.collectInitialValues(block);
     this.checkTestDeclarations(varBlocks, scope);
+    for (const { declarations } of varBlocks) {
+      for (const decl of declarations) this.classifyInitializer(decl, scope);
+    }
     this.checkStatements(body as Statement[], scope);
     const reported = new Set<string>();
     for (const root of nodes) {
@@ -3664,7 +3677,8 @@ export class TypeChecker {
    * A block's PROPERTY `member` without the accessor `expr` runs: SET for
    * `P REF= x`, GET for a read, a step to a member, and a value stored in a
    * REFERENCE TO property. A value stored in another one is checked elsewhere,
-   * except one of a returned block (`f.Me().V := 4`), which runs SET too.
+   * except one of a returned block (`f.Me().V := 4`) or of an element
+   * (`arr[0].V := 4`), which runs SET too.
    */
   private refuseMissingAccessor(
     typeName: string,
@@ -3683,11 +3697,24 @@ export class TypeChecker {
       written &&
       !reference &&
       expr.kind === "VariableExpression" &&
-      !this.testBody
+      !this.testBody &&
+      !hasElementStep(expr)
     ) {
       return;
     }
     if (isLast && !reference && this.setResetReads.has(expr)) return;
+    // `fb.P.4 := b` reads the value, sets the bit and stores the value
+    if (
+      !isLast &&
+      !reference &&
+      (this.testBody || hasElementStep(expr)) &&
+      this.writeTargets.has(expr) &&
+      this.selectsBitOf(expr, member) &&
+      !this.hasAccessor(typeName, member, "setter")
+    ) {
+      this.reportMissingAccessor(typeName, prop.name, expr, "SET");
+      return;
+    }
     const rebinds = written && (!reference || this.rebindTargets.has(expr));
     if (this.hasAccessor(typeName, member, rebinds ? "setter" : "getter")) {
       if (rebinds && expr.kind === "CallResultAccessExpression") {
@@ -3696,16 +3723,48 @@ export class TypeChecker {
       }
       return;
     }
+    this.reportMissingAccessor(
+      typeName,
+      prop.name,
+      expr,
+      rebinds ? "SET" : "GET",
+    );
+  }
+
+  /** Whether the last step of `expr` is a bit of `member`, the step before it. */
+  private selectsBitOf(
+    expr: VariableExpression | CallResultAccessExpression,
+    member: string,
+  ): boolean {
+    const steps: readonly AccessStep[] =
+      expr.accessChain ??
+      (expr.kind === "VariableExpression"
+        ? expr.fieldAccess.map((name) => ({ kind: "field", name }))
+        : []);
+    const [before, last] = steps.slice(-2);
+    return (
+      last?.kind === "field" &&
+      (/^\d+$/.test(last.name) || expr.namedBitIndex === true) &&
+      before?.kind === "field" &&
+      before.name.toUpperCase() === member.toUpperCase()
+    );
+  }
+
+  private reportMissingAccessor(
+    typeName: string,
+    member: string,
+    expr: Expression,
+    accessor: "GET" | "SET",
+  ): void {
     const span = expr.sourceSpan;
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:accessor:${member.toUpperCase()}`;
     if (this.unknownMemberReported.has(key)) return;
     this.unknownMemberReported.add(key);
     const itf = this.interfaceNamed(typeName);
-    const accessor = rebinds ? "SET accessor" : "GET accessor";
     this.addError(
       itf !== undefined
-        ? `Property '${prop.name}' of INTERFACE '${itf.name}' has no ${accessor}; it cannot be ${rebinds ? "written" : "read"} through the interface.`
-        : `Property '${prop.name}' of '${typeName.toUpperCase()}' has no ${accessor}`,
+        ? `Property '${member}' of INTERFACE '${itf.name}' has no ${accessor} accessor; it cannot be ${accessor === "SET" ? "written" : "read"} through the interface.`
+        : `Property '${member}' of '${typeName.toUpperCase()}' has no ${accessor} accessor`,
       span.startLine,
       span.startCol,
       span.file,
@@ -5087,7 +5146,7 @@ export class TypeChecker {
   private libraryInOutLengthWarned = new WeakSet<Expression>();
 
   /** The array levels of each value an ARRAY initializer gives for an element; absent when not known. */
-  readonly initializerLevels = new WeakMap<Expression, number>();
+  initializerLevels = new WeakMap<Expression, number>();
 
   /** The unit whose types initializedMemberType and classifyInitializers read, before check(). */
   useUnit(ast: CompilationUnit): void {
@@ -15565,6 +15624,7 @@ export class TypeChecker {
     this.validateReferenceArguments(expr, scope);
     this.checkOutputBindings(expr, scope);
     this.refuseConstantProgramInputs(expr, scope);
+    this.refuseMissingProgramCallee(expr, scope);
     this.checkDottedMethodCall(expr, scope);
     this.checkMethodCallArgumentNames(expr, scope);
     this.checkFunctionCallArgumentNames(expr, scope);
@@ -40126,12 +40186,49 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    const program = this.calledProgramType(expr, scope);
+    // A test calls a PROGRAM by its name; the analyzer checks such a call of a POU
+    const program =
+      this.calledProgramType(expr, scope) ??
+      (this.testBody &&
+      expr.instance === undefined &&
+      scope.lookup(expr.functionName)?.kind === "program"
+        ? declarationNamed(this.ast?.programs, expr.functionName.toUpperCase())
+        : undefined);
     if (program === undefined) return;
     this.refuseConstantProgramInputsFor(
       program,
       expr,
       this.callReceiverText(expr),
+    );
+  }
+
+  /** `MAIN.x()` in a test: a method or action of the PROGRAM, or an instance it declares. */
+  private refuseMissingProgramCallee(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (!this.testBody || expr.instance !== undefined) return;
+    const [own = "", name] = expr.functionName.split(".");
+    const sym = scope.lookup(own);
+    if (name === undefined || sym?.kind !== "program") return;
+    const { methods, varBlocks } = sym.declaration;
+    const upper = name.toUpperCase();
+    if (
+      declarationNamed(methods, upper) !== undefined ||
+      varBlocks.some((b) =>
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        ),
+      )
+    ) {
+      return;
+    }
+    const span = expr.sourceSpan;
+    this.addError(
+      `PROGRAM ${sym.declaration.name} has no method or action '${name}'`,
+      span.startLine,
+      span.startCol,
+      span.file,
     );
   }
 

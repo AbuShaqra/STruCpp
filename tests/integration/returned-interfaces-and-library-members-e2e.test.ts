@@ -11,6 +11,8 @@ import * as os from "os";
 import * as path from "path";
 import { execFileSync } from "child_process";
 import { compile } from "../../src/index.js";
+import { analyzeTestFile } from "../../src/semantic/analyzer.js";
+import { parseTestFile } from "../../src/testing/test-parser.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import {
@@ -505,5 +507,153 @@ int main() {
       ...files,
     ]);
     expect(runProgram(bin).trim()).toBe("1 5 5");
+  });
+});
+
+describe("the same checks in a TEST body", () => {
+  const FEATURES_ON = { features: ["+program_methods"] };
+  /** The messages for `body` in a PROGRAM and in a TEST. */
+  const both = (
+    declarations: string,
+    vars: string,
+    body: string,
+  ): { pou: string[]; test: string[] } => {
+    const block = vars === "" ? "" : `VAR ${vars} END_VAR`;
+    const { ast, symbolTables, errors } = build(
+      `${declarations}PROGRAM Main END_PROGRAM\n`,
+      { ...FEATURES_ON, isTestBuild: true },
+    );
+    expect(errors.map((e) => e.message)).toEqual([]);
+    const parsed = parseTestFile(
+      `TEST 'a' ${block}\n${body}\nEND_TEST`,
+      "t.st",
+      FEATURES_ON,
+    );
+    expect(parsed.errors).toEqual([]);
+    return {
+      pou: errorsOf(
+        `${declarations}PROGRAM Main ${block}\n${body}\nEND_PROGRAM\n`,
+        FEATURES_ON,
+      ),
+      test: analyzeTestFile(parsed.testFile!, symbolTables!, ast).errors.map(
+        (e) => e.message,
+      ),
+    };
+  };
+  const PROPERTIES = `FUNCTION_BLOCK FP
+VAR w : WORD; END_VAR
+PROPERTY PUBLIC P : WORD GET P := w; END_GET END_PROPERTY
+PROPERTY PUBLIC Q : WORD GET Q := w; END_GET SET w := Q; END_SET END_PROPERTY
+END_FUNCTION_BLOCK
+TYPE SP : STRUCT a : ARRAY[0..1] OF FP; END_STRUCT END_TYPE
+`;
+  const NO_SET = "Property 'P' of 'FP' has no SET accessor";
+
+  it("refuses a constant input of a PROGRAM called by its name", () => {
+    const program = `PROGRAM PK
+VAR_INPUT a : INT; END_VAR
+VAR_INPUT CONSTANT kc : INT := 3; END_VAR
+END_PROGRAM
+`;
+    const refused = "Cannot assign to CONSTANT variable 'PK.kc'";
+    expect(both(program, "", "PK(a := 1, kc := 5); PK(1, 2);")).toEqual({
+      pou: [refused, refused],
+      test: [refused, refused],
+    });
+    expect(both(program, "", "PK(a := 1); PK(1);")).toEqual({
+      pou: [],
+      test: [],
+    });
+  });
+
+  it.each([
+    "arr[0].P := 1;",
+    "arr[0].P.4 := TRUE;",
+    "s1.a[1].P := 1;",
+    "s1.a[1].P.4 := TRUE;",
+  ])("refuses to write a PROPERTY of an element without SET: %s", (body) => {
+    expect(both(PROPERTIES, "arr : ARRAY[0..1] OF FP; s1 : SP;", body)).toEqual(
+      { pou: [NO_SET], test: [NO_SET] },
+    );
+  });
+
+  it("refuses a bit of a PROPERTY without SET, and takes one with it", () => {
+    const vars = "f1 : FP; arr : ARRAY[0..1] OF FP; w : WORD;";
+    expect(both(PROPERTIES, vars, "f1.P.4 := TRUE;")).toEqual({
+      pou: ["Property 'P' of 'FP' is read-only (no SET accessor)."],
+      test: [NO_SET],
+    });
+    expect(
+      both(
+        PROPERTIES,
+        vars,
+        "f1.Q.4 := TRUE; arr[0].Q := 1; arr[0].Q.4 := TRUE; w := arr[1].P; w.3 := f1.P.4;",
+      ),
+    ).toEqual({ pou: [], test: [] });
+  });
+
+  it.each([
+    [
+      "a : ARRAY[0..1, 0..1] OF R := [-1];",
+      "",
+      "Initializer for 'a' gives a single value for an element that is itself an array. Write each element's values as a list of their own: [[...], [...]].",
+    ],
+    [
+      "a : ARRAY[0..1] OF R := [[k]];",
+      "",
+      "Initializer for 'a' gives an array for an element that is not one.",
+    ],
+    ["a : ARRAY[0..1] OF R := [k, [1, 2]];", "a := [[1, 2], k];", undefined],
+  ])(
+    "takes the lists of an ARRAY of ARRAYs as there: %s",
+    (a, body, message) => {
+      const type = "TYPE R : ARRAY[0..1] OF INT; END_TYPE\n";
+      const { pou, test } = both(type, `k : R := [3, 4]; ${a}`, body);
+      expect(pou[0]).toBe(message);
+      expect([...test].sort()).toEqual([...pou].sort());
+    },
+  );
+
+  it("refuses a METHOD that a PROGRAM does not have", () => {
+    const program = `FUNCTION_BLOCK FB
+METHOD PUBLIC M : INT M := 1; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM PM
+VAR f : FB; END_VAR
+METHOD PUBLIC M : INT M := 1; END_METHOD
+END_PROGRAM
+`;
+    const refused = "PROGRAM PM has no method or action 'NOPE'";
+    expect(both(program, "", "PM.nope();")).toEqual({
+      pou: [refused],
+      test: [refused],
+    });
+    // A test may also call an instance the PROGRAM declares
+    expect(
+      both(program, "i : INT;", "PM.f(); i := PM.M() + PM.f.M();").test,
+    ).toEqual([]);
+  });
+
+  it("refuses what the sections above refuse", () => {
+    const declarations = `INTERFACE I1
+METHOD R : INT END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK F IMPLEMENTS I1 METHOD PUBLIC R : INT R := 1; END_METHOD END_FUNCTION_BLOCK
+FUNCTION FF : F END_FUNCTION
+FUNCTION Same : I1 VAR_INPUT it : I1; END_VAR Same := it; END_FUNCTION
+TYPE A : STRUCT x : INT; END_STRUCT END_TYPE
+TYPE B : STRUCT x : INT; END_STRUCT END_TYPE
+`;
+    const vars = "q : I1; s1 : A; s2 : B; r : BOOL; n : INT;";
+    for (const body of [
+      "q := Same(FF());",
+      "r := s1 = s2;",
+      "n := C(1);",
+      "n := INT(1);",
+    ]) {
+      const { pou, test } = both(declarations, vars, body);
+      expect(pou.length).toBe(1);
+      expect(test).toEqual(pou);
+    }
   });
 });

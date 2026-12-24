@@ -13826,6 +13826,7 @@ export class SemanticAnalyzer {
       );
       checker.profileSelected = this.profileSelected();
       checker.listShapeCheck = this.listShapeCheck(ast);
+      checker.initializerLevels = this.typeChecker.initializerLevels;
       const found = checker.checkTestBody(varBlocks, body, scope, ast);
       this.errors.push(...found.errors);
       // The checks before this one report some of the same
