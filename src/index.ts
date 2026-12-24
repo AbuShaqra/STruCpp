@@ -40,6 +40,7 @@ import { parse as parseSource } from "./frontend/parser.js";
 import { markGlobalScopeDots } from "./frontend/global-scope-operator.js";
 import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
+import { withLineFeeds } from "./il/il-detector.js";
 import { transpileILSource } from "./il/il-transpiler.js";
 import {
   buildProjectModel,
@@ -269,7 +270,11 @@ import {
   respellDiagnostics,
   spellingsOf,
 } from "./semantic/declared-spellings.js";
-import { tokenize } from "./frontend/lexer.js";
+import {
+  isConditionalPragma,
+  shortPragmaText,
+  tokenize,
+} from "./frontend/lexer.js";
 import {
   applyConditionalPragmas,
   conditionalPragmaHint,
@@ -1660,6 +1665,8 @@ function prepareFile(
   /** Ed. 3 spelling errors of IL labels, which stop no later phase. */
   labelErrors: CompileError[];
   stopsOnError: boolean;
+  /** Every error is one of an IL body. */
+  onlyIlErrors: boolean;
   blankedLines: number[];
   /** The text before IL→ST, when the file has IL: positions moved to IL read it. */
   ilText?: string;
@@ -1691,6 +1698,7 @@ function prepareFile(
       stopsOnError = true;
     }
   }
+  const pragmaErrors = errors.length;
   const ilResult = transpileILSource(out, fileName);
   const beforeIl = out;
   if (ilResult.hasIL) {
@@ -1707,6 +1715,23 @@ function prepareFile(
       if (err.file) entry.file = err.file;
       else if (fileName !== undefined) entry.file = fileName;
       errors.push(entry);
+    }
+    for (const { text: pragma, line, column } of ilResult.pragmas ?? []) {
+      const at = {
+        line,
+        column,
+        ...(fileName !== undefined ? { file: fileName } : {}),
+      };
+      if (isConditionalPragma(pragma)) {
+        const refused = toCompileErrors(lex(pragma).errors);
+        errors.push(...refused.map((e) => ({ ...e, ...at })));
+      } else {
+        warnings.push({
+          message: `Pragma ignored: ${shortPragmaText(pragma)}`,
+          severity: "warning",
+          ...at,
+        });
+      }
     }
     for (const body of warnIl ? (ilResult.ilBodies ?? []) : []) {
       warnings.push({
@@ -1727,9 +1752,10 @@ function prepareFile(
     warnings,
     labelErrors,
     stopsOnError,
+    onlyIlErrors: pragmaErrors === 0,
     blankedLines,
     operandOrigins,
-    ...(ilResult.hasIL ? { ilText: beforeIl } : {}),
+    ...(ilResult.hasIL ? { ilText: withLineFeeds(beforeIl) } : {}),
   };
 }
 
@@ -1797,7 +1823,10 @@ function anchorIlOperators(
   walkAST(ast, (node) => {
     if (node.kind !== "BinaryExpression") return;
     const expr = node as BinaryExpression;
-    const left = expr.left.sourceSpan;
+    // The spans of a chain without parentheses all end where the chain does
+    let last = expr.left;
+    while (last.kind === "BinaryExpression") last = last.right;
+    const left = last.sourceSpan;
     const right = expr.right.sourceSpan;
     // The operator alone stands between its operands; `AND NOT x` holds the
     // start of its right one
@@ -2268,6 +2297,32 @@ function runPipeline(
   const ilOrigins: OperandOrigins = new Map();
   /** File name → its text as written where it differs from the parsed one (IL bodies). */
   const writtenByFile = new Map<string, string>();
+  /** File name → its lexer and parse errors, and those of its IL bodies. */
+  const parseErrorsByFile = new Map<string, CompileError[]>();
+  /** Whether an IL body in error is only parsed on to learn what is unused. */
+  let ilRejected = false;
+  const addParseErrors = (file: string, found: CompileError[]): void => {
+    parseErrorsByFile.set(file, [
+      ...(parseErrorsByFile.get(file) ?? []),
+      ...found,
+    ]);
+  };
+  /** The errors of `prepared` that are not of a declaration left out. */
+  const syntaxErrorsOf = (
+    prepared: ReturnType<typeof prepareFile>,
+    file: string,
+  ): CompileError[] => {
+    const own = withPragmaHint(prepared.errors, pragmaHint).filter(
+      (e) => unused?.skippedErrors.has(errorKey(file, e)) !== true,
+    );
+    if (own.length > 0 && goesOnAfter(prepared)) {
+      parseErrorsByFile.set(file, [...own]);
+      ilRejected = true;
+    }
+    return own;
+  };
+  const goesOnAfter = (prepared: ReturnType<typeof prepareFile>): boolean =>
+    unused !== undefined && unusedDeclarationsEnabled && prepared.onlyIlErrors;
   {
     const prepared = prepareFile(
       source,
@@ -2297,8 +2352,14 @@ function runPipeline(
         new Set(prepared.blankedLines),
       );
     }
-    errors.push(...prepared.errors);
-    if (prepared.stopsOnError && errors.length > 0 && !continueOnError) {
+    const own = syntaxErrorsOf(prepared, mergedOptions.fileName ?? "main.st");
+    errors.push(...own);
+    if (
+      prepared.stopsOnError &&
+      errors.length > 0 &&
+      !continueOnError &&
+      !(own.length > 0 && goesOnAfter(prepared))
+    ) {
       return {
         ast,
         projectModel,
@@ -2413,8 +2474,6 @@ function runPipeline(
   };
   /** True when a file's parse recovered: analysis sees a repaired tree. */
   let recovered = false;
-  /** File name → its lexer and parse errors. */
-  const parseErrorsByFile = new Map<string, CompileError[]>();
   /** Lowering and project-model errors, which semantic analysis may find again. */
   const echoed: CompileError[] = [];
   if (parseResult.errors.length > 0) {
@@ -2422,20 +2481,27 @@ function runPipeline(
       parseResult.errors,
       mergedOptions.fileName,
     );
+    moveToIlOperands(
+      parseErrors,
+      ilOrigins,
+      mergedOptions.fileName ?? "main.st",
+    );
     errors.push(...withPragmaHint(parseErrors, pragmaHint));
     recovered = true;
-    parseErrorsByFile.set(mergedOptions.fileName ?? "main.st", parseErrors);
+    addParseErrors(mergedOptions.fileName ?? "main.st", parseErrors);
     // Both modes go on with the CST Chevrotain recovered.
   }
 
   // Phase 2: Build AST from CST (supports multi-file via additionalSources)
   if (!parseResult.cst) {
-    errors.push({
-      message: "Parse failed: no CST produced",
-      line: 0,
-      column: 0,
-      severity: "error",
-    });
+    if (parseResult.errors.length === 0) {
+      errors.push({
+        message: "Parse failed: no CST produced",
+        line: 0,
+        column: 0,
+        severity: "error",
+      });
+    }
     return {
       ast,
       projectModel,
@@ -2539,9 +2605,10 @@ function runPipeline(
             new Set(prepared.blankedLines),
           );
         }
-        errors.push(...prepared.errors);
-        if (prepared.stopsOnError && prepared.errors.length > 0) {
-          if (!continueOnError) {
+        const own = syntaxErrorsOf(prepared, addlSource.fileName);
+        errors.push(...own);
+        if (prepared.stopsOnError && own.length > 0) {
+          if (!continueOnError && !goesOnAfter(prepared)) {
             prepStopped = true;
             continue;
           }
@@ -2570,9 +2637,10 @@ function runPipeline(
             addlParseResult.errors,
             addlSource.fileName,
           );
+          moveToIlOperands(parseErrors, ilOrigins, primaryFileName);
           errors.push(...withPragmaHint(parseErrors, pragmaHint));
           recovered = true;
-          parseErrorsByFile.set(addlSource.fileName, parseErrors);
+          addParseErrors(addlSource.fileName, parseErrors);
           // Built from the CST Chevrotain recovered, in both modes.
         }
         if (addlParseResult.cst) {
@@ -2663,7 +2731,7 @@ function runPipeline(
       mergedOptions.emitChunkMarkers !== true &&
       (mergedOptions.usedNames !== undefined ||
         (ast.programs.length > 0 && mergedOptions.isTestBuild !== true));
-    if (unused !== undefined && recovered && leavesUnusedOut) {
+    if (unused !== undefined && (recovered || ilRejected) && leavesUnusedOut) {
       unused.unparsed = new Map(
         [...tokensByFile].map(([file, fileTokens]) => [
           file,
@@ -2675,8 +2743,21 @@ function runPipeline(
         ]),
       );
     }
+    if (ilRejected && !continueOnError) {
+      return {
+        ast,
+        projectModel,
+        symbolTables,
+        errors,
+        warnings,
+        allArchives,
+        mergedOptions,
+        fbInit,
+        stringDefaultLength,
+      };
+    }
     // A repaired tree may lack the use of a declaration
-    if (unused !== undefined && !recovered && leavesUnusedOut) {
+    if (unused !== undefined && !recovered && !ilRejected && leavesUnusedOut) {
       unused.found = unusedDeclarations(ast, mergedOptions.usedNames ?? []);
       withoutDeclarations(
         ast,
@@ -4188,6 +4269,11 @@ export function compile(
   ).result;
 }
 
+/** What tells one error of a file from another. */
+function errorKey(file: string, e: CompileError): string {
+  return `${file}:${e.line}:${e.column}:${e.message}`;
+}
+
 /** One run of the pipeline: what it finds unused, and what it is to leave out. */
 interface UnusedPass {
   found: UnusedDeclaration[];
@@ -4195,6 +4281,8 @@ interface UnusedPass {
   leftOut: ReadonlySet<string>;
   /** By file, the text with syntax errors that is left out. */
   skipped: ReadonlyMap<string, readonly TextRange[]>;
+  /** The errors in it, by {@link errorKey}. */
+  skippedErrors: ReadonlySet<string>;
   /** The files of a parse with syntax errors, where some may be left out. */
   unparsed?: ReadonlyMap<string, ParsedText>;
 }
@@ -4215,6 +4303,7 @@ function withoutUnused<
     found: [],
     leftOut: new Set(),
     skipped: new Map(),
+    skippedErrors: new Set(),
   };
   const first = run(pass);
   let result = first;
@@ -4240,6 +4329,9 @@ function withoutUnused<
         reported.set(keyOf(error), asWarning(error, declaration));
       }
       pass.skipped = skipped;
+      pass.skippedErrors = new Set(
+        errors.map(({ file, error }) => errorKey(file, error)),
+      );
       result = run(pass);
     }
   }

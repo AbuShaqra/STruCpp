@@ -116,8 +116,11 @@ export interface ILCallParam {
   isOutput: boolean;
   /** `NOT q => x` */
   negated?: true;
-  /** The line the value starts on. */
+  /** The line and column the value starts at. */
   line: number;
+  column?: number;
+  /** The offset of the value in the text of the arguments. */
+  start?: number;
 }
 
 /** A single parsed IL instruction. */
@@ -194,6 +197,8 @@ export interface ILTranspileResult {
     ilColumn: number;
     operator?: boolean;
   }>;
+  /** The pragmas of the IL bodies, which the generated ST leaves out. */
+  pragmas?: Array<{ text: string; line: number; column: number }>;
   /** Transpilation errors */
   errors: Array<{
     message: string;

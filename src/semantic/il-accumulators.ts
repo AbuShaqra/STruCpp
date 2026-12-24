@@ -159,9 +159,18 @@ class AccumulatorTyper {
       }
       if (t.held !== undefined && this.canHold(t.held.type)) continue;
       const [value, second] = t.values;
+      if (t.held === undefined && !this.isRead(pou, t.name)) {
+        // Left as it is, for the checks that say what is wrong with it
+        continue;
+      }
       if (value !== undefined && second === undefined) {
         this.writeInPlace(pou, t.name, value);
-        retype(t.decl.type, { name: "INT", referenceKind: "none" });
+        t.held = {
+          type: { name: "LINT", referenceKind: "none" },
+          wide: false,
+          literal: false,
+        };
+        this.declare(t, scope);
       } else if (t.held !== undefined && value !== undefined) {
         this.report(
           "The accumulator cannot carry this value to a label or past a jump: no variable holds a copy of it",
@@ -289,13 +298,31 @@ class AccumulatorTyper {
     this.declare(t, scope);
   }
 
-  /** Read `value` itself where the temporary `name` was read. */
+  private isRead(pou: Body, name: string): boolean {
+    const upper = name.toUpperCase();
+    let found = 0;
+    this.eachNode(pou.body, (node) => {
+      if (temporaryName(node as Expression) === upper) found++;
+      if (
+        node.kind === "AssignmentStatement" &&
+        temporaryName((node as AssignmentStatement).target) === upper
+      ) {
+        found--;
+      }
+    });
+    return found > 0;
+  }
+
+  /** Read `value` itself where the temporary `name` was read; of a value never read only the indices. */
   private writeInPlace(pou: Body, name: string, value: Expression): void {
     const upper = name.toUpperCase();
+    const isRead = this.isRead(pou, name);
+    const indices = isRead ? [] : indicesOf(value);
     const keep = (stmts: Statement[]): Statement[] =>
-      stmts.filter(
-        (s) =>
-          s.kind !== "AssignmentStatement" || temporaryName(s.target) !== upper,
+      stmts.flatMap((s) =>
+        s.kind !== "AssignmentStatement" || temporaryName(s.target) !== upper
+          ? [s]
+          : indices.map((index) => ({ ...structuredClone(s), value: index })),
       );
     pou.body = keep(pou.body);
     this.eachNode(pou.body, (node) => {
@@ -306,6 +333,7 @@ class AccumulatorTyper {
         for (const c of cases) c.statements = keep(c.statements);
       }
     });
+    if (!isRead) return;
     const reads: VariableExpression[] = [];
     this.eachNode(pou.body, (node) => {
       if (temporaryName(node as Expression) === upper) {
@@ -318,6 +346,17 @@ class AccumulatorTyper {
       Object.assign(node, structuredClone(value));
     }
   }
+}
+
+/** The indices in the access `value`. */
+function indicesOf(value: Expression): Expression[] {
+  const bare = withoutParentheses(value);
+  if (bare.kind !== "VariableExpression") return [];
+  return bare.accessChain === undefined
+    ? bare.subscripts
+    : bare.accessChain.flatMap((s) =>
+        s.kind === "subscript" ? s.indices : [],
+      );
 }
 
 const NO_SPAN: SourceSpan = {

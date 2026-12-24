@@ -9,71 +9,99 @@
 
 import type { POURegion } from "./il-types.js";
 import { IL_OPERATORS } from "./il-types.js";
+import type { CustomPatternMatcherFunc, TokenType } from "chevrotain";
 import { blockCommentEnd } from "../frontend/block-comments.js";
-
-/** Diagnostic emitted by extractPOURegions when a POU is malformed. */
-export interface POURegionError {
-  message: string;
-  line: number;
-  column: number;
-}
+import { ExternalPragma, Pragma } from "../frontend/lexer.js";
 
 export interface ExtractPOURegionsResult {
   regions: POURegion[];
-  errors: POURegionError[];
+}
+
+/** A pragma `{ ... }` of the source, as offsets; `end` is not part of it. */
+export interface PragmaRange {
+  start: number;
+  end: number;
+  /** `{external ...}`: C++ code. */
+  external: boolean;
+}
+
+/** `source` with its lone CR line ends as LF: the same offsets and lines. */
+export function withLineFeeds(source: string): string {
+  return source.replace(/\r(?!\n)/g, "\n");
 }
 
 /**
- * Replace every comment (block comments and // ... to end of line) and every
- * string literal ('...' and "...") in the source with same-length spaces.
- * This preserves byte offsets and line numbers so subsequent regex scans
+ * Replace every comment (block comments and // ... to end of line), pragma
+ * and string literal ('...' and "...") in the source with same-length spaces.
+ * This preserves offsets and line numbers so subsequent regex scans
  * report correct positions while no longer false-matching POU keywords
- * inside comments or strings. Newlines inside multi-line comments are
- * preserved so line counters stay accurate.
+ * inside them. Line ends are kept, a lone CR as LF.
  */
 export function maskCommentsAndStrings(source: string): string {
   return mask(source, true);
 }
 
-/** Replace every comment with same-length spaces; strings stay. */
+/** Replace every comment and pragma with same-length spaces; strings stay. */
 export function maskComments(source: string): string {
   return mask(source, false);
 }
 
-function mask(source: string, strings: boolean): string {
-  const out: string[] = new Array<string>(source.length);
+/** The pragmas of `source`, in order. */
+export function pragmasOf(source: string): PragmaRange[] {
+  const pragmas: PragmaRange[] = [];
+  mask(source, false, pragmas);
+  return pragmas;
+}
+
+/** The length of the token `type`, which has a matcher of its own, at `offset`; 0 for none. */
+function matchLength(type: TokenType, text: string, offset: number): number {
+  const match = type.PATTERN as CustomPatternMatcherFunc;
+  return match(text, offset, [], {})?.[0].length ?? 0;
+}
+
+function mask(
+  source: string,
+  strings: boolean,
+  pragmas: PragmaRange[] = [],
+): string {
+  const text = withLineFeeds(source);
+  const out: string[] = new Array<string>(text.length);
   let i = 0;
-  while (i < source.length) {
-    const c = source[i]!;
-    const c2 = source[i + 1];
-    const commentEnd = blockCommentEnd(source, i);
+  const blankTo = (stop: number): void => {
+    for (; i < stop; i++) out[i] = text[i] === "\n" ? "\n" : " ";
+  };
+  while (i < text.length) {
+    const c = text[i]!;
+    const commentEnd = blockCommentEnd(text, i);
     if (commentEnd !== undefined) {
-      const stop = commentEnd < 0 ? source.length : commentEnd;
-      for (let k = i; k < stop; k++) out[k] = source[k] === "\n" ? "\n" : " ";
-      i = stop;
+      blankTo(commentEnd < 0 ? text.length : commentEnd);
       continue;
     }
-    // Single-line // comment (non-IEC but accepted by several PLC vendors and
-    // commonly produced by OpenPLC tooling — strip it for scanning purposes).
-    if (c === "/" && c2 === "/") {
-      const nl = source.indexOf("\n", i);
-      const stop = nl < 0 ? source.length : nl;
-      for (let k = i; k < stop; k++) out[k] = " ";
-      i = stop;
+    if (c === "/" && text[i + 1] === "/") {
+      const nl = text.indexOf("\n", i);
+      blankTo(nl < 0 ? text.length : nl);
       continue;
+    }
+    if (c === "{") {
+      const code = matchLength(ExternalPragma, text, i);
+      const length = code > 0 ? code : matchLength(Pragma, text, i);
+      if (length > 0) {
+        pragmas.push({ start: i, end: i + length, external: code > 0 });
+        blankTo(i + length);
+        continue;
+      }
     }
     // String literal (single quotes — IEC) or double quotes — accept both.
     if (c === "'" || c === '"') {
-      const quote = c;
       const start = i++;
-      while (i < source.length) {
-        const ch = source[i]!;
+      while (i < text.length) {
+        const ch = text[i]!;
         // `$` escapes the character after it
-        i += ch === "$" && i + 1 < source.length ? 2 : 1;
-        if (ch === quote) break;
+        i += ch === "$" && i + 1 < text.length ? 2 : 1;
+        if (ch === c) break;
       }
       for (let k = start; k < i; k++) {
-        out[k] = strings && source[k] !== "\n" ? " " : source[k]!;
+        out[k] = strings && text[k] !== "\n" ? " " : text[k]!;
       }
       continue;
     }
@@ -86,21 +114,18 @@ function mask(source: string, strings: boolean): string {
 /**
  * POU opening keywords and their matching closing keywords.
  */
-const POU_PAIRS: Array<{ open: RegExp; close: RegExp; closeText: string }> = [
+const POU_PAIRS: Array<{ open: RegExp; close: RegExp }> = [
   {
     open: /\bFUNCTION_BLOCK\b/i,
     close: /\bEND_FUNCTION_BLOCK\b/i,
-    closeText: "END_FUNCTION_BLOCK",
   },
   {
     open: /\bFUNCTION\b/i,
     close: /\bEND_FUNCTION\b/i,
-    closeText: "END_FUNCTION",
   },
   {
     open: /\bPROGRAM\b/i,
     close: /\bEND_PROGRAM\b/i,
-    closeText: "END_PROGRAM",
   },
 ];
 
@@ -216,16 +241,38 @@ function lineCounter(source: string): (offset: number) => number {
   };
 }
 
+const NAME = "[A-Z_]\\w*(?:\\s*\\.\\s*[A-Z_]\\w*)*";
+
+/** A POU's header without its variables: keyword, name, result type, bases. */
+const POU_HEADER = new RegExp(
+  "^(?:FUNCTION_BLOCK|FUNCTION|PROGRAM)\\s+" +
+    "(?:(?:ABSTRACT|FINAL|PUBLIC|PRIVATE|PROTECTED|INTERNAL)\\s+)*" +
+    NAME +
+    "(?:\\s*:\\s*(?:(?:REF_TO|(?:POINTER|REFERENCE)\\s+TO|ARRAY\\s*\\[[^\\]]*\\]\\s*OF)\\s+)*" +
+    `${NAME}(?:\\s*\\[[^\\]]*\\]|[^\\S\\n]*\\([^)]*\\))?)?` +
+    `(?:\\s+EXTENDS\\s+${NAME})?` +
+    `(?:\\s+IMPLEMENTS\\s+${NAME}(?:\\s*,\\s*${NAME})*)?` +
+    "(?:\\s*;)?",
+);
+
+/** The offset after the header of the upper-cased, masked POU `pou`. */
+function headerEnd(pou: string): number {
+  const lastEndVar = pou.lastIndexOf("END_VAR");
+  // The variable sections are optional
+  return lastEndVar >= 0
+    ? lastEndVar + "END_VAR".length
+    : (POU_HEADER.exec(pou)?.[0].length ?? pou.length);
+}
+
 /**
  * Extract POU regions from a source file.
  *
- * Each region includes the header (POU keyword through last END_VAR),
+ * Each region includes the header (POU keyword through last END_VAR, if any),
  * the body (executable code), and the closing keyword. The body is
  * tested for IL vs ST.
  */
 export function extractPOURegions(source: string): ExtractPOURegionsResult {
   const regions: POURegion[] = [];
-  const errors: POURegionError[] = [];
 
   // Scan against a masked view so POU keywords appearing inside comments
   // or string literals can't trigger false positives. Offsets are preserved
@@ -234,7 +281,7 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
   const uncommented = maskComments(source);
   const upperMasked = masked.toUpperCase();
 
-  const lineAt = lineCounter(source);
+  const lineAt = lineCounter(masked);
   // Find every POU opener and pair it with the next END_* of the same kind,
   // anywhere later in the source. This works even when POUs appear out of
   // order or interleaved.
@@ -243,52 +290,32 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
     const openRe = new RegExp(pair.open.source, "gi");
     let m: RegExpExecArray | null;
     while ((m = openRe.exec(upperMasked)) !== null) {
-      const pouStart = m.index;
+      let pouStart = m.index;
+      const nameStart = pouStart + m[0].length;
 
       // Find the matching closing keyword in the masked view (guards us
       // from matching an END_FUNCTION inside a comment).
       const closeRe = new RegExp(pair.close.source, "i");
-      const tail = upperMasked.substring(pouStart + m[0].length);
+      const tail = upperMasked.substring(nameStart);
       const closeMatch = closeRe.exec(tail);
       if (!closeMatch) break;
 
-      const closeStart = pouStart + m[0].length + closeMatch.index;
+      const closeStart = nameStart + closeMatch.index;
       const closeEnd = closeStart + closeMatch[0].length;
 
-      // Locate the last END_VAR in the masked POU text. A POU without any
-      // VAR/END_VAR block is malformed for our purposes — the boundary
-      // between header and body is undefined. Emit a clear diagnostic.
-      const pouMasked = upperMasked.substring(pouStart, closeStart);
-      const lastEndVarIdx = pouMasked.lastIndexOf("END_VAR");
-
-      // Compute the POU's start line for diagnostic positioning.
-      const pouStartLine = lineAt(pouStart);
-
-      // Extract the POU's name from the original source (header line).
-      const headerLineMatch = source
-        .substring(pouStart)
-        .match(/^\s*\w+\s+(\w+)/);
-      const pouName = headerLineMatch?.[1] ?? "<anonymous>";
-
-      if (lastEndVarIdx < 0) {
-        errors.push({
-          message:
-            `${pair.closeText.replace(/^END_/, "")} '${pouName}' has no variable declaration block. ` +
-            `Add a 'VAR ... END_VAR' (or 'VAR_INPUT', 'VAR_OUTPUT', etc.) section between the header and body, ` +
-            `even if empty.`,
-          line: pouStartLine,
-          column: 1,
-        });
-        // Advance past this POU so we don't re-enter it.
-        openRe.lastIndex = closeEnd;
-        continue;
+      // `PROGRAM p : T;` of a CONFIGURATION before the POU opens none
+      for (const inner of tail
+        .slice(0, closeMatch.index)
+        .matchAll(new RegExp(pair.open.source, "gi"))) {
+        pouStart = nameStart + inner.index;
       }
 
-      // Skip past "END_VAR" and any trailing whitespace/newline
-      let bodyStart = lastEndVarIdx + "END_VAR".length;
-      const afterEndVar = source.substring(pouStart + bodyStart, closeStart);
-      const nlMatch = afterEndVar.match(/^[^\S\n]*\n?/);
-      if (nlMatch) bodyStart += nlMatch[0].length;
+      // The body starts after the header's line, or in it
+      let bodyStart = headerEnd(upperMasked.substring(pouStart, closeStart));
+      bodyStart +=
+        /^[^\S\n]*\n?/.exec(
+          masked.substring(pouStart + bodyStart, closeStart),
+        )?.[0].length ?? 0;
 
       const headerText = source.substring(pouStart, pouStart + bodyStart);
       const bodyText = uncommented.substring(pouStart + bodyStart, closeStart);
@@ -312,7 +339,6 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
 
   // Sort by start offset (POUs may be found out of order due to separate searches)
   regions.sort((a, b) => a.startOffset - b.startOffset);
-  errors.sort((a, b) => a.line - b.line);
 
-  return { regions, errors };
+  return { regions };
 }
