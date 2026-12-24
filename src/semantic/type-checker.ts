@@ -28765,8 +28765,9 @@ export class TypeChecker {
               continue;
             }
             const base = this.elementaryAliasBase(boundType);
+            const ctrlBase = this.integerOrBitBase(ctrlType);
             const noInteger =
-              this.integerOrBitBase(ctrlType) !== undefined &&
+              ctrlBase !== undefined &&
               FOR_BOUND_REFUSED.has(typeNameUtil(base).toUpperCase());
             if (
               !noInteger &&
@@ -28774,7 +28775,12 @@ export class TypeChecker {
                 this.isUntypedNumericLiteral(bound) ||
                 this.selectsIntegerConstants(bound) ||
                 this.untypedConstantFits(ctrlType, bound) ||
-                _isAssignable(ctrlType, boundType))
+                _isAssignable(
+                  this.elementaryTypes[ctrlBase ?? ""] ?? ctrlType,
+                  this.elementaryTypes[
+                    this.integerOrBitBase(boundType) ?? ""
+                  ] ?? boundType,
+                ))
             ) {
               continue;
             }
