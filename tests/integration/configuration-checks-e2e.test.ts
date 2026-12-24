@@ -309,11 +309,11 @@ END_METHOD
 a[1] := IEC_INT; IEC_BOOL := a[1] > 2; q := IEC_BOOL;
 END_FUNCTION_BLOCK
 ${program(
-  `VAR IEC_INT : INT; IEC_STRING : INT; t : STRING; f : FB; s : SS := (IEC_INT := 6); d : DINT; o : BOOL; n : ARRAY[0..3] OF INT; END_VAR
+  `VAR IEC_INT : INT; IEC_STRING : INT; t : STRING; fb1 : FB; s : SS := (IEC_INT := 6); d : DINT; o : BOOL; n : ARRAY[0..3] OF INT; END_VAR
 VAR_EXTERNAL IEC_WORD : INT; END_VAR
 VAR w : WORD; k : INT := IEC_WORD; END_VAR`,
-  `IEC_INT := 3; IEC_STRING := 4; f(IEC_INT := IEC_INT, IEC_BOOL => o);
-n[0] := F(IEC_INT := 1, b := 2); n[1] := f.M(IEC_REF_TO := 30); n[2] := s.IEC_INT; n[3] := IEC_WORD + k; d := f.IEC_DINT();`,
+  `IEC_INT := 3; IEC_STRING := 4; fb1(IEC_INT := IEC_INT, IEC_BOOL => o);
+n[0] := F(IEC_INT := 1, b := 2); n[1] := fb1.M(IEC_REF_TO := 30); n[2] := s.IEC_INT; n[3] := IEC_WORD + k; d := fb1.IEC_DINT();`,
 )}${configuration("IEC_WORD : INT := 2; IEC_STRING : INT;")}`;
       const main = `cfg.IA.run();
   for (int i = 0; i < 4; ++i) std::cout << cfg.IA.N[i].get() << " ";

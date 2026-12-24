@@ -64,7 +64,7 @@ describe("global named like a runtime name", () => {
       END_CONFIGURATION`);
     expect(r.errors).toEqual([]);
     expect(r.headerCode).toContain("inline GlobalVar<IEC_INT> DIVTIME_{3};");
-    expect(r.cppCode).toContain(": P(&DIVTIME_)");
+    expect(r.cppCode).toContain(": P(&strucpp::DIVTIME_)");
     expect(r.cppCode).toContain("DIVTIME(&strucpp::DIVTIME_)");
     expect(r.cppCode).toContain(
       "locatedGlobals[0] = DIVTIME_.value.raw_ptr();",
