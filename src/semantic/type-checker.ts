@@ -13799,6 +13799,9 @@ export class TypeChecker {
    */
   private wrapWarned = new WeakSet<Expression>();
 
+  /** The `target + step` a FOR written out stores: like BY of a plain variable, any integer steps it. */
+  private readonly forSteps = new WeakSet<Expression>();
+
   /** `16#FFFF` into an INT: a based literal whose bit pattern fits the target's width. */
   private basedLiteralFitsWidth(
     value: Expression,
@@ -14682,16 +14685,21 @@ export class TypeChecker {
     return true;
   }
 
-  /** The control variable of a FOR written out: an integer, or what a plain variable may be besides. */
-  private checkForTarget(stmt: WhileStatement, scope: Scope): void {
+  /**
+   * The control variable of a FOR written out: an integer, or what a plain
+   * variable may be besides. False when it is refused here.
+   */
+  private checkForTarget(stmt: WhileStatement, scope: Scope): boolean {
     const { target, start, end, step, withoutBody } = stmt.forLoop!;
     if (this.strict && withoutBody === true) {
       this.addStrictErrorAt("A FOR loop must have a body", stmt.sourceSpan);
     }
     // Refused by the parser already
-    if (!hasFeature(this.features, FEATURES.for_any_variable)) return;
+    if (!hasFeature(this.features, FEATURES.for_any_variable)) return true;
     const type = this.resolveExprType(target, scope);
-    if (type === undefined || this.isPointerValued(target, scope)) return;
+    if (type === undefined || this.isPointerValued(target, scope)) {
+      return true;
+    }
     const base =
       this.elementaryTypes[
         this.subrangeAsBase(typeNameUtil(type))?.toUpperCase() ?? ""
@@ -14712,7 +14720,7 @@ export class TypeChecker {
         target.sourceSpan.startCol,
         target.sourceSpan.file,
       );
-      return;
+      return false;
     }
     this.warnEndlessFor(
       { start, end, body: stmt.body, ...(step !== undefined ? { step } : {}) },
@@ -14720,6 +14728,7 @@ export class TypeChecker {
       type,
       scope,
     );
+    return true;
   }
 
   /** The bounds of a FOR over an enumeration's numbers. */
@@ -15148,6 +15157,7 @@ export class TypeChecker {
       (this.elementaryTypes[from]?.sizeBits ?? 0) > (base.sizeBits ?? 64);
     if (
       this.wrapWarned.has(value) ||
+      this.forSteps.has(value) ||
       !(wider || isNarrowingConversion(base.name, from)) ||
       (constant !== undefined && (untyped || !wider)) ||
       this.valueFitsNarrowTarget(value, base.name)
@@ -29027,7 +29037,28 @@ export class TypeChecker {
 
       case "WhileStatement": {
         this.checkStrictTerminator(stmt);
-        if (stmt.forLoop !== undefined) this.checkForTarget(stmt, scope);
+        if (stmt.forLoop !== undefined) {
+          if (!this.checkForTarget(stmt, scope)) {
+            // The test and the step would repeat the error of the target
+            const { end, step } = stmt.forLoop;
+            this.resolveExprType(end, scope);
+            if (step !== undefined) this.resolveExprType(step, scope);
+            this.checkLoopBody(
+              stmt.body.filter(
+                (s) => s.kind !== "IfStatement" || s.forAdvance !== true,
+              ),
+              scope,
+            );
+            break;
+          }
+          const step = stmt.body.at(-1);
+          if (step?.kind === "IfStatement" && step.forAdvance === true) {
+            const store = step.thenStatements[0];
+            if (store?.kind === "AssignmentStatement") {
+              this.forSteps.add(store.value);
+            }
+          }
+        }
         const condType = this.resolveExprType(stmt.condition, scope);
         this.validateCondition(condType, stmt.condition);
         this.checkLoopBody(stmt.body, scope);
@@ -31896,6 +31927,13 @@ export class TypeChecker {
     }
 
     if (this.relaxedEnumConversion(targetType, valueType, value)) return;
+    if (
+      this.forSteps.has(value) &&
+      this.integerOrBitBase(targetType) !== undefined &&
+      this.integerOrBitBase(valueType) !== undefined
+    ) {
+      return;
+    }
 
     const structCopy = this.structBaseCopy(
       typeNameUtil(targetType),
@@ -51804,6 +51842,7 @@ export class TypeChecker {
     leftType: IECType,
     rightType: IECType,
   ): void {
+    if (this.forSteps.has(expr)) return;
     for (const [operand, type] of [
       [expr.left, leftType],
       [expr.right, rightType],
