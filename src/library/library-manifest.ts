@@ -312,6 +312,12 @@ export interface LibraryFBEntry {
   inputs: LibraryVarType[];
   /** The inputs whose declaration gives an initial value, possibly none. Absent in older archives, which do not tell. */
   initialInputs?: string[];
+  /**
+   * The upper-case names of the inputs declared R_EDGE or F_EDGE, and which:
+   * a block that extends this one computes them. Absent without any and in
+   * older archives.
+   */
+  edgeInputs?: Record<string, "R_EDGE" | "F_EDGE">;
   /** Output variables */
   outputs: LibraryVarType[];
   /** In-out variables */

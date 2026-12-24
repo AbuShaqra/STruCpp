@@ -14085,6 +14085,12 @@ export class TypeChecker {
 
   /** The `target + step` a FOR written out stores: like BY of a plain variable, any integer steps it. */
   private readonly forSteps = new WeakSet<Expression>();
+  /** The start of a FOR written out: an integer of any type, graded by {@link gradeForBound}. */
+  private readonly forStarts = new WeakSet<Expression>();
+  /** The start checked last, and what was reported before it. */
+  private lastForStart:
+    | { value: Expression; since: { errors: number; warnings: number } }
+    | undefined;
 
   /** `16#FFFF` into an INT: a based literal whose bit pattern fits the target's width. */
   private basedLiteralFitsWidth(
@@ -15023,6 +15029,86 @@ export class TypeChecker {
     return true;
   }
 
+  /** Warn of, or refuse, a start, end or step that is no integer the control variable of a FOR takes. */
+  private gradeForBound(
+    label: "start" | "end" | "step",
+    bound: Expression,
+    boundType: IECType,
+    ctrlType: IECType,
+  ): void {
+    const base = this.elementaryAliasBase(boundType);
+    const ctrlBase = this.integerOrBitBase(ctrlType);
+    const noInteger =
+      ctrlBase !== undefined &&
+      FOR_BOUND_REFUSED.has(typeNameUtil(base).toUpperCase());
+    if (
+      !noInteger &&
+      (label === "step" ||
+        this.isUntypedNumericLiteral(bound) ||
+        this.selectsIntegerConstants(bound) ||
+        this.untypedConstantFits(ctrlType, bound) ||
+        _isAssignable(
+          this.elementaryTypes[ctrlBase ?? ""] ?? ctrlType,
+          this.elementaryTypes[this.integerOrBitBase(boundType) ?? ""] ??
+            boundType,
+        ))
+    ) {
+      return;
+    }
+    const { startLine, startCol, file } = bound.sourceSpan;
+    const message = `FOR ${label} value type ${typeNameUtil(boundType)} is not compatible with control variable type ${typeNameUtil(ctrlType)}`;
+    if (noInteger && (this.strict || this.inOutErrors)) {
+      this.addError(message, startLine, startCol, file);
+    } else {
+      this.addWarning(message, startLine, startCol, file);
+    }
+  }
+
+  /** The comparisons with the end that the condition of a FOR written out holds. */
+  private forComparisons(condition: Expression): BinaryExpression[] {
+    if (condition.kind !== "BinaryExpression") return [];
+    if (condition.forDirection !== true) return [condition];
+    return condition.operator === "OR_ELSE"
+      ? [
+          ...this.forComparisons(condition.left),
+          ...this.forComparisons(condition.right),
+        ]
+      : this.forComparisons(condition.right);
+  }
+
+  /** The number of errors and warnings so far. */
+  private reportedSoFar(): { errors: number; warnings: number } {
+    return { errors: this.errors.length, warnings: this.warnings.length };
+  }
+
+  /**
+   * Grade the start or end of a FOR written out as that of a plain variable,
+   * unless the store or comparison it is part of was reported `since`.
+   */
+  private gradeWrittenBound(
+    label: "start" | "end",
+    bound: Expression,
+    ctrlType: IECType | undefined,
+    since: { errors: number; warnings: number },
+  ): void {
+    const { startLine, startCol, file } = bound.sourceSpan;
+    const reported = [
+      ...this.errors.slice(since.errors),
+      ...this.warnings.slice(since.warnings),
+    ].some(
+      (m) => m.line === startLine && m.column === startCol && m.file === file,
+    );
+    const boundType = bound.resolvedType;
+    if (
+      reported ||
+      ctrlType?.typeKind !== "elementary" ||
+      boundType?.typeKind !== "elementary"
+    ) {
+      return;
+    }
+    this.gradeForBound(label, bound, boundType, ctrlType);
+  }
+
   /** The bounds of a FOR over an enumeration's numbers. */
   private checkEnumFor(
     stmt: ForStatement,
@@ -15447,6 +15533,7 @@ export class TypeChecker {
     if (
       this.wrapWarned.has(value) ||
       this.forSteps.has(value) ||
+      this.forStarts.has(value) ||
       !(wider || isNarrowingConversion(base.name, from)) ||
       (constant !== undefined && (untyped || !wider)) ||
       this.valueFitsNarrowTarget(value, base.name)
@@ -28524,6 +28611,13 @@ export class TypeChecker {
     }
     switch (stmt.kind) {
       case "AssignmentStatement": {
+        if (stmt.forStart === true) {
+          this.forStarts.add(stmt.value);
+          this.lastForStart = {
+            value: stmt.value,
+            since: this.reportedSoFar(),
+          };
+        }
         if (
           stmt.permissiveForEnd === true &&
           !this.permissiveForEndIsVariable(stmt.target, scope)
@@ -29424,33 +29518,7 @@ export class TypeChecker {
             ) {
               continue;
             }
-            const base = this.elementaryAliasBase(boundType);
-            const ctrlBase = this.integerOrBitBase(ctrlType);
-            const noInteger =
-              ctrlBase !== undefined &&
-              FOR_BOUND_REFUSED.has(typeNameUtil(base).toUpperCase());
-            if (
-              !noInteger &&
-              (label === "step" ||
-                this.isUntypedNumericLiteral(bound) ||
-                this.selectsIntegerConstants(bound) ||
-                this.untypedConstantFits(ctrlType, bound) ||
-                _isAssignable(
-                  this.elementaryTypes[ctrlBase ?? ""] ?? ctrlType,
-                  this.elementaryTypes[
-                    this.integerOrBitBase(boundType) ?? ""
-                  ] ?? boundType,
-                ))
-            ) {
-              continue;
-            }
-            const { startLine, startCol, file } = bound.sourceSpan;
-            const message = `FOR ${label} value type ${typeNameUtil(boundType)} is not compatible with control variable type ${typeNameUtil(ctrlType)}`;
-            if (noInteger && (this.strict || this.inOutErrors)) {
-              this.addError(message, startLine, startCol, file);
-            } else {
-              this.addWarning(message, startLine, startCol, file);
-            }
+            this.gradeForBound(label, bound, boundType, ctrlType);
           }
           if (ctrlType && (level === "none" || level === "reference_to")) {
             this.warnEndlessFor(stmt, spelled, ctrlType, scope);
@@ -29464,6 +29532,10 @@ export class TypeChecker {
 
       case "WhileStatement": {
         this.checkStrictTerminator(stmt);
+        const comparisons =
+          stmt.forLoop !== undefined ? this.forComparisons(stmt.condition) : [];
+        const start = this.lastForStart;
+        const beforeCondition = this.reportedSoFar();
         if (stmt.forLoop !== undefined) {
           if (!this.checkForTarget(stmt, scope)) {
             // The test and the step would repeat the error of the target
@@ -29485,8 +29557,26 @@ export class TypeChecker {
               this.forSteps.add(store.value);
             }
           }
+          // The end is graded below, as that of a plain variable
+          for (const c of comparisons) this.mixedSignCompareReported.add(c);
         }
         const condType = this.resolveExprType(stmt.condition, scope);
+        const [compared] = comparisons;
+        if (
+          compared !== undefined &&
+          !this.isPointerValued(compared.left, scope)
+        ) {
+          const control = compared.left.resolvedType;
+          const { right } = compared;
+          const end =
+            right.kind === "ParenthesizedExpression" && right.made === "node"
+              ? right.expression
+              : right;
+          if (start !== undefined) {
+            this.gradeWrittenBound("start", start.value, control, start.since);
+          }
+          this.gradeWrittenBound("end", end, control, beforeCondition);
+        }
         this.validateCondition(condType, stmt.condition);
         this.checkLoopBody(stmt.body, scope);
         break;
@@ -32521,7 +32611,7 @@ export class TypeChecker {
 
     if (this.relaxedEnumConversion(targetType, valueType, value)) return;
     if (
-      this.forSteps.has(value) &&
+      (this.forSteps.has(value) || this.forStarts.has(value)) &&
       this.integerOrBitBase(targetType) !== undefined &&
       this.integerOrBitBase(valueType) !== undefined
     ) {

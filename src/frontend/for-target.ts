@@ -166,6 +166,7 @@ export function writeOutFor(
       made: "node",
       target,
       value: header.start,
+      forStart: true,
     },
     {
       kind: "WhileStatement",

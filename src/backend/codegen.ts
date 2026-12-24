@@ -17240,14 +17240,15 @@ export class CodeGenerator {
     }
   }
 
-  /** The indices `stmt` shares with another expression (TypedNode.computedOnce). */
+  /** The indices running code that `stmt` shares with another expression (TypedNode.computedOnce). */
   private computedOnceIn(stmt: Statement): Expression[] {
     if (stmt.kind !== "AssignmentStatement") return [];
     return [stmt.target, stmt.value].flatMap((e) => {
       const found: Expression[] = [];
       walkAST(e, (n) => {
-        if ((n as Expression).computedOnce !== undefined) {
-          found.push(n as Expression);
+        const node = n as Expression;
+        if (node.computedOnce !== undefined && this.runsCode(node)) {
+          found.push(node);
         }
       });
       return found;
@@ -17373,7 +17374,7 @@ export class CodeGenerator {
     this.emit(`${indent}{`);
     // The value of a chain runs before the indices of its targets
     const value = chain[0]!.setReset === undefined && chain[0]!.value;
-    if (value !== false && holdsCall(value)) {
+    if (value !== false && this.runsCode(value)) {
       take(value, `__asv_${this.tempVarCounter++}`);
     }
     for (const stmt of chain) {

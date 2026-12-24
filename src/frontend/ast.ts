@@ -50,7 +50,7 @@ export interface StatementLabel extends SourceSpan {
  * Base interface for typed AST nodes (after semantic analysis).
  */
 export interface TypedNode extends ASTNode {
-  /** An index with a call, written once but used by several expressions of this number: computed once. */
+  /** An index or a call written once but used by several expressions of this number: computed once. */
   computedOnce?: number;
   /** Set by the type checker on a POINTER TO read through a call or PROPERTY in a + / - chain. */
   pointerTerm?: true;
@@ -920,6 +920,8 @@ export interface AssignmentStatement extends ASTNode {
   readsTarget?: true;
   /** Desugared `FOR i := a TO endVar := value DO` end-variable initialization. */
   permissiveForEnd?: true;
+  /** The store of the start of a FOR written out (for-target.ts). */
+  forStart?: true;
   /** `SUPER^(x := v)`: the store gives the base's input, a VAR_INPUT CONSTANT too. */
   givesInput?: true;
   /** Set on TwinCAT `target S= value;` or `target R= value;`; needs feature set_reset_assignments. */
