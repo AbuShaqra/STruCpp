@@ -442,4 +442,23 @@ int main() { strucpp::Configuration_C c; c.P1.run(); std::cout << c.P1.R.get(); 
     // Arguments only the library's takes reach it
     expect(run("", "", "r[0] := LADD.ROUND(1, 2);", [lib])).toBe("9 0 0 0");
   });
+
+  it("AND, OR and XOR of different enumerations, called as functions", () => {
+    const types =
+      "TYPE EA : (A1 := 1, A2 := 2); EB : (B1 := 5, B2 := 6); ED : (d1 := 65536) DINT; END_TYPE";
+    expect(
+      run(
+        types,
+        "x : EA := EA.A1; y : EB := EB.B2; d : ED; i : INT := OR(EA.A1, EB.B2);",
+        "r[0] := OR(EA.A1, EB.B2) * 100 + AND(EA.A2, y) * 10 + XOR(x, EB.B1); r[1] := OR(x, y, 8) + i; r[2] := OR(x, d); r[3] := AND(OR(x, y), 3);",
+      ),
+    ).toBe("724 22 65537 3");
+    expect(
+      compile(main(types, "", "r[0] := OR(EA.A1, EB.B2);")).errors.map(
+        (e) => e.message,
+      ),
+    ).toContain(
+      "Operator 'OR' cannot be applied to the enumeration EA; convert it first, for example with TO_INT",
+    );
+  });
 });

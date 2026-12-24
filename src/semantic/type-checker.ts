@@ -12107,6 +12107,7 @@ export class TypeChecker {
   private relaxedEnumBitwiseCall(
     expr: FunctionCallExpression,
     nameUpper: string,
+    scope: Scope,
   ): IECType | null | undefined {
     if (!["AND", "OR", "XOR", "NOT"].includes(nameUpper)) return undefined;
     if (this.unboundStdFunctionCalls.has(expr)) return undefined;
@@ -12137,6 +12138,10 @@ export class TypeChecker {
     const numericOthers = defined.every(
       (t) => t.typeKind === "enum" || this.integerOrBitBase(t) !== undefined,
     );
+    if (!sameEnum && numericOthers) {
+      const mixed = this.bitwiseCallAsOperator(expr, nameUpper, args, scope);
+      if (mixed !== undefined) return mixed;
+    }
     if (!sameEnum || !numericOthers) {
       this.addError(
         enumOperatorMessage(nameUpper, first),
@@ -12164,6 +12169,42 @@ export class TypeChecker {
     if (baseName !== undefined) expr.enumResultBase = baseName.toUpperCase();
     expr.resolvedType = first;
     return first;
+  }
+
+  /**
+   * `OR(EA.A, EB.B)` of different enumerations (feature enum_conversions):
+   * built as `EA.A OR EB.B`, whose result type is returned. Undefined without
+   * the feature, or with EN or ENO, which the operator has no place for.
+   */
+  private bitwiseCallAsOperator(
+    expr: FunctionCallExpression,
+    operator: string,
+    args: readonly Argument[],
+    scope: Scope,
+  ): IECType | undefined {
+    if (
+      (operator !== "AND" && operator !== "OR" && operator !== "XOR") ||
+      !hasFeature(this.features, FEATURES.enum_conversions) ||
+      args.length !== expr.arguments.length
+    ) {
+      return undefined;
+    }
+    const binary = args
+      .map((a) => a.value)
+      .reduce(
+        (left, right): Expression => ({
+          kind: "BinaryExpression",
+          operator,
+          left,
+          right,
+          sourceSpan: expr.sourceSpan,
+        }),
+      ) as BinaryExpression;
+    const type = this.resolveExprType(binary, scope);
+    if (type === undefined) return undefined;
+    expr.comparisonOperator = binary;
+    expr.resolvedType = type;
+    return type;
   }
 
   /**
@@ -14060,7 +14101,11 @@ export class TypeChecker {
       ["AND", "OR", "XOR", "NOT"].includes(bitwiseCallName) &&
       this.isStandardFunctionCall(expr, scope)
     ) {
-      const relaxedEnum = this.relaxedEnumBitwiseCall(expr, bitwiseCallName);
+      const relaxedEnum = this.relaxedEnumBitwiseCall(
+        expr,
+        bitwiseCallName,
+        scope,
+      );
       if (relaxedEnum !== undefined) {
         if (relaxedEnum === null) return undefined;
         expr.resolvedType = relaxedEnum;
