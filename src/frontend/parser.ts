@@ -24,6 +24,7 @@ import {
   testWordsAsNames,
   unfinishedTestStatement,
 } from "./keyword-names.js";
+import { LazyLookaheadStrategy } from "./lookahead.js";
 import { misspelledKeyword } from "./misspelled-keywords.js";
 import { FEATURES, type FeatureDef } from "../dialect.js";
 import { acceptedWith } from "../semantic/feature-hints.js";
@@ -46,6 +47,9 @@ const NAME_TOKENS: ReadonlySet<TokenType> = new Set([
   tokens.Identifier,
   ...tokens.CONTEXTUAL_KEYWORDS,
 ]);
+
+/** The tokens an OR, OPTION or MANY looks ahead. */
+const MAX_LOOKAHEAD = 3;
 
 /** The error hooks of Chevrotain's parser that its type declarations leave out. */
 interface ErrorHooks {
@@ -75,7 +79,10 @@ export class STParser extends CstParser {
     const errorMessageProvider = resolveErrorMessageProvider();
     super(tokenVocabulary ?? tokens.allTokens, {
       recoveryEnabled: true,
-      maxLookahead: 3,
+      maxLookahead: MAX_LOOKAHEAD,
+      lookaheadStrategy: new LazyLookaheadStrategy({
+        maxLookahead: MAX_LOOKAHEAD,
+      }),
       skipValidations: !validateGrammar,
       ...(errorMessageProvider ? { errorMessageProvider } : {}),
     });
@@ -3161,8 +3168,18 @@ export class STParser extends CstParser {
     if (this.LA(0).tokenType !== tokens.Assign) return false;
     return (
       this.isSelfOrCallTargetAhead() ||
-      this.BACKTRACK(this.assignTargetTail).call(this)
+      (this.isAssignBeforeSemicolon() &&
+        this.BACKTRACK(this.assignTargetTail).call(this))
     );
+  }
+
+  /** A `:=` before the next `;`: without one no target follows, as none holds a `;`. */
+  private isAssignBeforeSemicolon(): boolean {
+    for (let i = 1; ; i++) {
+      const type = this.LA(i).tokenType;
+      if (type === tokens.Assign) return true;
+      if (type === tokens.Semicolon || type === EOF) return false;
+    }
   }
 
   /** `THIS^.a :=`, `SUPER.a :=`, `f.M().a :=`: a target the rule `variable` does not take. */
