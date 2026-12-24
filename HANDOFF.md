@@ -559,6 +559,10 @@ This file is the summary; that file is the detail.
     copied with a length check. Open: a parameter of a TYPE of an ARRAY[*] fails in g++ (package 2A has it), element lists written flat in 4 dimensions are refused.
   - **11B function checks:** conversions without a meaning, BOOL beside a number in MAX, a REAL selector and a third input of NE are errors; `**` chains go from the left;
     `NOT q => x` is taken. Open: `NOT q => x` needs a switch, off in the TwinCAT set (`Argument.negated`).
+  - **16C vendor forms:** new switches `chained_assignments`, `persistent_variables`, `address_words` (REF_LINK, `__XWORD`), `standard_parameter_names` and
+    `pou_header_semicolon`, on in the default and TwinCAT sets, off under `iec-3`; MEMCPY joins `memory_builtins`, enumeration arithmetic in a constant
+    `enum_integer_ops`. A `;` after a header with no declaration behind it is an empty statement and stays accepted under `iec-3` (Ed. 3 allows it). Open:
+    `INTERFACE I;` is a syntax error; `iec-standard-fb` does not compile with `--dialect iec-3` (its `CTU__WORD` names).
   - **5A messages:** wording, line numbers of IL errors, names as declared, a missing bundled library is named.
 - **`__NEW` needs its attribute in TwinCAT mode (2026-12-24, the user's decision, branch `fix/cloud-packages`, not merged):** feature `dynamic_creation_attribute`, on in
   `dialects/twincat3.json` only, a refusing switch: `__NEW` of a FUNCTION_BLOCK, STRUCT or UNION of the sources without `{attribute 'enable_dynamic_creation'}` on that

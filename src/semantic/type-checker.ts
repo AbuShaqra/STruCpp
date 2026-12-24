@@ -6471,6 +6471,22 @@ export class TypeChecker {
     return { fn, bound };
   }
 
+  /** One refusal per call of a vendor's standard function whose feature is off. */
+  private refuseVendorCall(
+    expr: FunctionCallExpression,
+    feature: FeatureDef,
+    name: string,
+  ): void {
+    if (this.vendorCallsRefused.has(expr)) return;
+    this.vendorCallsRefused.add(expr);
+    this.addError(
+      this.featureMessage(feature, name),
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
   /**
    * Memory builtins take addresses and byte counts: refuse a REFERENCE TO
    * value (it passes the referent's value, not its address) and non-address
@@ -6482,19 +6498,8 @@ export class TypeChecker {
   ): void {
     const builtin = this.memoryBuiltinBindings(expr, scope);
     if (builtin === undefined) return;
-    if (
-      builtin.fn !== "MEMCPY" &&
-      !hasFeature(this.features, FEATURES.memory_builtins)
-    ) {
-      if (!this.memoryFeatureReported.has(expr)) {
-        this.memoryFeatureReported.add(expr);
-        this.addError(
-          this.featureMessage(FEATURES.memory_builtins, builtin.fn),
-          expr.sourceSpan.startLine,
-          expr.sourceSpan.startCol,
-          expr.sourceSpan.file,
-        );
-      }
+    if (!hasFeature(this.features, FEATURES.memory_builtins)) {
+      this.refuseVendorCall(expr, FEATURES.memory_builtins, builtin.fn);
       return;
     }
     const { fn, bound } = builtin;
@@ -6647,12 +6652,7 @@ export class TypeChecker {
   ): void {
     const builtin = this.memoryBuiltinBindings(expr, scope);
     if (builtin === undefined) return;
-    if (
-      builtin.fn !== "MEMCPY" &&
-      !hasFeature(this.features, FEATURES.memory_builtins)
-    ) {
-      return;
-    }
+    if (!hasFeature(this.features, FEATURES.memory_builtins)) return;
     const { fn, bound } = builtin;
     if (fn !== "MEMCPY" && fn !== "MEMSET" && fn !== "MEMMOVE") return;
     const dest = bound.get(fn === "MEMCPY" ? "DEST" : "DESTADDR")?.value;
@@ -15235,6 +15235,13 @@ export class TypeChecker {
     this.refuseConstantAddressArgument(expr, scope);
     this.refusePropertyAddressArgument(expr, scope);
     this.validateMemoryBuiltinArguments(expr, scope);
+    if (
+      expr.functionName.toUpperCase() === "REF_LINK" &&
+      !hasFeature(this.features, FEATURES.address_words) &&
+      this.isStandardFunctionCall(expr, scope)
+    ) {
+      this.refuseVendorCall(expr, FEATURES.address_words, "REF_LINK");
+    }
     this.warnMemcpyOfFunctionBlock(expr, scope);
     // `MAX(2 ** 40 / 3, 1.0)`: a REAL compared value makes the others real
     const compared = this.realPowerOperands(expr);
@@ -41314,8 +41321,8 @@ export class TypeChecker {
 
   /** Indices already checked by refuseEnumIndex. */
   private checkedEnumIndices = new WeakSet<Expression>();
-  /** Memory built-in calls already refused with the feature off. */
-  private memoryFeatureReported = new WeakSet<FunctionCallExpression>();
+  /** Calls {@link refuseVendorCall} already refused. */
+  private vendorCallsRefused = new WeakSet<FunctionCallExpression>();
 
   /**
    * What `index` is where no ARRAY or string takes it: a REAL, BOOL, time,

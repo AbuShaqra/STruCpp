@@ -5834,6 +5834,12 @@ export class SemanticAnalyzer {
     this.addError(message, span.startLine, span.startCol, span.file);
   }
 
+  /** `__XWORD`, also what XWORD and PVOID are lowered to with platform_types. */
+  private requireAddressWord(span: SourceSpan): void {
+    if (hasFeature(this.features, FEATURES.platform_types)) return;
+    this.requireFeature(FEATURES.address_words, "__XWORD", span);
+  }
+
   /** `<construct> needs the feature <id>`, plus the loaded profiles that have it. */
   private featureMessage(feature: FeatureDef, construct: string): string {
     const dialect = this.options.dialect ?? this.testFileDialect;
@@ -9270,6 +9276,10 @@ export class SemanticAnalyzer {
     // A name the parser could not read (`ARRAY[0..2] OF ;`) is refused already.
     if (nameToCheck === "") return;
 
+    if (nameToCheck.toUpperCase() === "__XWORD") {
+      this.requireAddressWord(typeRef.sourceSpan);
+      return;
+    }
     // A platform type is lowered where its feature is on.
     if (
       !this.isKnownType(nameToCheck) &&
@@ -10771,6 +10781,7 @@ export class SemanticAnalyzer {
     } else if (!this.namesAType(upper)) {
       return false;
     }
+    if (upper === "__XWORD") this.requireAddressWord(arg.sourceSpan);
     arg.namesType = true;
     return true;
   }
@@ -12623,6 +12634,10 @@ export class SemanticAnalyzer {
     const parameterNameErrors = lowerTestFileParameterNames(
       testFile,
       sourceAst,
+      hasFeature(this.features, FEATURES.standard_parameter_names)
+        ? undefined
+        : (construct): string =>
+            this.featureMessage(FEATURES.standard_parameter_names, construct),
     );
     // The program's declarations have their C++ names by now
     if (sourceAst !== undefined) {
