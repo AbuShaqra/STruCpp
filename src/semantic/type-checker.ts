@@ -46923,7 +46923,7 @@ export class TypeChecker {
       }
       // A division of mixed signs is signed
       const base = dividesMixedSigns(e)
-        ? "DINT"
+        ? "LINT"
         : this.integerOrBitBase(e.resolvedType);
       if (base === undefined) return undefined;
       const width = SIGNED_BITS[base] ?? UNSIGNED_BITS[base];
@@ -47069,6 +47069,7 @@ export class TypeChecker {
   ): { unsigned: string; signed: string; at: Expression } | undefined {
     const nameOf = (e: Expression): string | undefined => {
       const t = e.resolvedType;
+      if (sameWidth && dividesMixedSigns(e)) return "LINT";
       if (t?.typeKind === "elementary") {
         return this.subrangeAsBase(typeNameUtil(t))?.toUpperCase();
       }
@@ -47253,6 +47254,11 @@ export class TypeChecker {
       delete expr.narrowUnsignedAs;
       return;
     }
+    if (this.joinsWideConstant(expr)) {
+      delete expr.narrowUnsignedAs;
+      expr.divideAs = "LINT";
+      return;
+    }
     this.markNarrowUnsigned(expr);
     if (this.markSignedUdint(expr)) return;
     if (expr.operator === "*") {
@@ -47289,6 +47295,40 @@ export class TypeChecker {
     this.reportMixedSignDivision(expr, `'${expr.operator}'`, pair);
   }
 
+  /** `d - 5000000000`: `+ - * /` or MOD of an integer and an untyped constant past its 32 bits, computed as LINT. */
+  private joinsWideConstant(expr: BinaryExpression): boolean {
+    return (
+      ["+", "-", "*", "/", "MOD"].includes(expr.operator) &&
+      (this.takesWideConstant(expr.left, expr.right) ||
+        this.takesWideConstant(expr.right, expr.left))
+    );
+  }
+
+  /**
+   * Whether `constant` is an untyped integer constant that a LINT holds, but
+   * not the 32 bits that arithmetic with `other` is computed in.
+   */
+  private takesWideConstant(constant: Expression, other: Expression): boolean {
+    const value = untypedIntegerConstant(constant)?.value;
+    if (
+      value === undefined ||
+      value > IEC_LINT_MAX ||
+      (value >= -2147483648n && value <= 2147483647n) ||
+      other.resolvedType === undefined ||
+      untypedIntegerConstant(other) !== undefined
+    ) {
+      return false;
+    }
+    const base = this.integerOrBitBase(other.resolvedType) ?? "";
+    if ((SIGNED_BITS[base] ?? UNSIGNED_BITS[base] ?? 64) > 32) return false;
+    // UDINT, and narrow unsigned types with unsigned_arithmetic, hold 32 unsigned bits
+    const unsigned =
+      UNSIGNED_BITS[base] === 32 ||
+      (UNSIGNED_BITS[base] !== undefined &&
+        hasFeature(this.features, FEATURES.unsigned_arithmetic));
+    return !unsigned || value < 0n || value > 4294967295n;
+  }
+
   /**
    * `+ - * /` and MOD of a UDINT or DWORD and a signed integer of up to 32
    * bits: 32 bits signed with the feature unsigned_arithmetic. An untyped
@@ -47305,6 +47345,7 @@ export class TypeChecker {
     let signed = false;
     let constant = false;
     for (const e of [expr.left, expr.right]) {
+      if (dividesMixedSigns(e)) return false;
       if (untypedIntegerConstant(e) !== undefined) {
         constant = true;
         continue;
@@ -47350,6 +47391,8 @@ export class TypeChecker {
       return;
     }
     const operands = [expr.left, expr.right];
+    // 64 bits already: `5000000000 - u - u2`
+    if (operands.some(dividesMixedSigns)) return;
     const marked = operands.map(isNarrowUnsigned);
     if (!marked.includes(true) && !["-", "*"].includes(expr.operator)) return;
     let variables = 0;
@@ -47397,6 +47440,7 @@ export class TypeChecker {
         signed ||= constant < 0n;
         continue;
       }
+      if (dividesMixedSigns(e)) return;
       const base = this.integerOrBitBase(t);
       if (base === undefined) return;
       const bits = SIGNED_BITS[base];
@@ -50078,8 +50122,9 @@ export class TypeChecker {
    */
   private markLabelNeverMatches(selector: Expression, label: CaseLabel): void {
     delete label.neverMatches;
-    const type =
-      selector.resolvedType && this.integerOrBitBase(selector.resolvedType);
+    const type = dividesMixedSigns(selector)
+      ? "LINT"
+      : selector.resolvedType && this.integerOrBitBase(selector.resolvedType);
     const value = exactIntegerValue(label.start);
     const literal = unparenthesized(label.start);
     if (
@@ -51413,9 +51458,14 @@ export class TypeChecker {
     const mixesReal =
       realLiteral &&
       (types.size === 0 ? integerLiteral : INTEGER_STORAGE[only] !== undefined);
+    const values = args.map((a) => a.value);
+    const widens = values.some((value) =>
+      values.some((other) => this.takesWideConstant(value, other)),
+    );
     if (
       !mixedDivision &&
       !mixesReal &&
+      !widens &&
       types.size < 2 &&
       !/^U?S?INT$/.test(only)
     ) {

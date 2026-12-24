@@ -2673,6 +2673,30 @@ export class CodeGenerator {
     return value;
   }
 
+  /** The wider of two results of {@link widenedPowerType}. */
+  private widerPowerType(
+    l: string | undefined,
+    r: string | undefined,
+  ): string | undefined {
+    if (l === "real" || r === "real") return "real";
+    if (l === undefined) return r;
+    if (r === undefined) return l;
+    return (INTEGER_BITS[r] ?? 0) > (INTEGER_BITS[l] ?? 0) ? r : l;
+  }
+
+  /** The arguments a standard selection, MOVE or ABS gives back in their own C++ type. */
+  private passedOperands(e: FunctionCallExpression): readonly Expression[] {
+    const name = e.functionName.toUpperCase();
+    if (name !== "MOVE" && name !== "ABS") {
+      return this.selectionOperands(e) ?? [];
+    }
+    return e.instance !== undefined ||
+      e.libraryFunction !== undefined ||
+      declarationNamed(this.ast?.functions, name) !== undefined
+      ? []
+      : stripEnEno(e.arguments).map((a) => a.value);
+  }
+
   private powerTypeCache = new WeakMap<Expression, string | null>();
 
   private widenedPowerTypeUncached(expr: Expression): string | undefined {
@@ -2695,15 +2719,18 @@ export class CodeGenerator {
         if (expr.divideAs !== undefined) return expr.divideAs;
         const l = this.widenedPowerType(expr.left);
         const r = this.widenedPowerType(expr.right);
-        if (l === "real" || r === "real") return "real";
-        if (l === undefined) return r;
-        if (r === undefined) return l;
-        return (INTEGER_BITS[r] ?? 0) > (INTEGER_BITS[l] ?? 0) ? r : l;
+        return this.widerPowerType(l, r);
       }
       case "FunctionCallExpression":
-        return expr.comparisonOperator !== undefined && dividesMixedSigns(expr)
-          ? "LINT"
-          : undefined;
+        if (expr.comparisonOperator !== undefined) {
+          return dividesMixedSigns(expr) ? "LINT" : undefined;
+        }
+        // `MAX(5000000000, d)` gives the widest of its operands
+        return this.passedOperands(expr)
+          .map((e) =>
+            this.isPastDintLiteral(e) ? "LINT" : this.widenedPowerType(e),
+          )
+          .reduce((l, r) => this.widerPowerType(l, r), undefined);
       default:
         return undefined;
     }
@@ -15682,7 +15709,7 @@ export class CodeGenerator {
     const switchLine = this.currentLine;
     // A label converts to the selector's type, as ST does; an unsigned
     // selector wraps a negative label instead of failing to narrow
-    const selectorType = this.baseTypeName(stmt.selector);
+    const selectorType = this.caseSelectorType(stmt.selector);
     const selector = this.sharedReadsOnce(stmt.selector);
     this.emit(
       `${indent}switch (${this.narrowSigned(stmt.selector, selector)}) {`,
@@ -15850,7 +15877,7 @@ export class CodeGenerator {
    * chain that compares the selector's number, as `switch` does.
    */
   private generateCaseAsNumberTests(stmt: CaseStatement, indent: string): void {
-    const selectorType = this.baseTypeName(stmt.selector);
+    const selectorType = this.caseSelectorType(stmt.selector);
     const number = /^(ULINT|LWORD|__XWORD)$/.test(selectorType ?? "")
       ? "ULINT_t"
       : "LINT_t";
@@ -15945,7 +15972,7 @@ export class CodeGenerator {
   private generateCaseAsComparisons(stmt: CaseStatement, indent: string): void {
     const sel = `__case_sel_${this.caseSelectorCounter++}`;
     // A negated typed label converts to the selector's type here too
-    const selectorType = this.baseTypeName(stmt.selector);
+    const selectorType = this.caseSelectorType(stmt.selector);
     const switchLine = this.currentLine;
     this.emit(
       `${indent}{ auto&& ${sel} = ${this.sharedReadsOnce(stmt.selector)};`,
@@ -16006,6 +16033,11 @@ export class CodeGenerator {
       closingLine,
       stmt.sourceSpan.endLine,
     );
+  }
+
+  /** The type a CASE selector is computed in: LINT for `5000000000 - d`. */
+  private caseSelectorType(selector: Expression): string | undefined {
+    return dividesMixedSigns(selector) ? "LINT" : this.baseTypeName(selector);
   }
 
   /** The codes of a CHAR or WCHAR literal range label, `'a'..'c'`. */

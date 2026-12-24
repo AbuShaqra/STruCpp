@@ -214,6 +214,76 @@ for (int i = 0; i < ${cases.length}; ++i) std::cout << +p.${shown}[i].get() << "
     });
   });
 
+  it.each(SETS)(
+    "a constant past DINT makes the whole a LINT, %s set",
+    (_, opts) => {
+      check(
+        "LINT",
+        [
+          ["5000000000 - d3 - d1", 4999999996],
+          ["d1 + 5000000000 - d3", 4999999998],
+          ["d1 + (5000000000 - d3)", 4999999998],
+          ["d1 * (5000000000 - d3)", 4999999997],
+          ["d1 + d3 * 5000000000", 15000000001],
+          ["5000000000 * i2 + d3", 10000000003],
+          ["d1 + 2147483648 + d3", 2147483652],
+          ["5000000000 / d1 - d3", 4999999997],
+          ["-(5000000000 - d3) - d1", -4999999998],
+          ["5000000000 + u5 - d3", 5000000002],
+          ["u5 - 5000000000 - u5", -5000000000],
+          ["5000000000 - d3 - ud5", 4999999992],
+          ["MAX(5000000000, d3) - d1", 4999999999],
+          ["SEL(TRUE, d3, 5000000000 - d3) - d1", 4999999996],
+          ["MOVE(5000000000 - d3) - d1", 4999999996],
+          ["ABS(d3 - 5000000000) - d3", 4999999994],
+          ["LIMIT(d3, 5000000000 - d3 - d1, 6000000000)", 4999999996],
+          ["ADD(5000000000, d3) - d1", 5000000002],
+          ["ADD(d3, d1, 5000000000)", 5000000004],
+          ["SUB(d3, 5000000000)", -4999999997],
+          ["MUL(5000000000, d3)", 15000000000],
+          ["DIV(5000000000, d3)", 1666666666],
+          ["MOD(5000000000, d3)", 2],
+          ["wide.f", 4999999996],
+          ["wideLocal", 4999999996],
+          ["d3 - 7 - d1", -5],
+        ],
+        opts,
+      );
+      check(
+        "BOOL",
+        [
+          ["5000000000 - d3 - d1 = 4999999996", 1],
+          ["5000000000 - d3 > u5", 1],
+        ],
+        opts,
+      );
+    },
+  );
+
+  it.each(SETS)(
+    "a CASE of such a LINT matches its label, %s set",
+    (_, opts) => {
+      const result = compile(
+        `PROGRAM Main
+VAR r : INT; d, e : DINT := 1; END_VAR
+CASE 5000000000 - d - e OF 4999999998: r := 1; ELSE r := 2; END_CASE;
+END_PROGRAM`,
+        opts,
+      );
+      expect(result.errors).toEqual([]);
+      const out = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: `computed_${count++}`,
+        mainCode: `#include <iostream>
+int main() { strucpp::Program_MAIN p; p.run(); std::cout << p.R.get(); }`,
+      });
+      expect(out.trim()).toBe("1");
+    },
+  );
+
   it("negates a whole bitwise argument, and subtracts a whole ULINT one", () => {
     check(
       "LINT",
