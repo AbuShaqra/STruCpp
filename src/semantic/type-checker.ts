@@ -39683,10 +39683,14 @@ export class TypeChecker {
 
   /** The canonical elementary type an alias or subrange named `name` holds; `name` for any other type. */
   private storedElementaryName(name: string): string {
-    const base = canonicalElementaryName(
-      this.subrangeBase(this.aliasBase(name)),
-    );
-    return this.elementaryTypes[base] !== undefined ? base : name.toUpperCase();
+    const elementary = this.elementaryAliasName(name);
+    const base = this.subrangeBase(this.aliasBase(name));
+    const kind = strictKind(base);
+    // A subrange of another type is refused itself
+    return this.elementaryTypes[elementary] === undefined &&
+      (kind === "int" || kind === "bit")
+      ? base
+      : elementary;
   }
 
   /** A library type's alias definition, when it records its base; undefined otherwise. */
@@ -52826,6 +52830,8 @@ export class TypeChecker {
   private checkEnArgument(args: readonly Argument[], scope: Scope): void {
     const en = args.find((a) => !a.isOutput && a.name?.toUpperCase() === "EN");
     if (en === undefined) return;
+    // Refused below, not warned about
+    this.boolNumbersWarned.add(unparenthesized(en.value));
     const reported = this.errors.length + this.warnings.length;
     this.checkArgumentValue("BOOL", en.value, scope);
     // A number is assignable to BOOL, but EN is a condition

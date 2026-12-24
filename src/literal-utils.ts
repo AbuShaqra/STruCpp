@@ -75,7 +75,7 @@ export function integerTypeRange(
 }
 
 /** The integer type of a bit string's range; any other name as it is. */
-const BIT_STRING_AS_INTEGER: Readonly<Record<string, string>> = {
+const BIT_STRING_AS_INTEGER: Readonly<Partial<Record<string, string>>> = {
   BYTE: "USINT",
   WORD: "UINT",
   DWORD: "UDINT",
