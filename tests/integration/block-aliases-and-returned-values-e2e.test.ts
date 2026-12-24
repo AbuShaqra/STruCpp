@@ -200,11 +200,11 @@ TYPE TS : STRUCT m : INT; END_STRUCT; EN : (ea, eb); END_TYPE
     ],
     [
       "i = p",
-      "Cannot compare IA with a pointer or an address; compare it with the instance",
+      "Cannot compare IA with a pointer or an address; compare it with another interface variable",
     ],
     [
       "p <> i",
-      "Cannot compare IA with a pointer or an address; compare it with the instance",
+      "Cannot compare IA with a pointer or an address; compare it with another interface variable",
     ],
   ])("%s", (condition, message) => {
     const declarations =

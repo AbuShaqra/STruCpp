@@ -29,7 +29,7 @@ interface Case {
 
 const CASES: Case[] = [
   {
-    title: "compares an interface with the instance it refers to",
+    title: "compares the instances two interface variables refer to",
     name: "oop_c1",
     features: [],
     source: `INTERFACE I_A
@@ -44,12 +44,12 @@ END_FUNCTION_BLOCK
 PROGRAM Main
 VAR
   fb : FB_A; fb2 : FB_A;
-  itf : I_A;
+  itf, one, two : I_A;
   b1, b2 : BOOL;
 END_VAR
-itf := fb;
-b1 := itf = fb;
-b2 := itf <> fb2;
+itf := fb; one := fb; two := fb2;
+b1 := itf = one;
+b2 := itf <> two;
 END_PROGRAM
 `,
     main: "Program_MAIN p; p.run(); std::cout << (int)p.B1 << (int)p.B2;",
