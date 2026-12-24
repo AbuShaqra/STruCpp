@@ -54,19 +54,26 @@ function writtenSign(step: Expression | undefined): 1 | -1 | undefined {
   return inner.value == 0 ? 1 : negative ? (sign === 1 ? -1 : 1) : sign;
 }
 
-/** The statements `FOR target := ...` stands for. */
+/**
+ * The statements `FOR target := ...` stands for. The target, the bounds and the
+ * step as written stand in them once each; the rest is marked as made.
+ */
 export function writeOutFor(
   header: ForHeader,
   target: VariableExpression,
 ): [Statement, WhileStatement] {
   const at = target.sourceSpan;
-  const copy = <T extends Expression>(e: T): T => structuredClone(e);
+  const copy = <T extends Expression>(e: T): T => ({
+    ...structuredClone(e),
+    made: "copy",
+  });
   const integer = (
     value: number,
     sourceSpan: SourceSpan,
   ): LiteralExpression => ({
     kind: "LiteralExpression",
     sourceSpan,
+    made: "copy",
     literalType: "INT",
     value,
     rawValue: String(value),
@@ -79,18 +86,22 @@ export function writeOutFor(
   ): BinaryExpression => ({
     kind: "BinaryExpression",
     sourceSpan,
+    made: "node",
     operator,
     left,
     right,
   });
-  const reaches = (operator: "<=" | ">="): BinaryExpression =>
-    binary(operator, copy(target), copy(header.end), header.end.sourceSpan);
+  const { end } = header;
+  const reaches = (
+    operator: "<=" | ">=",
+    limit: Expression,
+  ): BinaryExpression => binary(operator, copy(target), limit, end.sourceSpan);
 
   const { step } = header;
   const sign = writtenSign(step);
   let condition: BinaryExpression;
   if (sign !== undefined || step === undefined) {
-    condition = reaches(sign === -1 ? ">=" : "<=");
+    condition = reaches(sign === -1 ? ">=" : "<=", end);
   } else {
     const span = step.sourceSpan;
     condition = {
@@ -100,12 +111,12 @@ export function writeOutFor(
           ...binary(
             "AND_THEN",
             binary(">=", copy(step), integer(0, span), span),
-            reaches("<="),
+            reaches("<=", end),
             span,
           ),
           forDirection: true,
         },
-        reaches(">="),
+        reaches(">=", copy(end)),
         span,
       ),
       forDirection: true,
@@ -114,9 +125,11 @@ export function writeOutFor(
   const advance: IfStatement = {
     kind: "IfStatement",
     sourceSpan: header.sourceSpan,
+    made: "node",
     condition: {
       kind: "LiteralExpression",
       sourceSpan: header.sourceSpan,
+      made: "copy",
       literalType: "BOOL",
       value: true,
       rawValue: "TRUE",
@@ -125,11 +138,12 @@ export function writeOutFor(
       {
         kind: "AssignmentStatement",
         sourceSpan: at,
+        made: "node",
         target: copy(target),
         value: binary(
           "+",
           copy(target),
-          step === undefined ? integer(1, at) : copy(step),
+          step === undefined ? integer(1, at) : step,
           step?.sourceSpan ?? at,
         ),
       },
@@ -142,7 +156,8 @@ export function writeOutFor(
     {
       kind: "AssignmentStatement",
       sourceSpan: at,
-      target: copy(target),
+      made: "node",
+      target,
       value: header.start,
     },
     {
@@ -154,10 +169,10 @@ export function writeOutFor(
         ? { unterminated: header.unterminated }
         : {}),
       forLoop: {
-        target,
+        target: copy(target),
         start: copy(header.start),
-        end: header.end,
-        ...(step !== undefined ? { step } : {}),
+        end: copy(end),
+        ...(step !== undefined ? { step: copy(step) } : {}),
         ...(header.body.length === 0 && header.emptyStatementBody !== true
           ? { withoutBody: true as const }
           : {}),

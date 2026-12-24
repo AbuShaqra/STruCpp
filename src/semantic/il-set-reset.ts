@@ -102,6 +102,7 @@ function lowered(
     {
       kind: "FunctionCallStatement",
       sourceSpan: stmt.sourceSpan,
+      made: "copy",
       call: instanceCall(target),
     },
   ];

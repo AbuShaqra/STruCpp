@@ -2896,7 +2896,10 @@ export class ASTBuilder {
     let stored: Expression | undefined;
     for (let i = targets.length - 1; i >= 0; i--) {
       const target = targets[i]!();
-      const read = stored === undefined ? value : targets[i + 1]!();
+      const read =
+        stored === undefined
+          ? value
+          : { ...targets[i + 1]!(), made: "copy" as const };
       if (stored !== undefined) this.shareIndices(stored, read);
       out.push({
         kind: "AssignmentStatement",
@@ -2904,6 +2907,7 @@ export class ASTBuilder {
         target,
         value: read,
         chained: true,
+        ...(i > 0 ? { made: "node" as const } : {}),
         ...(stored !== undefined ? { readsTarget: true as const } : {}),
       });
       stored = target;
@@ -2960,6 +2964,7 @@ export class ASTBuilder {
     const bool = (b: boolean): LiteralExpression => ({
       kind: "LiteralExpression",
       sourceSpan: value.sourceSpan,
+      made: "copy",
       literalType: "BOOL",
       value: b,
       rawValue: b ? "TRUE" : "FALSE",
@@ -2999,6 +3004,7 @@ export class ASTBuilder {
             {
               kind: "IfStatement",
               sourceSpan,
+              made: "copy",
               condition: structuredClone(target),
               thenStatements: [],
               elsifClauses: [],
@@ -3007,7 +3013,14 @@ export class ASTBuilder {
           ]
         : call === undefined
           ? []
-          : [{ kind: "FunctionCallStatement", sourceSpan, call }],
+          : [
+              {
+                kind: "FunctionCallStatement",
+                sourceSpan,
+                made: "copy",
+                call,
+              },
+            ],
     };
   }
 
@@ -3023,13 +3036,14 @@ export class ASTBuilder {
         (operator.children as CstChildren).Identifier,
       )[0]?.image.toUpperCase() === "S";
     const sourceSpan = nodeToSourceSpan(node);
-    const read = buildTarget();
+    const read = { ...buildTarget(), made: "copy" as const };
     const target = buildTarget();
     this.shareIndices(target, read);
     const valueExpr: BinaryExpression = set
       ? {
           kind: "BinaryExpression",
           sourceSpan,
+          made: "node",
           operator: "OR",
           left: read,
           right: value,
@@ -3037,11 +3051,13 @@ export class ASTBuilder {
       : {
           kind: "BinaryExpression",
           sourceSpan,
+          made: "node",
           operator: "AND",
           left: read,
           right: {
             kind: "UnaryExpression",
             sourceSpan,
+            made: "node",
             operator: "NOT",
             // Code generation writes only the parentheses the tree holds
             operand: {
@@ -3216,7 +3232,8 @@ export class ASTBuilder {
       const init: AssignmentStatement = {
         kind: "AssignmentStatement",
         sourceSpan: endExpr.sourceSpan,
-        target: endExpr,
+        made: "node",
+        target: { ...structuredClone(endExpr), made: "copy" },
         value: endValue,
         permissiveForEnd: true,
       };
