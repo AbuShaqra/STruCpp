@@ -387,3 +387,77 @@ describe("a call result that is a copy", () => {
     ]);
   });
 });
+
+describe("what a call gives, in a declaration and through a copy", () => {
+  const program = (declared: string, body: string): string => `
+FUNCTION_BLOCK FX
+VAR_OUTPUT n : INT := 1; v : INT := 4; END_VAR
+PROPERTY PR : REFERENCE TO INT GET PR REF= n; END_GET END_PROPERTY
+METHOD Rf : REFERENCE TO FX Rf REF= THIS^; END_METHOD
+METHOD Vf : FX Vf := THIS^; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FK
+VAR x : FX; END_VAR
+PROPERTY PB : FX GET PB := x; END_GET END_PROPERTY
+PROPERTY PI2 : REFERENCE TO FX GET PI2 REF= x; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION FIO : INT VAR_IN_OUT x : INT; END_VAR x := x + 1; END_FUNCTION
+PROGRAM Main
+VAR k : FK; f : FX; q : REFERENCE TO INT; i, j : INT; p : POINTER TO INT; ${declared} END_VAR
+${body}
+END_PROGRAM`;
+  const errors = (declared: string, body: string): string[] =>
+    compile(program(declared, body), TWINCAT_PROFILE).errors.map(
+      (e) => e.message,
+    );
+
+  it.each(["k.PB.PR := 3;", "q REF= k.PB.PR;", "i := FIO(k.PB.PR);"])(
+    "refuses %s, whose reference leads into a copy",
+    (body) => {
+      expect(errors("", body)).toEqual([
+        expect.stringContaining("its getter returns a copy"),
+      ]);
+    },
+  );
+
+  it("takes the same through a REFERENCE TO, and reads the copy", () => {
+    expect(errors("", "k.PI2.PR := 3; q REF= k.PI2.PR; i := k.PB.PR;")).toEqual(
+      [],
+    );
+  });
+
+  it("refuses an initial REF= of another type or of a copy", () => {
+    expect(errors("r : REFERENCE TO DINT REF= f.Rf().v;", "")).toEqual([
+      "REFERENCE TO DINT cannot refer to an INT variable",
+    ]);
+    expect(errors("r : REFERENCE TO INT REF= f.Vf().v;", "")).toHaveLength(1);
+  });
+
+  it.skipIf(!hasGpp)("binds an initial REF= to a member behind a call", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-initial-ref-"));
+    try {
+      const result = compile(
+        program(
+          "r : REFERENCE TO INT REF= f.Rf().v;",
+          "i := r; r := 9; j := f.v;",
+        ),
+        { ...TWINCAT_PROFILE, headerFileName: "generated.hpp" },
+      );
+      expect(result.errors).toEqual([]);
+      const output = compileAndRunStandalone({
+        tempDir: dir,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        pchPath: createPCH(dir),
+        testName: "initial_ref",
+        mainCode: `#include "generated.hpp"
+#include <iostream>
+int main() { static strucpp::Program_MAIN m; m.run(); std::cout << m.I.get() << " " << m.J.get(); }
+`,
+      });
+      expect(output.trim()).toBe("4 9");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

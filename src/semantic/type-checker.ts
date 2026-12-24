@@ -22559,7 +22559,7 @@ export class TypeChecker {
           }
           current = prop;
         } else if (kind === "reference_to") {
-          if (!rebinding || !last) inCopy = false;
+          // The getter runs on the instance: on a copy it refers into the copy
           current = shape === undefined ? prop : afterReference(shape);
         } else {
           if (address && last) {
@@ -26598,6 +26598,23 @@ export class TypeChecker {
     const source = value.operand;
     if (source.kind !== "VariableExpression") {
       if (this.errors.length > errorsBefore) return;
+      // `f.Rf().v`: the walk of REF()'s operand refused a copy
+      if (
+        source.kind === "CallResultAccessExpression" &&
+        this.reachesResultTarget(source, scope)
+      ) {
+        const to = referenceShapeOf(decl.type);
+        const from = this.resultReferenceShape(source, scope);
+        const unlike =
+          to !== undefined && from !== undefined
+            ? this.referenceBindingMismatch(to, from, source)
+            : undefined;
+        if (unlike !== undefined) {
+          const { startLine, startCol, file } = source.sourceSpan;
+          this.addError(unlike, startLine, startCol, file);
+        }
+        return;
+      }
       this.addError(
         `REFERENCE TO '${decl.names[0] ?? ""}' must be bound to a variable, not an expression`,
         source.sourceSpan.startLine,
