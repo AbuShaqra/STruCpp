@@ -388,16 +388,8 @@ export function repeatedInterfaceProblems(
 ): OopProblem[] {
   const [names, clause, what] =
     owner.kind === "InterfaceDeclaration"
-      ? [
-          (owner as InterfaceDeclaration).extends,
-          "EXTENDS",
-          `INTERFACE '${owner.name}'`,
-        ]
-      : [
-          (owner as FunctionBlockDeclaration).implements,
-          "IMPLEMENTS",
-          `FUNCTION_BLOCK '${owner.name}'`,
-        ];
+      ? [owner.extends, "EXTENDS", `INTERFACE '${owner.name}'`]
+      : [owner.implements, "IMPLEMENTS", `FUNCTION_BLOCK '${owner.name}'`];
   const seen = new Set<InterfaceDeclaration | string>();
   const problems: OopProblem[] = [];
   for (const name of names ?? []) {
@@ -480,7 +472,7 @@ export function baseBodyCallProblems(
   const step = (stmt: Statement, calls: number): Calls => {
     switch (stmt.kind) {
       case "FunctionCallStatement": {
-        const { call } = stmt as FunctionCallStatement;
+        const { call } = stmt;
         if (call.kind !== "FunctionCallExpression" || !isBaseBodyCall(call)) {
           return calls;
         }
@@ -495,7 +487,7 @@ export function baseBodyCallProblems(
         return calls + 1;
       }
       case "IfStatement": {
-        const s = stmt as IfStatement;
+        const s = stmt;
         return most([
           run(s.thenStatements, calls),
           ...s.elsifClauses.map((c) => run(c.statements, calls)),
@@ -503,7 +495,7 @@ export function baseBodyCallProblems(
         ]);
       }
       case "CaseStatement": {
-        const s = stmt as CaseStatement;
+        const s = stmt;
         return most([
           ...s.cases.map((c) => run(c.statements, calls)),
           run(s.elseStatements, calls),
@@ -512,10 +504,7 @@ export function baseBodyCallProblems(
       case "ForStatement":
       case "WhileStatement":
       case "RepeatStatement": {
-        const { body } = stmt as
-          | ForStatement
-          | WhileStatement
-          | RepeatStatement;
+        const { body } = stmt;
         for (const inner of body) {
           walkAST(inner, (node) => {
             if (
