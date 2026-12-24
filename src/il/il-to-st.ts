@@ -294,6 +294,11 @@ function isLiteral(operand: string): boolean {
   );
 }
 
+/** Whether finding the variable `target` names reads an index or a pointer, or makes a call. */
+function isFoundAtRunTime(target: string): boolean {
+  return /[[^(]/.test(target.replace(/\[[\s\d,]*\]/g, ""));
+}
+
 /** The accumulator held by the temporary `name`. */
 function temporary(name: string): Accumulator {
   return { text: name, stable: true, depth: 0, length: 0 };
@@ -571,6 +576,11 @@ class BlockConverter {
       return;
     }
 
+    // ST finds the target of an assignment before it calculates the value
+    if (isFoundAtRunTime(operand) && !/^(?:[SR]|CALCN?)$/.test(op)) {
+      this.settleDeferred();
+      this.accumulator = this.settled(this.accumulator!);
+    }
     this.emit(index, (held) => {
       switch (op) {
         case "ST":
