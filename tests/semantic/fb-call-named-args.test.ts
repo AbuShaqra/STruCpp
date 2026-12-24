@@ -142,9 +142,7 @@ VAR f : FB_M; END_VAR
       it(`${name} (${mode.name})`, () => {
         expect(
           messages(`${FB}f(${name} := 1);\nEND_PROGRAM\n`, mode.options),
-        ).toEqual([
-          `${line}:3 FB_M has no input or output named ${name}`,
-        ]);
+        ).toEqual([`${line}:3 FB_M has no input or output named ${name}`]);
       });
     }
   }
