@@ -113,9 +113,34 @@ const NOT_CASES: Case[] = [
   },
 ];
 
-const CASES: Case[] = [...NOT_CASES];
+/** Operands with a sign inside a literal or beside one. */
+const LITERAL_CASES: Case[] = [
+  {
+    name: "a typed or based literal before a minus",
+    vars: "a : INT := 10; r : INT; q : INT; m : INT; h : INT; e : INT; n : INT;",
+    body: "LD a\nSUB INT#5-3\nST r\nLD a\nMUL DINT#5-3\nST q\nLD a\nSUB INT#16#5-3\nST m\nLD 100\nSUB 16#1E-5\nST h\nLD a\nSUB INT#-5\nST e\nLD a\nSUB INT#-5-3\nST n",
+    want: { r: 8, q: 20, m: 8, h: 75, e: 15, n: 18 },
+  },
+  {
+    name: "a loaded literal minus a variable changed before it is used",
+    vars: "k : INT := 3; r : INT;",
+    body: "LD INT#5-k\nCAL cl(CLK := FALSE, z => k)\nST r",
+    want: { r: 2 },
+  },
+  {
+    name: "exponents and dates",
+    vars: "x : REAL := 1.0; r : REAL; b : BOOL;",
+    body: "LD x\nMUL REAL#1.5E+1\nSUB 5E-1\nST r\nLD D#2020-01-03\nGT D#2020-01-02\nST b",
+    want: { r: 14.5, b: 1 },
+  },
+];
 
-const DECLARATIONS = `TYPE Wo : WORD; END_TYPE
+const CASES: Case[] = [...NOT_CASES, ...LITERAL_CASES];
+
+const DECLARATIONS = `FUNCTION_BLOCK Cl VAR_INPUT CLK : BOOL; END_VAR VAR_OUTPUT q : INT; z : INT; END_VAR
+IF CLK THEN q := q + 1; END_IF; z := 100;
+END_FUNCTION_BLOCK
+TYPE Wo : WORD; END_TYPE
 TYPE Rec : STRUCT w : WORD := 16#1234; d : WORD := SHL(WORD#16#1234 AND NOT 255, 1); END_STRUCT; END_TYPE
 VAR_GLOBAL Gw : WORD := SHL(WORD#16#1234 AND NOT 255, 1); END_VAR
 `;
@@ -145,7 +170,7 @@ describe.skipIf(!hasGpp)("values", () => {
       const source = `${DECLARATIONS}${name === "iec-3" ? "" : VENDOR}${cases
         .map(
           (c, i) =>
-            `PROGRAM P${i}\nVAR ${c.vars} END_VAR\n${c.body}\nEND_PROGRAM\n`,
+            `PROGRAM P${i}\nVAR cl : Cl; ${c.vars} END_VAR\n${c.body}\nEND_PROGRAM\n`,
         )
         .join("")}`;
       const result = compile(source, {

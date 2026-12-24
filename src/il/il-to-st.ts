@@ -244,14 +244,30 @@ function changesAccumulator(elem: ILElement): boolean {
   );
 }
 
-/** `operand` is one value or access, which no operator beside it can split. */
-function isSingleTerm(operand: string): boolean {
-  let rest = operand
+/** `D#2020-01-02`, `DT#2020-01-02-12:30:00`: the only literals with a `-` between digits. */
+const DATE_LITERAL =
+  /\b(?:L?DATE_AND_TIME|L?DATE|L?DT|L?D)#\d+-\d+-\d+(?:-\d[\w.:]*)?/gi;
+
+/** `1.5E-3`, `REAL#1E-3`; the `1E` of `16#1E-3` is no number of its own. */
+const EXPONENT_LITERAL =
+  /(?<![\w#.])(?:L?REAL#[-+]?|[A-Z_]\w*#[-+]?(?=\d[\d_]*\.))?\d[\d_]*(?:\.\d[\d_]*)?E[-+]?\d+/gi;
+
+/** `INT#-5`, `T#1h2m`, `WORD#16#FF`. */
+const TYPED_LITERAL = /\b[A-Z_]\w*#[-+]?(?:\d+#)?[\w.:]+/gi;
+
+/** `operand` with a name in the place of each literal that can hold a sign. */
+function withoutSignedLiterals(operand: string): string {
+  return operand
     .replace(/\$./g, "")
     .replace(/'[^']*'|"[^"]*"/g, "x")
-    // Date, time and typed literals and exponents hold signs of their own
-    .replace(/\b[A-Za-z_]\w*#[-+]?[\w.:]+(?:-\d[\w.:]*)*/g, "x")
-    .replace(/\b\d[\d_]*(?:\.\d[\d_]*)?[eE][-+]?\d+/g, "x");
+    .replace(DATE_LITERAL, "x")
+    .replace(EXPONENT_LITERAL, "x")
+    .replace(TYPED_LITERAL, "x");
+}
+
+/** `operand` is one value or access, which no operator beside it can split. */
+function isSingleTerm(operand: string): boolean {
+  let rest = withoutSignedLiterals(operand);
   for (let before = ""; before !== rest; ) {
     before = rest;
     rest = rest.replace(/\([^()[\]]*\)|\[[^()[\]]*\]/g, "");
@@ -261,8 +277,12 @@ function isSingleTerm(operand: string): boolean {
 
 /** `operand` is a literal, the same at every reading. */
 function isLiteral(operand: string): boolean {
-  return /^(?:[-+]?\d[\w.]*(?:(?<=[eE])[-+]\d+)?|TRUE|FALSE|NULL|'[^']*'|"[^"]*"|[A-Za-z_]\w*#[-+]?[\w.:-]+|[A-Za-z_]\w*#'[^']*'|\d+#[0-9A-Fa-f_]+)$/i.test(
-    operand,
+  return (
+    /^(?:[-+]?\d[\d_]*(?:\.[\d_]+)?|TRUE|FALSE|NULL|\d+#[0-9A-F_]+)$/i.test(
+      operand,
+    ) ||
+    (/^(?:[-+]?\d|['"]|[A-Z_]\w*#)/i.test(operand) &&
+      /^[-+]?x$/.test(withoutSignedLiterals(operand)))
   );
 }
 
