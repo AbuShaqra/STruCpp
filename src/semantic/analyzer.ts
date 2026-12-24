@@ -254,7 +254,11 @@ import {
   varBlockNames,
   type DeclaredName,
 } from "./iec3-rules.js";
-import { baseBodyCallProblems, type OopProblem } from "./oop-rules.js";
+import {
+  baseBodyCallProblems,
+  interfaceAccessProblems,
+  type OopProblem,
+} from "./oop-rules.js";
 import {
   POU_OPERATORS,
   lowerTestPouOperators,
@@ -6010,7 +6014,10 @@ export class SemanticAnalyzer {
 
       this.checkPropertyModifiers(fb, fbMap);
       this.checkAbstractMembersProvided(fb, fbMap);
-      this.reportOopProblems(baseBodyCallProblems(fb));
+      this.reportOopProblems([
+        ...baseBodyCallProblems(fb),
+        ...interfaceAccessProblems(fb, ifaceDecls),
+      ]);
 
       // ABSTRACT method in non-abstract FB is an error
       for (const method of fb.methods) {

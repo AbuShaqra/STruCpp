@@ -228,3 +228,54 @@ ${main("y : FB;")}`;
     ]);
   });
 });
+
+describe.each(ALL)("a member an INTERFACE declares (%s)", (_name, options) => {
+  const source = (access: string, itf = "I"): string => `
+INTERFACE I
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+INTERFACE J EXTENDS I
+END_INTERFACE
+FUNCTION_BLOCK FA IMPLEMENTS ${itf}
+METHOD ${access} M : INT
+M := 1;
+END_METHOD
+METHOD ${access} Other : INT
+Other := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+${main("y : FA; q : I; r : INT;", "q := y; r := q.M();")}`;
+
+  it.each(["PRIVATE", "PROTECTED"])("is not %s", (access) => {
+    const message = `Method 'M' of FUNCTION_BLOCK 'FA' is ${access}, but INTERFACE 'I' declares it, whose members are PUBLIC`;
+    expect(errorsOf(source(access), options)).toEqual([message]);
+    expect(errorsOf(source(access, "J"), options)).toEqual([message]);
+  });
+
+  it("is PUBLIC", () => {
+    expect(errorsOf(source("PUBLIC"), options)).toEqual([]);
+  });
+});
+
+it("refuses a PRIVATE PROPERTY for an INTERFACE's", () => {
+  const source = (access: string): string => `
+INTERFACE I
+PROPERTY P : INT
+GET
+END_GET
+END_PROPERTY
+END_INTERFACE
+FUNCTION_BLOCK FA IMPLEMENTS I
+PROPERTY ${access} P : INT
+GET
+P := 1;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+${main("y : FA;")}`;
+  expect(errorsOf(source("PRIVATE"), TC)).toEqual([
+    "Property 'P' of FUNCTION_BLOCK 'FA' is PRIVATE, but INTERFACE 'I' declares it, whose members are PUBLIC",
+  ]);
+  expect(errorsOf(source("PUBLIC"), TC)).toEqual([]);
+});

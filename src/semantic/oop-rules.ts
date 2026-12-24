@@ -12,6 +12,9 @@ import type {
   FunctionCallExpression,
   FunctionCallStatement,
   IfStatement,
+  InterfaceDeclaration,
+  MethodDeclaration,
+  PropertyDeclaration,
   RepeatStatement,
   Statement,
   WhileStatement,
@@ -31,6 +34,67 @@ const error = (message: string, span: SourceSpan): OopProblem => ({
   span,
   severity: "error",
 });
+
+const warning = (message: string, span: SourceSpan): OopProblem => ({
+  message,
+  span,
+  severity: "warning",
+});
+
+/** The METHODs written in `fb`: no ACTION and no accessor. */
+function ownMethods(fb: FunctionBlockDeclaration): MethodDeclaration[] {
+  return fb.methods.filter(
+    (m) => m.fromAction !== true && m.fromAccessor !== true,
+  );
+}
+
+const kindOf = (member: MethodDeclaration | PropertyDeclaration): string =>
+  member.kind === "MethodDeclaration" ? "Method" : "Property";
+
+/** The interfaces `names` give, with the ones they extend, each once. */
+function interfacesOf(
+  names: readonly string[],
+  declared: ReadonlyMap<string, InterfaceDeclaration>,
+): Set<InterfaceDeclaration> {
+  const found = new Set<InterfaceDeclaration>();
+  const add = (name: string): void => {
+    const iface = declared.get(name.toUpperCase());
+    if (iface === undefined || found.has(iface)) return;
+    found.add(iface);
+    for (const base of iface.extends ?? []) add(base);
+  };
+  for (const name of names) add(name);
+  return found;
+}
+
+/** The members of an INTERFACE are PUBLIC, and so are the ones a block gives for them. */
+export function interfaceAccessProblems(
+  fb: FunctionBlockDeclaration,
+  interfaces: ReadonlyMap<string, InterfaceDeclaration>,
+): OopProblem[] {
+  const problems: OopProblem[] = [];
+  for (const iface of interfacesOf(fb.implements ?? [], interfaces)) {
+    for (const [own, required] of [
+      [ownMethods(fb), iface.methods],
+      [fb.properties, iface.properties],
+    ] as const) {
+      const names = new Set(required.map((m) => m.name.toUpperCase()));
+      for (const member of own) {
+        if (member.visibility === "PUBLIC") continue;
+        if (member.name === "" || !names.has(member.name.toUpperCase())) {
+          continue;
+        }
+        problems.push(
+          error(
+            `${kindOf(member)} '${member.name}' of FUNCTION_BLOCK '${fb.name}' is ${member.visibility}, but INTERFACE '${iface.name}' declares it, whose members are PUBLIC`,
+            member.sourceSpan,
+          ),
+        );
+      }
+    }
+  }
+  return problems;
+}
 
 /** `SUPER()`; the vendor form `SUPER^()` is not held to the standard's rule. */
 function isBaseBodyCall(call: FunctionCallExpression): boolean {
