@@ -130,7 +130,7 @@ describe("Test Main Generator", () => {
         `strucpp::strucpp_set_current_task("TEST 'Counter increments'");`,
       );
       // Should use Program_Counter for the variable type
-      expect(code).toContain("Program_Counter uut;");
+      expect(code).toContain("Program_Counter& uut = *__own_uut;");
       // Should generate runner with test name
       expect(code).toContain('"Counter increments"');
       // Should register the test
@@ -346,7 +346,7 @@ describe("Test Main Generator", () => {
         pous: [programPOU("MyProg")],
       });
 
-      expect(code).toContain("Program_MyProg uut;");
+      expect(code).toContain("Program_MyProg& uut = *__own_uut;");
     });
 
     it("should map FB types to bare class names", () => {
@@ -393,7 +393,7 @@ describe("Test Main Generator", () => {
         ],
       });
 
-      expect(code).toContain("TON timer;");
+      expect(code).toContain("TON& timer = *__own_timer;");
     });
   });
 
@@ -558,7 +558,7 @@ describe("Test Main Generator", () => {
       });
 
       // Should use bare MyStruct (not IEC_MyStruct)
-      expect(code).toContain("MyStruct pt;");
+      expect(code).toContain("MyStruct& pt = *__own_pt;");
       expect(code).not.toContain("IEC_MyStruct");
     });
   });
@@ -942,9 +942,9 @@ describe("declaration initializers in a TEST var block", () => {
       `TEST 'local'\n  VAR p : Point := (x := 1.5); END_VAR\n  ASSERT_TRUE(TRUE);\nEND_TEST\n`,
     );
     expect(code).toContain(
-      "POINT P = strucpp::iec_struct_init<POINT>([](auto& v0) { v0.X = 1.5; });",
+      "new POINT([&]() -> POINT { return strucpp::iec_struct_init<POINT>([](auto& v0) { v0.X = 1.5; }); }())",
     );
-    expect(code).not.toContain("POINT P = {};");
+    expect(code).not.toContain("new POINT{}");
   });
 
   it("still emits an ordinary scalar initializer unchanged", () => {
@@ -1085,7 +1085,7 @@ describe("SETUP declarations of FB instances", () => {
       fbInit: true,
     });
     expect(code).toMatch(
-      /COUNTER LC;\n\s*IEC_INT B = 9;\n\s*LC\.COUNTER::FB_INIT\(false, false, B\);/,
+      /COUNTER& LC = \*__own_LC;\n\s*IEC_INT B = 9;\n\s*LC\.COUNTER::FB_INIT\(false, false, B\);/,
     );
   });
 });

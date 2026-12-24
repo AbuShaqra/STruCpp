@@ -37,6 +37,7 @@ import {
   sourceNamesOverLibraryEnums,
   withLibraryEnumMembers,
 } from "../semantic/type-utils.js";
+import { lookupBaseType } from "../semantic/iec-types-data.js";
 import { FbExitPlan } from "../semantic/fb-exit.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { walkAST } from "../ast-utils.js";
@@ -484,6 +485,22 @@ export class TestCodeGenerator extends CodeGenerator {
   /** What starts a variable declared without an initial value: a raw C++ value type has none. */
   uninitializedStart(type: TypeReference): string {
     return this.scalarTypeInit(type);
+  }
+
+  /** Whether `type` may be an ARRAY, a STRUCT, a block or a PROGRAM: it is not elementary, a reference or an INTERFACE. */
+  holdsMembers(type: TypeReference): boolean {
+    if (
+      (type.referenceKind ?? "none") !== "none" ||
+      (type.referenceChain?.length ?? 0) > 0
+    ) {
+      return false;
+    }
+    if (type.arrayDimensions !== undefined) return true;
+    const base = this.comparedAliasBase(type.name);
+    return (
+      lookupBaseType(base) === undefined &&
+      !this.knownInterfaceTypes.has(base.toUpperCase())
+    );
   }
 
   /** The C++ name a SETUP member is declared under. */
