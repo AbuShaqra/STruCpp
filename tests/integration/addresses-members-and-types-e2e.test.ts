@@ -420,3 +420,55 @@ q : RI := REF(s1[1].x); n : REF_TO INT := NULL; b2 : REF_TO B := ADR(b1);`,
     expect(run(source)).toBe("112");
   });
 });
+
+describe("a METHOD for an INTERFACE's, by the section of its parameters", () => {
+  const block = (section: string, value = "a := 5;"): string =>
+    `METHOD PUBLIC M ${section} a : INT; END_VAR ${value} END_METHOD`;
+  const itf = (section: string, name = "I", bases = ""): string =>
+    `INTERFACE ${name}${bases} METHOD M ${section} a : INT; END_VAR END_METHOD END_INTERFACE`;
+  const text = (a: string, b: string): string =>
+    `Method 'M' of FUNCTION_BLOCK 'F' does not match interface 'I': parameter 1 'a' is ${a}, the interface's 'a' is ${b}`;
+  it.each([
+    ["VAR_OUTPUT", "VAR_IN_OUT"],
+    ["VAR_IN_OUT", "VAR_OUTPUT"],
+  ])("is refused with %s for %s", (own, required) => {
+    const direct = program(
+      "f1 : F;",
+      "",
+      `${itf(required)} FUNCTION_BLOCK F IMPLEMENTS I ${block(own)} END_FUNCTION_BLOCK`,
+    );
+    const inherited = program(
+      "f1 : F;",
+      "",
+      `${itf(required)} FUNCTION_BLOCK B ${block(own)} END_FUNCTION_BLOCK
+FUNCTION_BLOCK F EXTENDS B IMPLEMENTS I END_FUNCTION_BLOCK`,
+    );
+    for (const set of ["default", "iec-3", "twincat"] as const) {
+      expect(errorsOf(direct, set)).toBe(text(own, required));
+      expect(errorsOf(inherited, set)).toBe(text(own, required));
+    }
+  });
+
+  it("is refused for a library's INTERFACE and between two INTERFACEs", () => {
+    const lib = library("ItfLib", itf("VAR_IN_OUT"), "default");
+    const source = program(
+      "",
+      "",
+      `FUNCTION_BLOCK F IMPLEMENTS I ${block("VAR_OUTPUT")} END_FUNCTION_BLOCK`,
+    );
+    expect(errorsOf(source, "default", [lib])).toBe(
+      text("VAR_OUTPUT", "VAR_IN_OUT"),
+    );
+    expect(
+      errorsOf(
+        program(
+          "",
+          "",
+          `${itf("VAR_IN_OUT")} ${itf("VAR_OUTPUT", "J", " EXTENDS I")}`,
+        ),
+      ),
+    ).toBe(
+      "Method 'M' of INTERFACE 'J' does not match the one of its base 'I': parameter 1 'a' is VAR_OUTPUT, the other's 'a' is VAR_IN_OUT",
+    );
+  });
+});

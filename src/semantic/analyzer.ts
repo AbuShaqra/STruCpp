@@ -6695,7 +6695,7 @@ export class SemanticAnalyzer {
     for (const [i, a] of own.entries()) {
       const b = want[i]!;
       const byRef = a.blockType !== "VAR_INPUT";
-      if (byRef !== (b.blockType !== "VAR_INPUT")) {
+      if (a.blockType !== b.blockType) {
         return {
           detail: `parameter ${i + 1} '${a.name}' is ${a.blockType}, ${other}'s '${b.name}' is ${b.blockType}`,
           parameter: i,
