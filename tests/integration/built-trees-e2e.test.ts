@@ -42,6 +42,71 @@ const compiled = (
   });
 };
 
+describe("the start and end of a FOR over a member", () => {
+  /** The messages of `FOR <target> := <header>`, errors as `E: ...`. */
+  const graded = (
+    type: string,
+    target: string,
+    header: string,
+    strict: boolean,
+  ): string[] => {
+    const r = compile(
+      `TYPE SR : USINT(0..10); AL : USINT; S : STRUCT u : ${type}; END_STRUCT END_TYPE
+PROGRAM Main
+VAR s1 : S; v : ${type}; a : ARRAY[0..1] OF ${type}; i : INT; d : DINT; w : WORD; r : REAL; n : INT; END_VAR
+FOR ${target} := ${header} DO n := n; END_FOR
+END_PROGRAM
+`,
+      { features: [...twincat], strict },
+    );
+    return [
+      ...r.errors.map((e) => `E: ${e.message}`),
+      ...r.warnings.map((e) => `W: ${e.message}`),
+    ];
+  };
+
+  it.each(
+    ["USINT", "UDINT", "SR", "AL"].flatMap((type) =>
+      ["i TO 3", "d TO 3", "w TO 3", "1 TO i", "1 TO d", "1 TO d + 1"].flatMap(
+        (header) => [
+          [type, header, false] as const,
+          [type, header, true] as const,
+        ],
+      ),
+    ),
+  )(
+    "are graded as those of a plain %s: %s, strict %s",
+    (type, header, strict) => {
+      const plain = graded(type, "v", header, strict);
+      expect(graded(type, "s1.u", header, strict)).toEqual(plain);
+      expect(graded(type, "a[1]", header, strict)).toEqual(plain);
+      // A WORD is no wider than a UDINT
+      expect(plain).toHaveLength(
+        type === "UDINT" && header === "w TO 3" ? 0 : 1,
+      );
+      expect(plain.filter((m) => m.startsWith("E"))).toEqual([]);
+    },
+  );
+
+  it("are errors under --strict where they are no integers", () => {
+    expect(graded("USINT", "s1.u", "1 TO r", false)).toEqual(
+      graded("USINT", "v", "1 TO r", false),
+    );
+    expect(graded("USINT", "s1.u", "1 TO r", true)).toEqual([
+      "E: FOR end value type REAL is not compatible with control variable type USINT",
+    ]);
+    expect(graded("USINT", "s1.u", "r TO 3", true)).toEqual([
+      expect.stringMatching(/^E: /),
+    ]);
+  });
+
+  it("are fine where the control variable holds them", () => {
+    for (const target of ["v", "s1.u"]) {
+      expect(graded("DINT", target, "i TO d BY i", true)).toEqual([]);
+    }
+  });
+});
+
 describe.skipIf(!hasGpp)("built with g++", () => {
   let dir: string;
   let pch: string;
