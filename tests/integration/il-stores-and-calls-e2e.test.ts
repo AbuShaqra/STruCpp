@@ -54,6 +54,7 @@ IF CLK THEN q := q + 1; END_IF;
 END_FUNCTION_BLOCK
 TYPE Sr : INT(0..10); END_TYPE
 TYPE Sa : Sr; END_TYPE
+TYPE St : STRING[3]; END_TYPE
 TYPE Rec : STRUCT m : Sr := 9; END_STRUCT; END_TYPE
 `;
 
@@ -239,6 +240,36 @@ const LITERAL_CASES: Case[] = [
   ),
 ];
 
+LITERAL_CASES.push(
+  ...joined(
+    "a literal or an alias of STRING[3]",
+    "s : St := 'xyz';",
+    "'abcdef'",
+    "s",
+    "STRING",
+    ["abcdef", "xyz"],
+  ),
+  ...joined(
+    "a WSTRING literal",
+    's : WSTRING[3] := "xyz"; w : WSTRING;',
+    '"abcdef"',
+    "s",
+    "INT",
+    [6, 3],
+    { body: "ST w\nLEN\nST q" },
+  ),
+  ...joined("two literals", "", "'a'", "'abcdef'", "STRING", ["a", "abcdef"]),
+  ...joined(
+    "0 or a BOOL in an operation",
+    "b : BOOL := TRUE; c : BOOL := TRUE;",
+    "0",
+    "b",
+    "BOOL",
+    [0, 1],
+    { body: "AND c\nST q" },
+  ),
+);
+
 /** A number carried to a label beside one of another type. */
 const NUMBER_CASES: Case[] = [
   ...joined(
@@ -339,6 +370,78 @@ const NUMBER_CASES: Case[] = [
     { body: "ADD 1\nST q" },
   ),
 ];
+
+NUMBER_CASES.push(
+  ...joined(
+    "a LINT or a REAL",
+    "d : LINT := 5000000001; r : REAL := 0.5;",
+    "d",
+    "r",
+    "LREAL",
+    [5000000001, 0.5],
+  ),
+  ...joined(
+    "a DINT or a REAL, calculated",
+    "d : DINT := 16777217; r : REAL := 0.5;",
+    "d",
+    "r",
+    "LREAL",
+    [16777218, 1.5],
+    { body: "ADD 1\nST q" },
+  ),
+  ...joined(
+    "a DWORD or a UINT",
+    "w : DWORD := 70000; u : UINT := 7;",
+    "w",
+    "u",
+    "UDINT",
+    [70000, 7],
+    { sets: ["default"] },
+  ),
+  ...joined(
+    "a DWORD or -1",
+    "w : DWORD := 4000000000;",
+    "w",
+    "-1",
+    "LINT",
+    [4000000000, -1],
+    { sets: ["default"] },
+  ),
+  ...joined(
+    "a DWORD or a large literal",
+    "w : WORD := 7;",
+    "w",
+    "70000",
+    "DWORD",
+    [7, 70000],
+  ),
+  ...joined(
+    "a SINT or a UDINT stored in two types",
+    "s : SINT := -3; u : UDINT := 4000000000; v : LREAL;",
+    "s",
+    "u",
+    "LINT",
+    [-3, 4000000000],
+    { body: "ST v\nST q" },
+  ),
+  ...joined(
+    "three types",
+    "s : SINT := -3; u : UDINT := 4000000000; r : REAL := 0.5;",
+    "s",
+    "u\nJMP M\nLD r",
+    "LREAL",
+    [-3, 4000000000],
+  ),
+  ...joined(
+    "a SINT or a UDINT past two labels",
+    "s : SINT := -3; u : UDINT := 4000000000;",
+    "s",
+    "u",
+    "LINT",
+    [-3, 4000000000],
+    { body: "JMP N\nN: ST q" },
+  ),
+);
 
 const METHOD_BLOCK = `FUNCTION_BLOCK Fm VAR v : INT; END_VAR
 METHOD PUBLIC M : INT VAR_INPUT x : INT; END_VAR v := v + 1; M := x * 10 + v; END_METHOD
@@ -460,7 +563,12 @@ const CALL_CASES: Case[] = [
 const HOLD = "TYPE Hold : STRUCT f : ARRAY[0..2] OF Fm; END_STRUCT; END_TYPE\n";
 const METHODS = `${METHOD_BLOCK.split("FUNCTION_BLOCK Fd")[0]}${HOLD}`;
 
-const CASES: Case[] = [...STORE_CASES];
+const CASES: Case[] = [
+  ...STORE_CASES,
+  ...SUBRANGE_CASES,
+  ...LITERAL_CASES,
+  ...NUMBER_CASES,
+];
 
 /** The declarations and one PROGRAM for each of `cases`. */
 const sourceOf = (cases: readonly Case[]): string =>

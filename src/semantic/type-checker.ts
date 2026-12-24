@@ -12746,7 +12746,7 @@ export class TypeChecker {
   }
 
   /** The type under the aliases and subranges `name` stands for, upper-cased. */
-  private valueBase(name: string): string {
+  valueBase(name: string): string {
     let upper = this.aliasBase(name);
     for (let depth = 0; depth < 32; depth++) {
       const def =
@@ -35473,7 +35473,7 @@ export class TypeChecker {
   }
 
   /** The STRING or WSTRING kind and length of `type` (through aliases). */
-  private stringCapacity(
+  stringCapacity(
     type: AccessType,
   ): { kind: string; max: number } | undefined {
     let current: AccessType | undefined = type;
