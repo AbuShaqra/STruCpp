@@ -123,4 +123,18 @@ END_PROGRAM
         .filter((m) => m.includes("negative")),
     ).toEqual(["L of LEFT is -1: a negative length or position counts as 0"]);
   });
+
+  it("the text of a REAL or LREAL reads back as the value", () => {
+    const source = `PROGRAM Main
+VAR x : LREAL := 1234.56789; r : REAL := 0.1; y : LREAL; a, b, c, d, e, f, g, h : STRING; ok : BOOL; END_VAR
+a := LREAL_TO_STRING(123456789.125); b := REAL_TO_STRING(100000.5); c := REAL_TO_STRING(r); d := TO_STRING(r * 2.0);
+e := REAL_TO_STRING(r + 0.2); f := LREAL_TO_STRING(1.5); g := LREAL_TO_STRING(1.0E300); h := TO_STRING(-x);
+y := x / 3.0; ok := STRING_TO_LREAL(LREAL_TO_STRING(x)) = x AND STRING_TO_LREAL(TO_STRING(y)) = y
+  AND STRING_TO_REAL(TO_STRING(r / 3.0)) = STRING_TO_REAL(REAL_TO_STRING(r / 3.0));
+END_PROGRAM
+`;
+    expect(run(source, [..."abcdefgh", "ok"])).toBe(
+      "'123456789.125' '100000.5' '0.1' '0.2' '0.3' '1.5' '1e+300' '-1234.56789' 1",
+    );
+  });
 });

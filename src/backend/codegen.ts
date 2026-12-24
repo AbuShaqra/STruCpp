@@ -23168,11 +23168,16 @@ export class CodeGenerator {
           // expression is. Without it `TO_UINT(time_var)` lowers to a
           // `static_cast<uint16_t>(raw_ns)` and the user sees the low 16 bits of
           // a nanosecond count.
-          return this.scaleConversionArg(
+          const scaled = this.scaleConversionArg(
             asFrom ?? generated,
             from,
             conversion.toType.toUpperCase(),
           );
+          // The digits of the text are those the type holds
+          return conversion.cppName === "TO_STRING" &&
+            (from === "REAL" || from === "LREAL")
+            ? `static_cast<${from}_t>(${scaled})`
+            : scaled;
         });
         return `${conversion.cppName}(${args.join(", ")})`;
       }
@@ -23215,6 +23220,9 @@ export class CodeGenerator {
           if (nameUpper === "SIZEOF") generated = this.refWrapper(generated);
           if (stdFunc.isConversion) {
             generated = this.bitConversionArg(arg.value, generated);
+          }
+          if (stdFunc.cppName === "TO_STRING" && idx === 0) {
+            generated = this.atRealType(generated, arg.value);
           }
           // For the bare `TO_xxx(temporal_var)` spelling, `nameUpper` is
           // a registered std function (not a `*_TO_*` form) so the source
