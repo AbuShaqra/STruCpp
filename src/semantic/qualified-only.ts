@@ -159,8 +159,9 @@ function qualifyOwnDefault(type: TypeDeclaration): void {
 }
 
 /**
- * Mark each TYPE enumeration or top-level VAR_GLOBAL block an attribute
- * immediately precedes with `qualifiedOnly`.
+ * Mark each TYPE enumeration an attribute immediately precedes with
+ * `qualifiedOnly`, and each top-level VAR_GLOBAL block with the list's blocks
+ * after it. `ast` is one file, which is one list.
  */
 export function markQualifiedOnly(
   ast: CompilationUnit,
@@ -174,7 +175,16 @@ export function markQualifiedOnly(
       qualifyOwnDefault(type);
     },
     block: (block) => {
-      block.qualifiedOnly = true;
+      // The attribute is the list's: its later blocks have it too
+      const from = ast.globalVarBlocks.indexOf(block);
+      for (const later of ast.globalVarBlocks.slice(from)) {
+        if (
+          later.blockType === "VAR_GLOBAL" &&
+          later.sourceSpan.file === block.sourceSpan.file
+        ) {
+          later.qualifiedOnly = true;
+        }
+      }
     },
   });
 }
