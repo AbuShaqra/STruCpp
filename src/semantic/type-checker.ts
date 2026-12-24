@@ -28822,12 +28822,14 @@ export class TypeChecker {
     scope: Scope,
   ): boolean {
     if (this.refusedInterfaceOperands.has(expr)) return true;
+    // The type first: isPointerValued walks the whole operand
     const itf = operands
-      .map(([operand, type]) =>
-        this.isPointerValued(operand, scope)
+      .map(([operand, type]) => {
+        const name = this.interfaceTypeOf(type);
+        return name === undefined || this.isPointerValued(operand, scope)
           ? undefined
-          : this.interfaceTypeOf(type),
-      )
+          : name;
+      })
       .find((name) => name !== undefined);
     if (itf === undefined) return false;
     this.refusedInterfaceOperands.add(expr);
