@@ -85,3 +85,247 @@ ${main("n : INT; t : TIME; l : LINT;", "n := F(1); t := TIME(); l := TIME_TO_US(
     ).toEqual([]);
   });
 });
+
+describe("a library constant that names a bit", () => {
+  const LIB = `VAR_GLOBAL CONSTANT LK : INT := 2; END_VAR
+FUNCTION_BLOCK X VAR_OUTPUT w : WORD; END_VAR w.LK := TRUE; END_FUNCTION_BLOCK
+FUNCTION FW : WORD VAR_INPUT i : INT; END_VAR FW.LK := i > 0; END_FUNCTION
+`;
+
+  it.skipIf(!hasGpp)("is declared where no other code reads it", () => {
+    const libraries = [library(LIB)];
+    expect(
+      run("bit", main("w : WORD;", "w.LK := TRUE;"), "<< +p.W.get()", {
+        libraries,
+      }),
+    ).toBe("4");
+    expect(
+      run(
+        "bitread",
+        `TYPE S : STRUCT w : WORD; END_STRUCT END_TYPE
+${main("s1 : S; a : ARRAY[0..1] OF WORD; b : BOOL;", "s1.w.LK := TRUE; a[1].LK := s1.w.LK; b := a[1].LK;")}`,
+        "<< +p.B.get() << +p.A[1].get()",
+        { libraries },
+      ),
+    ).toBe("14");
+  });
+
+  it.skipIf(!hasGpp)(
+    "is declared for the library's own block and FUNCTION",
+    () => {
+      expect(
+        run(
+          "bitlib",
+          main("x1 : X; w : WORD;", "x1(); w := FW(1);"),
+          "<< +p.X1.W.get() << +p.W.get()",
+          { libraries: [library(LIB)] },
+        ),
+      ).toBe("44");
+    },
+  );
+});
+
+describe("= of two STRUCTs", () => {
+  const TYPES = `TYPE A : STRUCT x : INT; END_STRUCT END_TYPE
+TYPE B : STRUCT x : INT; END_STRUCT END_TYPE
+TYPE AL : A; END_TYPE
+FUNCTION FA : A END_FUNCTION
+`;
+  const vars =
+    "s1, t1 : A; s2 : B; al1 : AL; arr : ARRAY[0..1] OF A; ra : REF_TO A; r : BOOL;";
+
+  it.each([
+    ["r := s1 = s2;", "="],
+    ["r := s1 <> s2;", "<>"],
+    ["r := al1 = s2;", "="],
+    ["r := arr[0] = s2;", "="],
+    ["r := FA() = s2;", "="],
+    ["r := ra^ = s2;", "="],
+  ])("refuses two types: %s", (body, operator) => {
+    const message = `${operator} cannot compare A with B, a different STRUCT type; compare their members`;
+    expect(errorsOf(TYPES + main(vars, body))).toEqual([message]);
+    expect(errorsOf(main(vars, body), { libraries: [library(TYPES)] })).toEqual(
+      [message],
+    );
+  });
+
+  it("refuses two types in every dialect", () => {
+    expect(
+      errorsOf(TYPES + main("s1 : A; s2 : B; r : BOOL;", "r := s1 = s2;"), {
+        dialect: "iec-3",
+      }),
+    ).toEqual([
+      "= cannot compare A with B, a different STRUCT type; compare their members",
+    ]);
+  });
+
+  it.skipIf(!hasGpp)("compares one type, also by its alias", () => {
+    const body =
+      "s1.x := 3; al1.x := 3; ra := REF(s1); r := (s1 = al1) AND (s1 <> t1) AND (ra^ = s1) AND (arr[0] = arr[1]) AND (FA() = t1);";
+    expect(run("eq", TYPES + main(vars, body), "<< +p.R.get()")).toBe("1");
+  });
+});
+
+describe("a date or time in an alias of its long form", () => {
+  const TYPES = `TYPE ALT : LTIME; END_TYPE
+TYPE AL2 : ALT; END_TYPE
+TYPE D5 : LTIME := T#5ms; END_TYPE
+TYPE AD : LDATE; END_TYPE
+TYPE ADT : LDT; END_TYPE
+TYPE ATD : LTOD; END_TYPE
+TYPE S : STRUCT x : ALT := T#3ms; y : ALT; END_STRUCT END_TYPE
+FUNCTION F1 : ALT
+VAR_INPUT i : ALT := T#2ms; END_VAR
+VAR l : ALT := T#1ms; END_VAR
+F1 := i + l;
+END_FUNCTION
+FUNCTION FT : ALT
+VAR_INPUT i : TIME; END_VAR
+VAR_OUTPUT o : TIME; END_VAR
+FT := i; o := i;
+END_FUNCTION
+FUNCTION FIO : INT VAR_IN_OUT io : ALT; END_VAR io := io + T#1ms; END_FUNCTION
+FUNCTION_BLOCK FB1
+VAR_INPUT i : ALT := T#2ms; END_VAR
+VAR_OUTPUT o : TIME := T#6ms; END_VAR
+VAR z : ALT; END_VAR
+METHOD PUBLIC M : ALT VAR_INPUT j : ALT := T#2ms; END_VAR M := j; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FBIO VAR_IN_OUT io : ALT; END_VAR io := io + T#1ms; END_FUNCTION_BLOCK
+`;
+  /** Milliseconds of each LTIME value of the program. */
+  const ms = (...names: string[]): string =>
+    names
+      .map((n) => `<< static_cast<long long>(p.${n}) / 1000000 << " "`)
+      .join("");
+  const T = "t : TIME := T#7ms; ";
+
+  it.skipIf(!hasGpp).each<[string, string, string, string[], string]>([
+    [
+      "assigned and as initial value",
+      "c : ALT; d : AL2 := T#5ms; e, g : ALT;",
+      "c := t; e := t + T#1ms; g := SEL(TRUE, t, T#9ms);",
+      ["C", "D", "E", "G"],
+      "7 5 8 9",
+    ],
+    [
+      "in an ARRAY and a STRUCT",
+      "a : ARRAY[0..2] OF ALT := [T#1ms, 2(T#2ms)]; b : ARRAY[0..1] OF D5 := [T#1ms]; s1 : S := (x := T#4ms); s2 : S;",
+      "a[1] := t; s1.y := t;",
+      ["A[0]", "A[1]", "A[2]", "B[0]", "B[1]", "S1.X", "S1.Y", "S2.X"],
+      "1 7 2 1 5 4 7 3",
+    ],
+    [
+      "as an argument",
+      "c, d, e, g, h, k : ALT; f : FB1;",
+      "c := F1(t); d := F1(); e := F1(i := T#4ms); g := F1(T#4ms); h := f.M(t); f(i := t, o => k);",
+      ["C", "D", "E", "G", "H", "F.I", "K"],
+      "8 3 5 5 7 7 6",
+    ],
+    [
+      "from an output or a dereference",
+      "c, d, e : ALT; r : REF_TO ALT;",
+      "c := FT(i := t, o => d); r := REF(e); r^ := t;",
+      ["C", "D", "E"],
+      "7 7 7",
+    ],
+  ])("converts it %s", (name, vars, body, results, expected) => {
+    expect(
+      run(
+        `long_${name.replace(/\W/g, "")}`,
+        TYPES + main(T + vars, body),
+        ms(...results),
+      ),
+    ).toBe(expected);
+  });
+
+  it.skipIf(!hasGpp)("converts the dates and times of day", () => {
+    const vars = `a, a2 : AD := D#1970-01-02; b, b2 : ADT := DT#1970-01-01-00:00:01; c, c2 : ATD := TOD#00:00:01;
+d : DATE := D#1970-01-03; e : DT := DT#1970-01-01-00:00:02; f : TOD := TOD#00:00:02;`;
+    const value = (n: string): string =>
+      `<< static_cast<long long>(p.${n}) << " "`;
+    expect(
+      run(
+        "longdates",
+        TYPES + main(vars, "a2 := d; b2 := e; c2 := f;"),
+        ["A", "B", "C", "A2", "B2", "C2"].map(value).join(""),
+      ),
+    ).toBe("1 1000000000 1000000000 2 2000000000 2000000000");
+  });
+
+  it.skipIf(!hasGpp)("takes a TIME for an in-out of it by copy", () => {
+    expect(
+      run(
+        "longinout",
+        TYPES +
+          main(
+            `${T}a : ARRAY[0..1] OF TIME := [T#1ms, T#2ms]; f : FBIO;`,
+            "f(io := t); f(io := a[1]); FIO(t); FIO(a[0]);",
+          ),
+        '<< p.T.get().raw << " " << p.A[0].get().raw << " " << p.A[1].get().raw',
+      ),
+    ).toBe("9 2 3");
+  });
+
+  it.skipIf(!hasGpp)(
+    "converts it for a PROPERTY and an alias of a library",
+    () => {
+      const block = `FUNCTION_BLOCK K
+VAR z : ALT; END_VAR
+PROPERTY PUBLIC Q : ALT GET Q := z + T#1ms; END_GET SET z := Q; END_SET END_PROPERTY
+Q := T#3ms;
+END_FUNCTION_BLOCK
+`;
+      const body = "k1(); c := k1.Q; k1.Q := t; d := k1.Q;";
+      expect(
+        run(
+          "longprop",
+          TYPES + block + main(`${T}k1 : K; c, d : ALT;`, body),
+          ms("C", "D"),
+        ),
+      ).toBe("4 8");
+      expect(
+        run(
+          "longlib",
+          main(
+            `${T}c : ALT := T#5ms; d, e : ALT; s1 : S; f : FB1;`,
+            "d := t; s1.y := t; e := F1(t); f(i := t);",
+          ),
+          ms("C", "D", "E", "S1.X", "S1.Y", "F.I"),
+          { libraries: [library(TYPES)] },
+        ),
+      ).toBe("5 7 8 3 7 7");
+    },
+  );
+
+  it.skipIf(!hasGpp)(
+    "converts it for the shared globals of a CONFIGURATION",
+    () => {
+      const source = `${TYPES}PROGRAM Main
+VAR_EXTERNAL g : ALT; h : S; END_VAR
+VAR t : TIME := T#7ms; f : FB1; END_VAR
+g := t; h.x := t; f(o => h.y);
+END_PROGRAM
+CONFIGURATION C
+VAR_GLOBAL g : ALT := T#5ms; h : S := (y := T#1ms); END_VAR
+RESOURCE R ON PLC
+TASK k(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM p1 WITH k : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+      const r = build(source);
+      expect(r.errors.map((e) => e.message)).toEqual([]);
+      expect(
+        compileAndRunStandalone({
+          tempDir,
+          pchPath,
+          headerCode: r.headerCode,
+          cppCode: r.cppCode,
+          testName: "longshared",
+          mainCode: "int main() { strucpp::Configuration_C c; return 0; }",
+        }),
+      ).toBe("");
+    },
+  );
+});
