@@ -362,3 +362,22 @@ END_PROGRAM`;
     ]);
   });
 });
+
+describe.skipIf(!hasGpp)(
+  "SEL and MUX with the own result of a STRUCT type",
+  () => {
+    it("take it as a variable of that type", () => {
+      const source = `TYPE S1 : STRUCT v : INT; END_STRUCT; AL : S1; END_TYPE
+FUNCTION B : S1 VAR_INPUT a : S1; END_VAR B.v := 1; B := SEL(TRUE, B, a); END_FUNCTION
+FUNCTION C : AL VAR_INPUT a : S1; END_VAR C.v := 1; C := MUX(0, C, a); C.v := C.v + 1; C := SEL(FALSE, C, a); END_FUNCTION
+FUNCTION_BLOCK FB METHOD PUBLIC M : S1 VAR_INPUT a : S1; END_VAR M.v := 4; M := SEL(TRUE, a, M); END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main
+VAR s : S1 := (v := 9); t : S1; f : FB; r : ARRAY[0..2] OF INT; END_VAR
+t := B(s); r[0] := t.v; t := C(s); r[1] := t.v; t := f.M(s); r[2] := t.v;
+END_PROGRAM`;
+      for (const options of [DEFAULT, TWINCAT, IEC3]) {
+        expect(run(source, 3, options)).toEqual([9, 2, 4]);
+      }
+    });
+  },
+);
