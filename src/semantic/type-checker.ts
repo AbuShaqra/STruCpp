@@ -52100,30 +52100,34 @@ export class TypeChecker {
     }
   }
 
-  /** Whether `X_TO_Y`, X a duration, a date, a string or a character, is given a POINTER TO or REF_TO; reported once. */
+  /**
+   * Whether `X_TO_Y`, X a duration, a date, a string or a character, or `TO_Y`,
+   * Y a duration or a date, is given a POINTER TO or REF_TO; reported once.
+   */
   private refusePointerConversion(
     expr: FunctionCallExpression,
     scope: Scope,
   ): boolean {
-    const typed = this.stdRegistry?.resolveConversion(
-      expr.functionName.toUpperCase(),
-    );
+    const name = expr.functionName.toUpperCase();
+    const typed = this.stdRegistry?.resolveConversion(name);
     const arg = stripEnEno(expr.arguments)[0];
-    if (typed === undefined || arg === undefined) return false;
-    const from = canonicalElementaryName(typed.fromType);
-    if (
-      (!TEMPORAL_ANY_NAMES.has(from) && !POINTER_REFUSING_INPUTS.has(from)) ||
-      !this.isStandardFunctionCall(expr, scope)
-    ) {
-      return false;
-    }
+    if (arg === undefined) return false;
+    const from = typed && canonicalElementaryName(typed.fromType);
+    const to = /^TO_(\w+)$/.exec(name)?.[1] ?? "";
+    const refuses =
+      from === undefined
+        ? TEMPORAL_ANY_NAMES.has(canonicalElementaryName(to))
+        : TEMPORAL_ANY_NAMES.has(from) || POINTER_REFUSING_INPUTS.has(from);
+    if (!refuses || !this.isStandardFunctionCall(expr, scope)) return false;
     const got = this.pointerValueText(arg.value, scope);
     if (got === undefined) return false;
     if (!this.refusedPointerConversions.has(expr)) {
       this.refusedPointerConversions.add(expr);
       const { startLine, startCol, file } = arg.value.sourceSpan;
       this.addError(
-        `Argument 'IN' of '${expr.functionName.toUpperCase()}' expects ${from}, got ${got}`,
+        from === undefined
+          ? `'${name}' cannot convert an address, got ${got}: write '^' after the pointer to convert what it points to`
+          : `Argument 'IN' of '${name}' expects ${from}, got ${got}`,
         startLine,
         startCol,
         file,

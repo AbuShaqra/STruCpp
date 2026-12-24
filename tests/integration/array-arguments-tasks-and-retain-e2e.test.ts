@@ -304,3 +304,44 @@ describe("the qualifiers of a file-level VAR_GLOBAL", () => {
     ]);
   });
 });
+
+describe("TO_<date or time> of an address", () => {
+  const program = (
+    statement: string,
+  ): string => `TYPE Ptr : POINTER TO TIME; END_TYPE
+PROGRAM Main
+VAR
+  t : TIME; q : POINTER TO TIME; q2 : Ptr; r : REF_TO TIME; l : LTIME; d : DATE;
+  tod1 : TOD; dt1 : DT; ld : LDATE; lt : LTOD; ldt1 : LDT; lw : LWORD; u : ULINT;
+END_VAR
+${statement}
+END_PROGRAM
+`;
+  it.each([
+    ["l := TO_LTIME(q);", "TO_LTIME", "POINTER TO TIME"],
+    ["l := TO_LTIME(q2);", "TO_LTIME", "POINTER TO TIME"],
+    ["l := TO_LTIME(r);", "TO_LTIME", "REF_TO TIME"],
+    ["t := TO_TIME(q);", "TO_TIME", "POINTER TO TIME"],
+    ["d := TO_DATE(q);", "TO_DATE", "POINTER TO TIME"],
+    ["tod1 := TO_TOD(q);", "TO_TOD", "POINTER TO TIME"],
+    ["dt1 := TO_DT(q);", "TO_DT", "POINTER TO TIME"],
+    ["ld := TO_LDATE(q);", "TO_LDATE", "POINTER TO TIME"],
+    ["lt := TO_LTOD(q);", "TO_LTOD", "POINTER TO TIME"],
+    ["ldt1 := TO_LDT(q);", "TO_LDT", "POINTER TO TIME"],
+  ])("refuses %s", (statement, name, type) => {
+    expect(errorsOf(program(statement))).toEqual([
+      `'${name}' cannot convert an address, got ${type}: write '^' after the pointer to convert what it points to`,
+    ]);
+  });
+  it.each([
+    "l := TO_LTIME(q^);",
+    "l := TO_LTIME(r^);",
+    "l := TO_LTIME(t);",
+    "lw := TO_LWORD(q);",
+    "u := TO_ULINT(q);",
+  ])("accepts %s", (statement) => {
+    const result = compile(program(statement));
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
+  });
+});
