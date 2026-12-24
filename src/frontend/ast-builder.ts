@@ -892,6 +892,8 @@ export class ASTBuilder {
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
     const internal = getFirstNode(children.internalVisibility) !== undefined;
+    const defaultAccess =
+      visibility === "PUBLIC" && !internal && children.PUBLIC === undefined;
 
     // Modifiers
     const isAbstract = !!children.ABSTRACT;
@@ -931,6 +933,7 @@ export class ASTBuilder {
       name,
       visibility,
       ...(internal ? { internal: true as const } : {}),
+      ...(defaultAccess ? { defaultAccess: true as const } : {}),
       isAbstract,
       isFinal,
       isOverride,

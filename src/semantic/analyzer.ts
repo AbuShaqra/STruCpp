@@ -273,6 +273,21 @@ import {
   type DeclaredName,
 } from "./iec3-rules.js";
 import {
+  abstractMemberProblems,
+  accessorlessPropertyProblems,
+  baseBodyCallProblems,
+  inheritedMemberClashes,
+  inheritedVariableClashes,
+  interfaceAccessProblems,
+  memberKindClashes,
+  missingOverrideProblems,
+  overrideAccessProblems,
+  prototypeProblems,
+  repeatedInterfaceProblems,
+  unspecifiedAccess,
+  type OopProblem,
+} from "./oop-rules.js";
+import {
   POU_OPERATORS,
   lowerTestPouOperators,
   refusedOperatorCalls,
@@ -751,6 +766,11 @@ export class SemanticAnalyzer {
     }
 
     rewriteAmbiguousRefCalls(ast, existingSymbolTables);
+    if (this.iec3Rules) {
+      for (const method of ast.functionBlocks.flatMap((fb) => fb.methods)) {
+        if (method.defaultAccess === true) method.visibility = "PROTECTED";
+      }
+    }
 
     // Each pass runs after the errors of the ones before it, so a file's
     // errors are reported together. A pass that throws is reported, and the
@@ -1163,6 +1183,7 @@ export class SemanticAnalyzer {
         sym = this.symbolTables.lookupFunctionBlockBase(sym);
       }
       if (inherited.size === 0) continue;
+      this.reportOopProblems(inheritedVariableClashes(fb, inherited));
       for (const vb of fb.varBlocks) {
         if (vb.blockType === "VAR_EXTERNAL") continue;
         for (const decl of vb.declarations) {
@@ -4732,10 +4753,22 @@ export class SemanticAnalyzer {
     // Identity set rather than a node-kind test: only the initializer's own root
     // is legal, and pruning there covers everything beneath it.
     const declarationInitializers = new Set<Expression>();
+    const initArguments = new Map<Expression, string>();
     walkRoots(roots, (node) => {
       if (node.kind === "VarDeclaration") {
         const decl = node as VarDeclaration;
         if (decl.initialValue) declarationInitializers.add(decl.initialValue);
+        for (const arg of decl.fbInitArguments ?? []) {
+          const what =
+            arg.name === undefined
+              ? "An FB_init argument"
+              : `FB_init argument '${arg.name}'`;
+          walkAST(arg.value, (inner) => {
+            if (inner.kind === "StructInitializerExpression") {
+              initArguments.set(inner as Expression, what);
+            }
+          });
+        }
       } else if (node.kind === "TypeDeclaration") {
         const type = node as TypeDeclaration;
         if (type.defaultValue) declarationInitializers.add(type.defaultValue);
@@ -4746,10 +4779,14 @@ export class SemanticAnalyzer {
       if (declarationInitializers.has(node as Expression)) return false;
       if (node.kind !== "StructInitializerExpression") return;
       const span = node.sourceSpan;
+      const argument = initArguments.get(node as Expression);
       this.addError(
-        "A structure initializer '(NAME := value, ...)' is only valid as a " +
-          "variable's initial value in a declaration, not inside a statement. " +
-          "Assign the elements individually instead.",
+        argument !== undefined
+          ? `${argument} cannot be a structure initializer '(NAME := value, ...)': ` +
+              "pass a variable or constant of the STRUCT that has the values."
+          : "A structure initializer '(NAME := value, ...)' is only valid as a " +
+              "variable's initial value in a declaration, not inside a statement. " +
+              "Assign the elements individually instead.",
         span.startLine,
         span.startCol,
         span.file,
@@ -6022,6 +6059,13 @@ export class SemanticAnalyzer {
     }
 
     this.validateRedeclaredPrototypes(ast, ifaceDecls);
+    for (const iface of ast.interfaces) {
+      if (iface.library !== undefined) continue;
+      this.reportOopProblems([
+        ...prototypeProblems(iface),
+        ...repeatedInterfaceProblems(iface, ifaceDecls),
+      ]);
+    }
 
     // A PROGRAM has no base and no derived types: nothing to override.
     for (const prog of ast.programs) {
@@ -6073,6 +6117,20 @@ export class SemanticAnalyzer {
 
       this.checkPropertyModifiers(fb, fbMap);
       this.checkAbstractMembersProvided(fb, fbMap);
+      const bases = this.baseBlocks(fb, fbMap);
+      this.reportOopProblems([
+        ...baseBodyCallProblems(fb),
+        ...interfaceAccessProblems(fb, ifaceDecls),
+        ...abstractMemberProblems(fb),
+        ...(hasFeature(this.features, FEATURES.fb_property)
+          ? accessorlessPropertyProblems(fb)
+          : []),
+        ...repeatedInterfaceProblems(fb, ifaceDecls),
+        ...memberKindClashes(fb, bases),
+        ...inheritedMemberClashes(fb, bases),
+        ...(this.iec3Rules ? missingOverrideProblems(fb, bases) : []),
+        ...overrideAccessProblems(fb, bases, this.iec3Rules),
+      ]);
 
       // ABSTRACT method in non-abstract FB is an error
       for (const method of fb.methods) {
@@ -6137,14 +6195,8 @@ export class SemanticAnalyzer {
                 method.sourceSpan.startCol,
                 method.sourceSpan.file,
               );
-            } else if (parentMethod.visibility === "PRIVATE") {
-              this.addError(
-                `Method '${method.name}' in '${fb.name}' is marked OVERRIDE but the method '${parentMethod.name}' it inherits is PRIVATE: only the block declaring it can access it`,
-                method.sourceSpan.startLine,
-                method.sourceSpan.startCol,
-                method.sourceSpan.file,
-              );
-            } else {
+              // A base's PRIVATE METHOD: refused by overrideAccessProblems
+            } else if (parentMethod.visibility !== "PRIVATE") {
               // Cannot override a FINAL method
               if (parentMethod.isFinal) {
                 this.addError(
@@ -6219,7 +6271,7 @@ export class SemanticAnalyzer {
             ) {
               const hidden = inherited.get(reqMethod);
               this.addError(
-                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? "." : `: the one it inherits is ${hidden.visibility}, an interface's is PUBLIC`}`,
+                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? "." : `: the one it inherits is ${hidden.visibility}${unspecifiedAccess(hidden)}, an interface's is PUBLIC`}`,
                 fb.sourceSpan.startLine,
                 fb.sourceSpan.startCol,
                 fb.sourceSpan.file,
@@ -6228,6 +6280,14 @@ export class SemanticAnalyzer {
           }
         }
       }
+    }
+  }
+
+  private reportOopProblems(problems: readonly OopProblem[]): void {
+    for (const { message, span, severity } of problems) {
+      const at = [span.startLine, span.startCol, span.file] as const;
+      if (severity === "error") this.addError(message, ...at);
+      else this.addWarning(message, ...at);
     }
   }
 
@@ -6297,6 +6357,18 @@ export class SemanticAnalyzer {
           `Cannot override FINAL property '${prop.name}' from '${fb.extends}'.`,
         );
       }
+      // An archive that lists no methods may have this PROPERTY
+      if (
+        prop.isOverride === true &&
+        inherited === undefined &&
+        this.libraryBaseMethods(fb, fbMap) !== undefined
+      ) {
+        refuse(
+          fb.extends === undefined
+            ? `Property '${prop.name}' in '${fb.name}' is marked OVERRIDE but '${fb.name}' does not extend any function block.`
+            : `Property '${prop.name}' in '${fb.name}' is marked OVERRIDE but no property '${prop.name}' exists in parent '${fb.extends}'.`,
+        );
+      }
     }
   }
 
@@ -6355,7 +6427,11 @@ export class SemanticAnalyzer {
               `FUNCTION_BLOCK '${fb.name}' provides ${what} without its ${get && !own.get ? "GET" : "SET"} accessor`,
               at,
             );
-          } else if (!this.sameMemberSignature(own.member, member)) {
+          } else if (
+            // An OVERRIDE METHOD is compared with the one it overrides
+            !(own.kind === "method" && own.member.isOverride === true) &&
+            !this.sameMemberSignature(own.member, member)
+          ) {
             refuse(
               `${kind === "method" ? "Method" : "Property"} '${own.member.name}' of FUNCTION_BLOCK '${fb.name}' has another ${kind === "method" ? "signature" : "type"} than ${what}`,
               at,
@@ -6418,6 +6494,7 @@ export class SemanticAnalyzer {
     const check = (
       name: string | undefined,
       span: SourceSpan,
+      caret: boolean,
       accessor: "getter" | "setter" = "getter",
     ): void => {
       const upper = name?.toUpperCase();
@@ -6434,7 +6511,7 @@ export class SemanticAnalyzer {
         }
         if (member.isAbstract === true) {
           this.addError(
-            `SUPER^.${member.name} has nothing to run: '${member.name}' is ABSTRACT in '${base.name}'`,
+            `SUPER${caret ? "^" : ""}.${member.name} has nothing to run: '${member.name}' is ABSTRACT in '${base.name}'`,
             span.startLine,
             span.startCol,
             span.file,
@@ -6457,7 +6534,7 @@ export class SemanticAnalyzer {
         const call = node as FunctionCallExpression;
         const [self, name, ...rest] = call.functionName.split(".");
         if (self?.toUpperCase() === "SUPER" && rest.length === 0) {
-          check(name, call.sourceSpan);
+          check(name, call.sourceSpan, call.bareCaret === true);
         }
       } else if (node.kind === "MethodCallExpression") {
         const call = node as MethodCallExpression;
@@ -6467,7 +6544,7 @@ export class SemanticAnalyzer {
           object.name.toUpperCase() === "SUPER" &&
           object.fieldAccess.length === 0
         ) {
-          check(call.methodName, call.sourceSpan);
+          check(call.methodName, call.sourceSpan, object.bareCaret === true);
         }
       } else if (node.kind === "VariableExpression") {
         const read = node as VariableExpression;
@@ -6475,6 +6552,7 @@ export class SemanticAnalyzer {
           check(
             read.fieldAccess[0],
             read.sourceSpan,
+            read.bareCaret === true,
             stored.has(read) ? "setter" : "getter",
           );
         }
@@ -6546,18 +6624,19 @@ export class SemanticAnalyzer {
         libraryMethods.find((m) => m.name.toUpperCase() === upper);
       if (base === undefined || base.fromAction === true) continue;
       // Other parameters make another C++ method
-      const inputs = (m: MethodDeclaration): string[] =>
-        signatureParams(m).map((q) => key(q.type));
-      const own = inputs(method);
-      const theirs = inputs(base);
+      const own = signatureParams(method);
+      const theirs = signatureParams(base);
       if (
         own.length !== theirs.length ||
-        !own.every((k, i) => sameCppType(k, theirs[i]!))
+        own.some((p, i) => !this.sameParameter(p, theirs[i]!))
       ) {
         // Each block of a chain has its own FB_init
         if (upper === "FB_INIT") continue;
+        const sameCpp =
+          own.length === theirs.length &&
+          own.every((p, i) => this.sameCppParameter(p, theirs[i]!));
         this.addWarning(
-          `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' has other parameters than the one it redeclares: a call through the base block runs the base's`,
+          `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' has other parameters than the one it redeclares${sameCpp ? "" : ": a call through the base block runs the base's"}`,
           method.sourceSpan.startLine,
           method.sourceSpan.startCol,
           method.sourceSpan.file,
@@ -6925,76 +7004,51 @@ export class SemanticAnalyzer {
     fbName: string,
     parentFBName: string,
   ): void {
-    // Extract VAR_INPUT parameters from both methods
-    const childParams = this.extractMethodParams(method);
-    const parentParams = this.extractMethodParams(parentMethod);
-
-    // Compare parameter count and types
-    const childSig = childParams.map((p) => p.type).join(", ") || "void";
-    const parentSig = parentParams.map((p) => p.type).join(", ") || "void";
-
-    let mismatch = false;
-    if (childParams.length !== parentParams.length) {
-      mismatch = true;
-    } else {
-      for (let i = 0; i < childParams.length; i++) {
-        if (!sameCppType(childParams[i]!.key, parentParams[i]!.key)) {
-          mismatch = true;
-          break;
-        }
-      }
-    }
-
-    // Compare return types by the C++ type they spell: an inline ARRAY's
-    // bounds and element shape are in the type, not in its synthetic name
-    const childReturn = method.returnType
-      ? this.signatureKey(method.returnType)
-      : "";
-    const parentReturn = parentMethod.returnType
-      ? this.signatureKey(parentMethod.returnType)
-      : "";
-    if (!sameCppType(childReturn, parentReturn)) {
-      mismatch = true;
-    }
-
-    if (mismatch) {
-      const childRetStr =
-        method.returnType === undefined ? "void" : typeText(method.returnType);
-      const parentRetStr =
-        parentMethod.returnType === undefined
-          ? "void"
-          : typeText(parentMethod.returnType);
+    const own = signatureParams(method);
+    const base = signatureParams(parentMethod);
+    const span = method.sourceSpan;
+    const type = (m: MethodDeclaration): string =>
+      m.returnType === undefined ? "" : this.signatureKey(m.returnType);
+    if (
+      own.length !== base.length ||
+      own.some((p, i) => !this.sameParameter(p, base[i]!)) ||
+      !sameCppType(type(method), type(parentMethod))
+    ) {
       this.addError(
         `Method '${method.name}' in '${fbName}' has different signature than parent method in '${parentFBName}'. ` +
-          `Expected: (${parentSig}) : ${parentRetStr}, got: (${childSig}) : ${childRetStr}.`,
-        method.sourceSpan.startLine,
-        method.sourceSpan.startCol,
-        method.sourceSpan.file,
+          `Expected: ${signatureText(parentMethod)}, got: ${signatureText(method)}.`,
+        span.startLine,
+        span.startCol,
+        span.file,
       );
+      return;
     }
+    own.forEach((p, i) => {
+      const { name } = base[i]!;
+      if (p.name.toUpperCase() === name.toUpperCase()) return;
+      this.addError(
+        `Parameter ${i + 1} '${p.name}' of method '${method.name}' in '${fbName}' is named '${name}' in the method of '${parentFBName}' it overrides`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    });
   }
 
-  /**
-   * Extract VAR_INPUT parameter names and types from a method declaration.
-   */
-  private extractMethodParams(
-    method: MethodDeclaration,
-  ): Array<{ name: string; type: string; key: string }> {
-    const params: Array<{ name: string; type: string; key: string }> = [];
-    for (const block of method.varBlocks) {
-      if (block.blockType === "VAR_INPUT") {
-        for (const decl of block.declarations) {
-          for (const name of decl.names) {
-            params.push({
-              name,
-              type: typeText(decl.type),
-              key: this.signatureKey(decl.type),
-            });
-          }
-        }
-      }
-    }
-    return params;
+  /** Two METHOD parameters of one kind and one type. */
+  private sameParameter(a: SignatureParam, b: SignatureParam): boolean {
+    return a.blockType === b.blockType && this.sameCppParameter(a, b);
+  }
+
+  /** Two METHOD parameters of one C++ type: an output is a reference, as an in-out. */
+  private sameCppParameter(a: SignatureParam, b: SignatureParam): boolean {
+    return (
+      (a.blockType === "VAR_INPUT") === (b.blockType === "VAR_INPUT") &&
+      sameCppType(
+        this.parameterKey(a.blockType, a.type),
+        this.parameterKey(b.blockType, b.type),
+      )
+    );
   }
 
   /** The ABSTRACT blocks of the sources and the loaded libraries, by upper-case name. */
@@ -7383,6 +7437,10 @@ export class SemanticAnalyzer {
       checkStatementsInScope(fb.body, varTypeMap, ownerName, superName);
       for (const method of fb.methods) {
         const methodVarMap = new Map(varTypeMap);
+        // The result, by the METHOD's name, before a PROPERTY of that name
+        if (method.returnType !== undefined) {
+          methodVarMap.set(method.name.toUpperCase(), method.returnType);
+        }
         // Add method-local vars
         for (const [k, v] of this.buildVarTypeMap(method.varBlocks)) {
           methodVarMap.set(k, v);
@@ -8862,7 +8920,7 @@ export class SemanticAnalyzer {
         const ancestors = callerFB ? getAncestors(callerFB) : new Set<string>();
         if (!ancestors.has(owner)) {
           this.addError(
-            `Cannot call PROTECTED method '${methodName}' of '${owner}' from '${callerFB ?? "PROGRAM"}'.`,
+            `Cannot call PROTECTED method '${methodName}' of '${owner}' from '${callerFB ?? "PROGRAM"}'${unspecifiedAccess(method)}.`,
             sourceSpan.startLine,
             sourceSpan.startCol,
             sourceSpan.file,
@@ -15007,12 +15065,25 @@ function indexExpressions(expr: VariableExpression): Expression[] {
     : expr.subscripts;
 }
 
+interface SignatureParam {
+  name: string;
+  type: TypeReference;
+  blockType: string;
+}
+
+/** `(INT, VAR_IN_OUT REAL) : BOOL`: a METHOD's parameters, inputs without their kind, and result. */
+function signatureText(method: MethodDeclaration): string {
+  const params = signatureParams(method).map(({ type, blockType }) =>
+    blockType === "VAR_INPUT"
+      ? typeText(type)
+      : `${blockType} ${typeText(type)}`,
+  );
+  return `(${params.join(", ") || "void"}) : ${method.returnType === undefined ? "void" : typeText(method.returnType)}`;
+}
+
 /** The parameters of a method the C++ signature carries, in order. */
-function signatureParams(
-  method: MethodDeclaration,
-): Array<{ name: string; type: TypeReference; blockType: string }> {
-  const out: Array<{ name: string; type: TypeReference; blockType: string }> =
-    [];
+function signatureParams(method: MethodDeclaration): SignatureParam[] {
+  const out: SignatureParam[] = [];
   for (const block of method.varBlocks) {
     if (
       block.blockType !== "VAR_INPUT" &&

@@ -66,7 +66,7 @@ END_PROGRAM`,
 describe("C2: a METHOD's ARRAY result into a VAR_INPUT ARRAY[*]", () => {
   const SRC = `TYPE Arr : ARRAY[1..3] OF INT; END_TYPE
 FUNCTION_BLOCK FB
-METHOD M : Arr
+METHOD PUBLIC M : Arr
   M[1] := 1;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -89,7 +89,7 @@ END_PROGRAM`;
     const r = compile(
       `TYPE Arr : ARRAY[1..3] OF INT; END_TYPE
 FUNCTION_BLOCK Inner
-METHOD M : Arr
+METHOD PUBLIC M : Arr
   M[1] := 1;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -214,7 +214,7 @@ VAR_OUTPUT v : INT := 7; END_VAR
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Outer
 VAR_OUTPUT r : REFERENCE TO Inner; END_VAR
-METHOD FB_init : BOOL
+METHOD PUBLIC FB_init : BOOL
 VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
 ${body}
 END_METHOD
@@ -366,7 +366,9 @@ describe("C7: one diagnostic for a temporal logical operand", () => {
     );
     expect(
       r.errors.filter(
-        (e) => e.message === "Operator 'AND' does not apply to TIME and INT; AND, OR and XOR take no date or time operand",
+        (e) =>
+          e.message ===
+          "Operator 'AND' does not apply to TIME and INT; AND, OR and XOR take no date or time operand",
       ),
     ).toHaveLength(1);
   });

@@ -326,6 +326,13 @@ END_PROGRAM
       expect(errorsOf(source("PUBLIC"), options)).toEqual([]);
     });
   }
+
+  it("written without an access specifier says why it is PROTECTED under iec-3", () => {
+    expect(errorsOf(source(""), { dialect: "iec-3" })).toEqual([
+      "FUNCTION_BLOCK 'FB' implements 'I' but does not provide method 'M': the one it inherits is PROTECTED (it has no access specifier, which IEC 61131-3 reads as PROTECTED), an interface's is PUBLIC",
+    ]);
+    expect(errorsOf(source(""))).toEqual([]);
+  });
 });
 
 const INSTANCE_BLOCKS = `TYPE S : STRUCT i1 : I; f1 : FX; END_STRUCT END_TYPE
