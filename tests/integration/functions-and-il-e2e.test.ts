@@ -270,3 +270,26 @@ END_PROGRAM
     expect(run(src, ["R", "T"], SETS[set])).toBe("1111 12");
   });
 });
+
+describeIfGpp("a product of a signed and an unsigned integer", () => {
+  it.each(Object.keys(SETS))("is one value in both orders (%s)", (set) => {
+    const src = `TYPE AU : UDINT; END_TYPE
+TYPE SR : DINT(-100..100); END_TYPE
+TYPE ST : STRUCT p : LINT := UDINT#3 * DINT#-7; q : LINT := DINT#-7 * UDINT#3; END_STRUCT; END_TYPE
+VAR_GLOBAL g : LINT := UDINT#3 * DINT#-7; END_VAR
+PROGRAM Main
+VAR ud : UDINT := 3; d : DINT := -7; i : INT := -7; a : AU := 3; sr : SR := -7; dw : DWORD := 3;
+  ul : ULINT := 3; l : LINT := -7; big : UDINT := 4000000000; st : ST; lr : LREAL;
+  r : ARRAY[0..15] OF LINT; n : DINT; k : INT; ok : INT; END_VAR
+r[0] := ud * d; r[1] := d * ud; r[2] := ud * i; r[3] := i * ud; r[4] := a * sr; r[5] := sr * a;
+r[6] := dw * d; r[7] := d * dw; r[8] := MUL(ud, d); r[9] := MUL(d, ud); r[10] := st.p; r[11] := st.q; r[12] := g;
+lr := ul * l; r[13] := TO_LINT(lr); lr := l * ul; r[14] := TO_LINT(lr);
+n := ud * d; r[15] := n;
+FOR k := 0 TO 15 DO IF r[k] = -21 THEN ok := ok + 1; END_IF; END_FOR;
+IF ABS(ud * d) = 21 AND ABS(d * ud) = 21 THEN ok := ok + 100; END_IF;
+IF big * DINT#2 = 8000000000 AND DINT#2 * big = 8000000000 THEN ok := ok + 1000; END_IF;
+END_PROGRAM
+`;
+    expect(run(src, ["OK"], SETS[set])).toBe("1116");
+  });
+});

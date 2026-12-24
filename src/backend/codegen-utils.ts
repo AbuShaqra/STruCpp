@@ -72,7 +72,7 @@ export function mixedSignComparisonCpp(
   return undefined;
 }
 
-/** The operands of `expr`, cast to the type a division of mixed signs is computed in. */
+/** The operands of `expr`, cast to the type a product or division of mixed signs is computed in. */
 export function divisionOperands(
   expr: BinaryExpression,
   left: string,
@@ -86,7 +86,7 @@ export function divisionOperands(
       ];
 }
 
-/** Whether `expr` is a division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
+/** Whether `expr` is a product or division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
 export function dividesMixedSigns(expr: Expression): boolean {
   switch (expr.kind) {
     case "ParenthesizedExpression":

@@ -40216,6 +40216,8 @@ export class TypeChecker {
     if (
       value?.resolvedType === undefined ||
       (value.kind !== "BinaryExpression" && value.kind !== "UnaryExpression") ||
+      // Of mixed signs: computed signed, whatever its first operand
+      (value.kind === "BinaryExpression" && value.divideAs !== undefined) ||
       this.constantOperands(value)
     ) {
       return;
@@ -40464,14 +40466,28 @@ export class TypeChecker {
    * a negative constant, which C++ divides unsigned: both are divided as
    * LINT, by value for 32 bits. LINT cannot hold every ULINT or LWORD: that
    * warns (an error under iec-3 and --strict), as the comparisons do.
+   * `*` of two such values is a LINT too, whichever stands first; its low
+   * 32 or 64 bits are those of the unsigned product, so nothing warns.
    */
   private checkMixedSignDivision(expr: BinaryExpression): void {
     delete expr.divideAs;
+    if (expr.operator === "*") {
+      if (this.multipliesMixedSigns(expr.left, expr.right)) {
+        expr.divideAs = "LINT";
+      }
+      return;
+    }
     if (expr.operator !== "/" && expr.operator !== "MOD") return;
     const pair = this.mixedSignDivisionPair(expr.left, expr.right);
     if (pair === undefined) return;
     expr.divideAs = "LINT";
     this.reportMixedSignDivision(expr, `'${expr.operator}'`, pair);
+  }
+
+  /** Whether one of the factors is an unsigned integer of 32 bits or more and the other a signed one, a typed literal included. */
+  private multipliesMixedSigns(left: Expression, right: Expression): boolean {
+    const pair = this.mixedSignPair(left, right, true);
+    return pair?.signed.startsWith("signed ") === true;
   }
 
   private reportMixedSignDivision(
@@ -43478,9 +43494,12 @@ export class TypeChecker {
       return undefined;
     }
     const mixedDivision =
-      (operator === "/" || operator === "MOD") &&
       args.length === 2 &&
-      this.mixedSignDivisionPair(args[0]!.value, args[1]!.value) !== undefined;
+      (operator === "/" || operator === "MOD"
+        ? this.mixedSignDivisionPair(args[0]!.value, args[1]!.value) !==
+          undefined
+        : operator === "*" &&
+          this.multipliesMixedSigns(args[0]!.value, args[1]!.value));
     const types = new Set<string>();
     for (const { value } of mixedDivision ? [] : args) {
       const type = value.resolvedType;
@@ -43538,7 +43557,7 @@ export class TypeChecker {
     expr.comparisonOperator = binary;
     for (const node of chain) {
       const pair =
-        node.divideAs === undefined
+        node.divideAs === undefined || node.operator === "*"
           ? undefined
           : this.mixedSignDivisionPair(node.left, node.right);
       if (pair !== undefined) {
