@@ -1093,6 +1093,8 @@ export interface ReturnStatement extends ASTNode {
 export interface FunctionCallStatement extends ASTNode {
   kind: "FunctionCallStatement";
   call: FunctionCallExpression | MethodCallExpression;
+  /** Set for the IL instructions CAL, CALC and CALCN, which call no FUNCTION. */
+  ilCall?: true;
 }
 
 /**

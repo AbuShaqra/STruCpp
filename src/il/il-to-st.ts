@@ -65,6 +65,9 @@ export const ORIGIN_END = "\u0003";
 /** Between the IL line and the operand of an operator's mark. */
 export const ORIGIN_TARGET = "\u0004";
 
+/** After the line in the mark of what a CAL, CALC or CALCN calls. */
+export const ORIGIN_CALL = "\u0005";
+
 /** Between the line and the column of a mark that has both. */
 export const ORIGIN_COLUMN = ":";
 
@@ -650,7 +653,8 @@ class BlockConverter {
   /** The ST call a CAL, CALC or CALCN makes. */
   private instanceCall(instr: ILInstruction): string {
     const args = this.callArguments(instr.callParams ?? []);
-    return `${markOrigin(instr.operand ?? "", instr.operandLine ?? instr.sourceLine)}(${args.texts.join(", ")});`;
+    const at = `${instr.operandLine ?? instr.sourceLine}${ORIGIN_CALL}`;
+    return `${ORIGIN_START}${at}${ORIGIN_LINE_END}${instr.operand ?? ""}${ORIGIN_END}(${args.texts.join(", ")});`;
   }
 
   /**

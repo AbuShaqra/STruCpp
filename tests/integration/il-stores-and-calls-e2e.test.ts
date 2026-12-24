@@ -571,6 +571,7 @@ const CASES: Case[] = [
   ...INSTANCE_CASES,
   ...METHOD_CASES,
   ...FORMAL_CASES,
+  ...CALL_CASES,
 ];
 
 /** The declarations and one PROGRAM for each of `cases`. */
@@ -744,6 +745,36 @@ describe("the callee of an instruction", () => {
           options,
         ),
       ).toEqual([]);
+    }
+  });
+});
+
+describe("what CAL, S and R take", () => {
+  const VARS = "b : BOOL; r : INT; w : WORD; f : ARRAY[0..1] OF INT;";
+  const called = (name: string): string =>
+    `CAL calls a function block instance or a METHOD, and '${name}' is a FUNCTION: write ${name} without CAL`;
+
+  it.each([
+    ["CAL No(n => r)", `1:5 ${called("No")}`],
+    ["LD b\nCALC MAX(1, 2)", `2:6 ${called("MAX")}`],
+    ["LD b\nCALCN No(n => r)", `2:7 ${called("No")}`],
+    ["LD b\nJMPC L\nCAL ADD(1, 2)\nL:", `3:5 ${called("ADD")}`],
+    ["LD b\nS r", "2:3 S takes a BOOL, got INT"],
+    ["LD b\nR f[1]", "2:3 R takes a BOOL, got INT"],
+    ["LD b\nJMP L\nL: S w", "3:6 S takes a BOOL, got WORD"],
+    ["LD r\nS b", "1:4 S takes a BOOL, got INT"],
+    ["LD w\nR b", "1:4 R takes a BOOL, got WORD"],
+  ])("%j is refused", (body, message) => {
+    for (const options of Object.values(SETS)) {
+      expect(errorsOf(VARS, body, options)).toEqual([message]);
+    }
+  });
+
+  it("CAL of a METHOD or an instance named as a FUNCTION is accepted", () => {
+    const source =
+      "FUNCTION F1 : INT VAR_INPUT a : INT; END_VAR F1 := a; END_FUNCTION\nFUNCTION_BLOCK Own VAR MAX : TON; END_VAR METHOD PUBLIC F1 : INT F1 := 1; END_METHOD\nCAL F1()\nCAL MAX(IN := TRUE)\nEND_FUNCTION_BLOCK\nPROGRAM Main VAR o : Own; END_VAR\nCAL o()\nCAL o.F1()\nEND_PROGRAM\n";
+    for (const options of Object.values(SETS)) {
+      expect(compile(source, { ...options, libraries }).errors).toEqual([]);
     }
   });
 });

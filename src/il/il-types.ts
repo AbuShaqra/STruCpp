@@ -216,6 +216,8 @@ export interface ILTranspileResult {
     ilLine: number;
     ilColumn: number;
     operator?: boolean;
+    /** What a CAL, CALC or CALCN calls. */
+    called?: boolean;
   }>;
   /** Where each IL body lies, in the generated ST and in the original source. */
   bodyRanges?: ILBodyRange[];
