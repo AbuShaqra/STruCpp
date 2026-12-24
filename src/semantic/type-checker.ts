@@ -43364,10 +43364,10 @@ export class TypeChecker {
       return;
     }
     // A pointer's type may be named by its target: an address converts
-    const what = this.yieldsAddress(arg.value, scope)
-      ? undefined
-      : this.compositeOperand(this.resolveExprType(arg.value, scope));
-    if (what !== undefined) {
+    const what = this.compositeOperand(
+      arg.value.resolvedType ?? this.resolveExprType(arg.value, scope),
+    );
+    if (what !== undefined && !this.yieldsAddress(arg.value, scope)) {
       this.addError(
         `Argument 'IN' of '${upper}' is ${what}`,
         arg.value.sourceSpan.startLine,
