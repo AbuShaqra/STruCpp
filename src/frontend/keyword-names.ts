@@ -442,3 +442,99 @@ export function keywordsAsNames(lexed: IToken[]): IToken[] {
   });
   return changed ? out : input;
 }
+
+const TEST_BLOCK_ENDS: ReadonlySet<TokenType> = new Set([
+  tokens.END_TEST,
+  tokens.END_SETUP,
+  tokens.END_TEARDOWN,
+]);
+
+const TEST_BLOCK_STARTS: ReadonlySet<TokenType> = new Set([
+  tokens.TEST,
+  tokens.SETUP,
+  tokens.TEARDOWN,
+]);
+
+/** `ASSERT_EQ(...)` and the like: a word and its arguments. */
+const TEST_CALLS: ReadonlySet<TokenType> = new Set([
+  tokens.ADVANCE_TIME,
+  tokens.ASSERT_EQ,
+  tokens.ASSERT_NEQ,
+  tokens.ASSERT_TRUE,
+  tokens.ASSERT_FALSE,
+  tokens.ASSERT_GT,
+  tokens.ASSERT_LT,
+  tokens.ASSERT_GE,
+  tokens.ASSERT_LE,
+  tokens.ASSERT_NEAR,
+  tokens.MOCK_VERIFY_CALL_COUNT,
+  tokens.MOCK_VERIFY_CALLED,
+]);
+
+/** Whether the test word at `i` starts or ends what it is the word for. */
+function isTestKeyword(input: readonly IToken[], i: number): boolean {
+  const type = input[i]!.tokenType;
+  const before = input[i - 1];
+  const next = input[i + 1];
+  const nextIs = (types: ReadonlySet<TokenType>): boolean =>
+    next !== undefined && types.has(next.tokenType);
+  if (type === tokens.RETURNS) {
+    return input[i - 2]?.tokenType === tokens.MOCK_FUNCTION;
+  }
+  if (is(before, tokens.Dot)) return false;
+  const mocked =
+    before?.tokenType === tokens.MOCK ||
+    before?.tokenType === tokens.MOCK_FUNCTION;
+  if (mocked && isTestKeyword(input, i - 1)) return false;
+  // A colon ends a CASE label too, where a statement follows
+  const operand =
+    before !== undefined &&
+    BEFORE_NAME.has(before.tokenType) &&
+    !is(before, tokens.Colon);
+  const named =
+    nextIs(AFTER_NAME) ||
+    is(next, tokens.Colon) ||
+    is(next, tokens.AT) ||
+    isSetReset(next, input[i + 2]);
+  if (TEST_BLOCK_STARTS.has(type)) {
+    if (before === undefined || TEST_BLOCK_ENDS.has(before.tokenType)) {
+      return true;
+    }
+    if (type === tokens.TEST) {
+      return (
+        is(next, tokens.StringLiteral) || is(next, tokens.WideStringLiteral)
+      );
+    }
+    return !operand && !named;
+  }
+  if (TEST_BLOCK_ENDS.has(type)) {
+    if (next === undefined || nextIs(TEST_BLOCK_STARTS)) return true;
+    return !operand && (!named || is(next, tokens.Semicolon));
+  }
+  if (operand) return false;
+  if (TEST_CALLS.has(type)) return is(next, tokens.LParen) || !named;
+  // MOCK and MOCK_FUNCTION: a name follows; `MOCK;` forgot it, `x : Mock;` is a type
+  return !named || (is(next, tokens.Semicolon) && !is(before, tokens.Colon));
+}
+
+const TEST_WORDS: ReadonlySet<TokenType> = new Set([
+  ...TEST_BLOCK_STARTS,
+  ...TEST_BLOCK_ENDS,
+  ...TEST_CALLS,
+  tokens.MOCK,
+  tokens.MOCK_FUNCTION,
+  tokens.RETURNS,
+]);
+
+/**
+ * A test file's tokens with each word of the test syntax that stands for a
+ * name (`fb(test := 1)`, `fb.Setup()`, `mock := 2;`) as an Identifier: a
+ * program declares such names freely.
+ */
+export function testWordsAsNames(input: IToken[]): IToken[] {
+  return input.map((token, i) =>
+    TEST_WORDS.has(token.tokenType) && !isTestKeyword(input, i)
+      ? asName(token)
+      : token,
+  );
+}

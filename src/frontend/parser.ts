@@ -17,7 +17,7 @@ import {
 } from "chevrotain";
 import * as tokens from "./lexer.js";
 import { takeGlobalScopeDots } from "./global-scope-operator.js";
-import { keywordsAsNames } from "./keyword-names.js";
+import { keywordsAsNames, testWordsAsNames } from "./keyword-names.js";
 import { resolveErrorMessageProvider } from "./parser-error-message-provider.js";
 
 /** Contextual keywords accepted as names (derived from keyword metadata). */
@@ -4143,7 +4143,7 @@ export function parseTestSource(
   globalDots: ReadonlyMap<string, IToken>;
 } {
   const lexResult = tokens.tokenizeTest(source);
-  const named = keywordsAsNames(lexResult.tokens);
+  const named = keywordsAsNames(testWordsAsNames(lexResult.tokens));
   const scoped =
     options.globalScopeOperator === true
       ? takeGlobalScopeDots(named)
