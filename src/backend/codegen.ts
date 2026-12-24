@@ -1081,7 +1081,8 @@ export interface CodeGenResult {
 
   /**
    * With emitChunkMarkers (a library compile): each FUNCTION's and METHOD's
-   * effects beyond its parameters, by upper-case name (`F`, `FB.M`).
+   * effects beyond its parameters, by upper-case name (`F`, `FB.M`), and each
+   * accessor's (`FB.P#GET`, `FB.P#SET`).
    */
   pouEffects?: Map<string, BodyEffects>;
 
@@ -1816,6 +1817,11 @@ export class CodeGenerator {
   private libraryFunctions: Map<string, LibraryFunctionEntry> = new Map();
   /** Recorded effects of library METHODs, by upper-case `FB.M`. */
   private libraryMethodEffects = new Map<string, LibraryEffects>();
+  /** The effects of the accessors of library PROPERTYs, by `FB.P` in upper case; a getter an older archive does not record writes its instance. */
+  private libraryAccessorEffects = new Map<
+    string,
+    Record<"GET" | "SET", LibraryEffects>
+  >();
   /** The default STRING length of the library declaring each function, when not 254. */
   private libraryFunctionStringDefaults: Map<LibraryFunctionEntry, number> =
     new Map();
@@ -3907,6 +3913,10 @@ export class CodeGenerator {
           const property = `${fb.name.toUpperCase()}.${prop.name.toUpperCase()}`;
           if (!this.propertyNameMap.has(property)) {
             this.propertyNameMap.set(property, prop.name);
+            this.libraryAccessorEffects.set(property, {
+              GET: prop.getEffects ?? { instance: true },
+              SET: prop.setEffects ?? {},
+            });
           }
         }
         if (
@@ -13821,46 +13831,100 @@ export class CodeGenerator {
     prop: string,
     kind: "GET" | "SET",
   ): { reads: boolean; writes: boolean } {
-    // A library or unresolved accessor: not known, taken as reading and writing nothing
+    // An unresolved accessor: not known, taken as reading and writing nothing
     const none = { reads: false, writes: false };
-    const owners = this.implementingPous(this.resolvedTypeName(type) ?? type);
-    if (owners === undefined || !this.ast) return none;
+    if (!this.ast) return none;
+    const resolved = (this.resolvedTypeName(type) ?? type).toUpperCase();
     const get = kind === "GET";
     const out = { reads: false, writes: false };
+    const addLibrary = (owner: string): boolean => {
+      const e = this.libraryAccessorEffectsOf(owner, prop, kind);
+      out.reads ||= e?.reads === true;
+      out.writes ||= e?.writes === true || (get && e?.instance === true);
+      return e !== undefined;
+    };
+    // A library block, or the ones implementing an interface
+    if (this.isInterfaceType(resolved)) {
+      this.libraryImplementers(resolved).forEach(addLibrary);
+    } else if (blockNamed(this.ast, resolved) === undefined) {
+      addLibrary(resolved);
+    }
+    const owners = this.implementingPous(resolved) ?? [];
     const fbs = this.ast.functionBlocks;
     const upper = prop.toUpperCase();
     for (const owner of owners) {
       // The nearest block declaring the property
       let fb = declarationNamed(fbs, owner.toUpperCase());
       let decl: PropertyDeclaration | undefined;
+      let libraryBase: string | undefined;
       for (let depth = 0; fb !== undefined && depth < 32; depth++) {
         decl = declarationNamed(fb.properties, upper);
         if (decl !== undefined) break;
         const base = fb.extends?.toUpperCase();
         fb = declarationNamed(fbs, base);
+        if (fb === undefined) libraryBase = base;
       }
+      if (libraryBase !== undefined && addLibrary(libraryBase)) continue;
       if (fb === undefined || decl === undefined) return none;
-      const methodName = get ? decl.getterMethod : decl.setterMethod;
-      const method =
-        methodName !== undefined
-          ? declarationNamed(fb.methods, methodName.toUpperCase())
-          : undefined;
-      if (methodName !== undefined && method === undefined) return none;
-      const e = this.bodyEffects(
-        method?.name ?? decl.name,
-        `${fb.name.toUpperCase()}.${upper}#${kind}`,
-        method?.varBlocks ??
-          (get ? decl.getterVarBlocks : decl.setterVarBlocks) ??
-          [],
-        method?.body ?? (get ? decl.getter : decl.setter) ?? [],
-        this.memberBlocks(fb.name),
-        { name: fb.name, program: false },
-      );
+      const accessor = this.accessorBody(fb, decl, kind);
+      if (accessor === undefined) return none;
+      const e = this.accessorBodyEffects(fb, decl, kind, accessor);
       out.reads ||= e.reads;
       // A getter storing into its instance changes what a later read gives
       out.writes ||= e.writes || (get && e.instance);
     }
     return out;
+  }
+
+  /** The variables and statements of an accessor of `prop`, a PROPERTY of `fb`; undefined where the METHOD holding them is not found. */
+  private accessorBody(
+    fb: FunctionBlockDeclaration,
+    prop: PropertyDeclaration,
+    kind: "GET" | "SET",
+  ): { name: string; varBlocks: VarBlock[]; body: Statement[] } | undefined {
+    const get = kind === "GET";
+    const methodName = get ? prop.getterMethod : prop.setterMethod;
+    if (methodName !== undefined) {
+      return declarationNamed(fb.methods, methodName.toUpperCase());
+    }
+    return {
+      name: prop.name,
+      varBlocks: (get ? prop.getterVarBlocks : prop.setterVarBlocks) ?? [],
+      body: (get ? prop.getter : prop.setter) ?? [],
+    };
+  }
+
+  private accessorBodyEffects(
+    fb: FunctionBlockDeclaration,
+    prop: PropertyDeclaration,
+    kind: "GET" | "SET",
+    accessor: { name: string; varBlocks: VarBlock[]; body: Statement[] },
+  ): BodyEffects {
+    return this.bodyEffects(
+      accessor.name,
+      `${fb.name.toUpperCase()}.${prop.name.toUpperCase()}#${kind}`,
+      accessor.varBlocks,
+      accessor.body,
+      this.memberBlocks(fb.name),
+      { name: fb.name, program: false },
+    );
+  }
+
+  /** The effects of an accessor of library PROPERTY `prop` of block `type`, or of the nearest library base declaring it. */
+  private libraryAccessorEffectsOf(
+    type: string,
+    prop: string,
+    kind: "GET" | "SET",
+  ): LibraryEffects | undefined {
+    let owner: string | undefined = type.toUpperCase();
+    for (let depth = 0; owner !== undefined && depth < 32; depth++) {
+      const effects = this.libraryAccessorEffects.get(
+        `${owner}.${prop.toUpperCase()}`,
+      );
+      if (effects !== undefined) return effects[kind];
+      owner = this.libraryFBExtends.get(owner);
+    }
+    return undefined;
   }
 
   /**
@@ -13962,6 +14026,16 @@ export class CodeGenerator {
             { name: fb.name, program: false },
           ),
         );
+      }
+      for (const p of fb.properties) {
+        for (const kind of ["GET", "SET"] as const) {
+          const accessor = this.accessorBody(fb, p, kind);
+          if (accessor === undefined) continue;
+          out.set(
+            `${fb.name.toUpperCase()}.${p.name.toUpperCase()}#${kind}`,
+            this.accessorBodyEffects(fb, p, kind, accessor),
+          );
+        }
       }
     }
     return out;

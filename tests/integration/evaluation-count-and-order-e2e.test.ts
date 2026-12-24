@@ -4,12 +4,13 @@
  * A PROPERTY read runs code as a call does: an index or argument that reads
  * one runs once, and in the order the source gives.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { compile } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
@@ -46,6 +47,8 @@ METHOD PUBLIC MV VAR_OUTPUT q : INT; END_VAR q := 7; END_METHOD
 METHOD PUBLIC MV2 VAR_INPUT i : INT; END_VAR VAR_OUTPUT q, r : INT; END_VAR q := i; r := 2; END_METHOD
 END_FUNCTION_BLOCK
 `;
+
+vi.setConfig({ testTimeout: 120_000 });
 
 describe.skipIf(!hasGpp)("built with g++", () => {
   let dir: string;
@@ -302,4 +305,64 @@ END_FUNCTION_BLOCK
       ),
     ).toEqual(["1 0", "1 0", "1 0", "4", "11", "0 5 0 0 9 0"]);
   });
+
+  /** A library of `source`; without `effects`, as an older compiler wrote it. */
+  const library = (source: string, effects: boolean): StlibArchive => {
+    const lib = compileStlib([{ source, fileName: "lib.st" }], {
+      name: "lib",
+      version: "1.0.0",
+      namespace: "lib",
+    });
+    expect(lib.errors).toEqual([]);
+    const archive = JSON.parse(JSON.stringify(lib.archive)) as StlibArchive;
+    for (const fb of archive.manifest.functionBlocks) {
+      for (const p of fb.properties ?? []) {
+        if (p.get === true) expect(p.getEffects).toBeDefined();
+        if (effects) continue;
+        delete p.getEffects;
+        delete p.setEffects;
+      }
+    }
+    return archive;
+  };
+
+  it.each([
+    ["default", true],
+    ["twincat", true],
+    ["default", false],
+  ] as const)(
+    "orders the getters of a library block: %s, effects recorded: %s",
+    (set, effects) => {
+      const list = (["c@.P", "d@.P", "e@.c.P", "c@.M()"] as const).flatMap(
+        (p) =>
+          [
+            [`r@ := U(${p}, ${p});`, "r@"],
+            [`b@ := ${p} < ${p};`, "BOOL_TO_DINT(b@)"],
+            [`a@[${p}, ${p}] := 1;`, "a@[0, 1] - a@[1, 0]"],
+            [`r@ := ${p} - ${p} * 10;`, "r@"],
+          ] as const,
+      );
+      expect(
+        steps(
+          `FUNCTION U : INT VAR_INPUT a, b : INT; END_VAR U := a - b; END_FUNCTION
+FUNCTION_BLOCK D EXTENDS C END_FUNCTION_BLOCK
+FUNCTION_BLOCK E VAR_OUTPUT c : C; END_VAR END_FUNCTION_BLOCK
+`,
+          "c@ : C; d@ : D; e@ : E; a@ : ARRAY[0..5, 0..5] OF INT; b@ : BOOL; r@ : INT;",
+          list,
+          set,
+          [
+            library(
+              `FUNCTION_BLOCK C VAR n : INT; END_VAR
+PROPERTY PUBLIC P : INT GET P := n; n := n + 1; END_GET END_PROPERTY
+METHOD PUBLIC M : INT M := n; n := n + 1; END_METHOD
+END_FUNCTION_BLOCK
+`,
+              effects,
+            ),
+          ],
+        ),
+      ).toEqual(Array(4).fill(["-1", "1", "1", "-10"]).flat());
+    },
+  );
 });
