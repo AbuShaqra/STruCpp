@@ -797,6 +797,8 @@ export interface GlobalListScope {
   isOtherGlobal(name: string): boolean;
   /** The FUNCTION, enumeration type or enumeration value `name` is globally, reached past a local of its name. */
   pastLocal?(name: string): PastLocal | undefined;
+  /** Whether bare `name` is a base's PRIVATE variable here, which a derived block cannot see. */
+  inheritsPrivate?(name: string): boolean;
   /** Where no alias can be defined (a test file): why a hidden global is out of reach. */
   hiddenBy?: string;
 }
@@ -816,6 +818,17 @@ export class GlobalListResolver {
 
   private get idle(): boolean {
     return this.lists.lists.size === 0 && !this.globalDots;
+  }
+
+  /** Whether bare `name` means a list's global past a base's PRIVATE member. */
+  private pastPrivate(name: string, scope: GlobalListScope): boolean {
+    const upper = name.toUpperCase();
+    return (
+      scope.inheritsPrivate?.(name) === true &&
+      [...this.lists.lists.values()].some(
+        (l) => l.variables.get(upper)?.toUpperCase() === upper,
+      )
+    );
   }
 
   /** Rewrite every qualified access in `stmts` (recursively) in place. */
@@ -944,6 +957,11 @@ export class GlobalListResolver {
         stmt.pointer = ex(stmt.pointer);
         break;
       case "ForStatement":
+        if (this.pastPrivate(stmt.controlVariable, scope)) {
+          const { controlVariable: name, sourceSpan } = stmt;
+          const at = this.dotTarget(name, undefined, sourceSpan, scope, false);
+          if (at !== undefined) stmt.controlVariable = at.name;
+        }
         this.checkUnqualified(
           stmt.controlVariable,
           stmt.sourceSpan,
@@ -1295,6 +1313,9 @@ export class GlobalListResolver {
         : undefined
       : expr.fieldAccess[0];
     let name: string | undefined;
+    if (expr.globalDot === undefined && this.pastPrivate(expr.name, scope)) {
+      expr.globalDot = expr.sourceSpan;
+    }
     if (expr.globalDot !== undefined) {
       const at = this.dotTarget(
         expr.name,
@@ -1363,6 +1384,9 @@ export class GlobalListResolver {
       return;
     }
     const member = parts[1];
+    if (expr.globalDot === undefined && this.pastPrivate(head, scope)) {
+      expr.globalDot = expr.sourceSpan;
+    }
     if (expr.globalDot !== undefined) {
       if (expr.instance !== undefined) return;
       const at = this.dotTarget(head, member, expr.sourceSpan, scope, true);

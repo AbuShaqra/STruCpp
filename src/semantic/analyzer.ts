@@ -1775,6 +1775,13 @@ export class SemanticAnalyzer {
       },
       isGlobal,
       isOtherGlobal,
+      inheritsPrivate: (name): boolean => {
+        const upper = name.toUpperCase();
+        return (
+          scope.lookup(upper) === globalScope.lookupLocal(upper) &&
+          this.inheritedPrivate(upper, ctx)?.kind === "variable"
+        );
+      },
       pastLocal: (name): PastLocal | undefined => {
         const upper = name.toUpperCase();
         const local = scope.lookup(upper);
@@ -12794,12 +12801,31 @@ export class SemanticAnalyzer {
     ctx: UndeclaredVarContext,
     span: { startLine: number; startCol: number; file?: string },
   ): void {
-    if (ctx.fbName === undefined) return;
+    const found = this.inheritedPrivate(upper, ctx);
+    if (found === undefined) return;
+    this.addError(
+      found.kind === "variable"
+        ? `'${upper}' is a PRIVATE variable of FUNCTION_BLOCK '${found.owner}'; only '${found.owner}' itself can access it`
+        : `Cannot access PRIVATE property '${upper}' of '${found.owner}' from outside '${found.owner}'.`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** The PRIVATE variable or property of a base that `upper` names in a derived block; undefined for any other name. */
+  private inheritedPrivate(
+    upper: string,
+    ctx: UndeclaredVarContext,
+  ): { kind: "variable" | "property"; owner: string } | undefined {
+    if (ctx.fbName === undefined) return undefined;
     const own = this.symbolTables.lookupFunctionBlock(ctx.fbName);
-    if (own === undefined) return;
-    if (this.symbolTables.getFBScope(ctx.fbName)?.lookupLocal(upper)) return;
+    if (own === undefined) return undefined;
+    if (this.symbolTables.getFBScope(ctx.fbName)?.lookupLocal(upper)) {
+      return undefined;
+    }
     if (declarationNamed(own.declaration.properties, upper) !== undefined) {
-      return;
+      return undefined;
     }
     const visited = new Set<FunctionBlockSymbol>([own]);
     let sym = this.symbolTables.lookupFunctionBlockBase(own);
@@ -12817,30 +12843,17 @@ export class SemanticAnalyzer {
           block?.blockType === "VAR" && block.access?.[0] === "PRIVATE"
             ? true
             : libMember?.access === "PRIVATE";
-        if (priv) {
-          this.addError(
-            `'${upper}' is a PRIVATE variable of FUNCTION_BLOCK '${sym.name}'; only '${sym.name}' itself can access it`,
-            span.startLine,
-            span.startCol,
-            span.file,
-          );
-        }
-        return;
+        return priv ? { kind: "variable", owner: sym.name } : undefined;
       }
       const prop = declarationNamed(sym.declaration.properties, upper);
       if (prop !== undefined) {
-        if (prop.visibility === "PRIVATE") {
-          this.addError(
-            `Cannot access PRIVATE property '${upper}' of '${sym.name}' from outside '${sym.name}'.`,
-            span.startLine,
-            span.startCol,
-            span.file,
-          );
-        }
-        return;
+        return prop.visibility === "PRIVATE"
+          ? { kind: "property", owner: sym.name }
+          : undefined;
       }
       sym = this.symbolTables.lookupFunctionBlockBase(sym);
     }
+    return undefined;
   }
 
   /** Whether a PROPERTY declared `type` can be accessed as `.field`. */
