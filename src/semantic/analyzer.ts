@@ -10357,10 +10357,25 @@ export class SemanticAnalyzer {
           return [];
       }
     };
+    /** Those an alias or ARRAY type is spelled with, behind a reference too; a STRUCT is named alone. */
+    const spelledWith = (
+      name: string,
+    ): Array<{ type: string; via: string }> => {
+      const def = types.get(name)?.definition;
+      if (def?.kind !== "TypeReference" && def?.kind !== "ArrayDefinition") {
+        return [];
+      }
+      const type = def.kind === "ArrayDefinition" ? def.elementType : def;
+      return [
+        { type: (type.elementTypeName ?? type.name).toUpperCase(), via: "" },
+      ];
+    };
     const reported = new Set<string>();
-    const done = new Set<string>();
-    for (const start of types.keys()) {
-      if (done.has(start)) continue;
+    const report = (
+      edges: (name: string) => Array<{ type: string; via: string }>,
+      message: (name: string, steps: string) => string,
+    ): void => {
+      const done = new Set<string>();
       // Depth-first: a type met again on the current path closes a cycle
       const path: Array<{ type: string; via: string }> = [];
       const onPath = new Set<string>();
@@ -10385,7 +10400,7 @@ export class SemanticAnalyzer {
             )
             .join("");
           this.addError(
-            `TYPE '${types.get(cycle[0]!.type)!.name}' holds itself (${types.get(cycle[0]!.type)!.name}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
+            message(types.get(cycle[0]!.type)!.name, steps),
             first.sourceSpan.startLine,
             first.sourceSpan.startCol,
             first.sourceSpan.file,
@@ -10395,13 +10410,23 @@ export class SemanticAnalyzer {
         if (done.has(name) || !types.has(name)) return;
         onPath.add(name);
         path.push({ type: name, via });
-        for (const next of holds(name)) visit(next.type, next.via);
+        for (const next of edges(name)) visit(next.type, next.via);
         path.pop();
         onPath.delete(name);
         done.add(name);
       };
-      visit(start, "");
-    }
+      for (const start of types.keys()) visit(start, "");
+    };
+    report(
+      holds,
+      (name, steps) =>
+        `TYPE '${name}' holds itself (${name}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
+    );
+    report(
+      spelledWith,
+      (name, steps) =>
+        `TYPE '${name}' refers to nothing but itself (${name}${steps}); only a member of a STRUCT, UNION or FUNCTION_BLOCK may refer back to the type it is in`,
+    );
   }
 
   /**

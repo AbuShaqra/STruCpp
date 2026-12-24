@@ -228,3 +228,48 @@ PROPERTY PUBLIC Y : INT GET Y := ${value}; END_GET END_PROPERTY END_FUNCTION_BLO
     ).toEqual([]);
   });
 });
+
+describe.each(["sources", "library"])("recursive types of the %s", (from) => {
+  it.each([
+    ["A : POINTER TO A;", "A -> A"],
+    ["A : REF_TO A;", "A -> A"],
+    ["A : ARRAY[0..1] OF POINTER TO A;", "A -> A"],
+    ["A : POINTER TO ARRAY[0..1] OF A;", "A -> A"],
+    ["A : POINTER TO C; C : REFERENCE TO A;", "A -> C -> A"],
+  ])("%s refers to nothing but itself", (types, cycle) => {
+    const source = `TYPE ${types} END_TYPE\n`;
+    const { errors } =
+      from === "sources"
+        ? compile(source + main("x : A;", "r := 1;"), { features: FEATURES })
+        : compileStlib([{ fileName: "l.st", source }], {
+            name: "LC",
+            version: "1.0.0",
+            namespace: "lc",
+            features: FEATURES,
+          });
+    expect(errors.map((e) => e.message)).toEqual([
+      `TYPE 'A' refers to nothing but itself (${cycle}); only a member of a STRUCT, UNION or FUNCTION_BLOCK may refer back to the type it is in`,
+    ]);
+  });
+
+  it.skipIf(!hasGpp).each([
+    ["U : UNION p : POINTER TO U; n : LWORD; END_UNION;", "x.p := ADR(y);"],
+    ["U : UNION p : REF_TO U; n : LWORD; END_UNION;", "x.p := REF(y);"],
+    [
+      "PU : POINTER TO U; U : UNION p : PU; n : LWORD; END_UNION;",
+      "x.p := ADR(y);",
+    ],
+    [
+      "PU : POINTER TO U; U : STRUCT p : PU; n : LWORD; END_STRUCT;",
+      "x.p := ADR(y);",
+    ],
+  ])("%s runs", (types, bind) => {
+    expect(
+      run(
+        from,
+        main("x, y : U;", `${bind} y.n := 5; r := LWORD_TO_INT(x.p^.n);`),
+        `TYPE ${types} END_TYPE\n`,
+      ),
+    ).toBe("5");
+  });
+});

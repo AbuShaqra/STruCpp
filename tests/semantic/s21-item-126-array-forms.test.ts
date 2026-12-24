@@ -142,11 +142,11 @@ PROGRAM MAIN VAR a : A4L := [${elements}]; END_VAR END_PROGRAM
       errors(`TYPE S : STRUCT a : ARRAY[0..1] OF INT; END_STRUCT END_TYPE
 PROGRAM P VAR s : S; x : INT; END_VAR x := s.a[1, 1]; END_PROGRAM
 `),
-    ).toEqual(["'S.a' has 1 dimension but is indexed with 2 indices."]);
+    ).toEqual(["'s.a' has 1 dimension but is indexed with 2 indices."]);
     expect(
       errors(`TYPE S : STRUCT a : ARRAY[0..1] OF INT; END_STRUCT END_TYPE
 PROGRAM P VAR s : S; END_VAR s.a[1, 1] := 2; END_PROGRAM
 `),
-    ).toEqual(["'S.a' has 1 dimension but is indexed with 2 indices."]);
+    ).toEqual(["'s.a' has 1 dimension but is indexed with 2 indices."]);
   });
 });
