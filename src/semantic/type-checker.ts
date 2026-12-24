@@ -10033,7 +10033,7 @@ export class TypeChecker {
           )
         : undefined;
     const operand = reference ?? pointer;
-    if (operand === undefined) return false;
+    if (operand === undefined) return this.refuseAddressOffset(expr, scope);
     // `NOT r` is told as `r AND 1` is
     this.addError(
       expr.operator === "NOT"
@@ -10048,6 +10048,65 @@ export class TypeChecker {
     this.refusedReferenceArithmetic.add(expr);
     this.refusedArithmeticEpoch++;
     return true;
+  }
+
+  /**
+   * `p + 1.5`, `ADR(x) - t`: an address is offset by an integer or a bit
+   * string, not by a REAL, BOOL, date, time, string or composite. True when refused.
+   */
+  private refuseAddressOffset(
+    expr: BinaryExpression | UnaryExpression,
+    scope: Scope,
+  ): boolean {
+    if (
+      expr.kind !== "BinaryExpression" ||
+      (expr.operator !== "+" && expr.operator !== "-")
+    ) {
+      return false;
+    }
+    for (const [address, offset] of [
+      [expr.left, expr.right],
+      [expr.right, expr.left],
+    ] as const) {
+      if (!this.isAddressValue(address, scope)) continue;
+      const what = this.nonOffsetKind(offset, scope);
+      if (what === undefined) continue;
+      const { startLine, startCol, file } = offset.sourceSpan;
+      this.addError(
+        `An address can only be offset by + or - an integer, not by ${what}`,
+        startLine,
+        startCol,
+        file,
+      );
+      this.refusedReferenceArithmetic.add(expr);
+      this.refusedArithmeticEpoch++;
+      return true;
+    }
+    return false;
+  }
+
+  /** The type of `e` when no address is offset by it, as a message names it. */
+  private nonOffsetKind(e: Expression, scope: Scope): string | undefined {
+    if (this.addressNet(e, scope) !== 0 || isNullLiteral(e)) return undefined;
+    const name = this.operandElementaryName(e, scope);
+    if (name === undefined || this.elementaryTypes[name] === undefined) {
+      const type = this.accessedType(unparenthesized(e), scope);
+      const upper = this.aliasBase(type?.name ?? "").toUpperCase();
+      return type !== undefined &&
+        (type.referenceKind ?? "none") === "none" &&
+        (typeNamed(this.ast, upper)?.definition.kind === "StructDefinition" ||
+          this.knownFunctionBlockName(upper))
+        ? type.name
+        : undefined;
+    }
+    return name === "BOOL" ||
+      name === "REAL" ||
+      name === "LREAL" ||
+      TEMPORAL_ANY_NAMES.has(name) ||
+      this.stringKindOf(ELEMENTARY_TYPES[name]) !== undefined ||
+      this.charTypeOf(ELEMENTARY_TYPES[name]) !== undefined
+      ? name
+      : undefined;
   }
 
   /**
@@ -24605,6 +24664,18 @@ export class TypeChecker {
               ) {
                 addressBound.add(bound);
               }
+            }
+            const by =
+              stmt.step === undefined
+                ? undefined
+                : this.nonOffsetKind(stmt.step, scope);
+            if (by !== undefined) {
+              this.addError(
+                `FOR control variable '${spelled}' is a POINTER TO, which steps by an integer, not by ${by}`,
+                stmt.step!.sourceSpan.startLine,
+                stmt.step!.sourceSpan.startCol,
+                stmt.step!.sourceSpan.file,
+              );
             }
           }
           // A date, time or string bound has no integer value (Table 72)

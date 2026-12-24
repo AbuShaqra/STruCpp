@@ -20,6 +20,7 @@ import {
 
 const DEFAULT: CompileOptions = {};
 const IEC3: CompileOptions = { dialect: "iec-3" };
+const STRICT: CompileOptions = { strict: true };
 const TWINCAT: CompileOptions = {
   features: (
     JSON.parse(
@@ -366,6 +367,23 @@ FUNCTION_BLOCK H METHOD PUBLIC M g(); g.p^ := 6; END_METHOD END_FUNCTION_BLOCK
 PROGRAM Main
 VAR h : H; r : INT; END_VAR
 h.M(); r := g.p^;
+END_PROGRAM
+`,
+  },
+  {
+    name: "offsets an address by integers, bit strings, enumerations and differences",
+    options: [DEFAULT, TWINCAT, STRICT],
+    result: "3",
+    source: `
+TYPE E1 : (A1, B1); SR : INT(0..9); END_TYPE
+PROGRAM Main
+VAR a : ARRAY[0..9] OF INT := [0, 1, 2, 3, 4, 5]; p, q : POINTER TO INT; x : INT := 2; w : DWORD := 2; sr : SR := 2; d : LINT; rl : REAL := 2.0; l : LREAL; r : INT; END_VAR
+q := ADR(a[0]);
+p := q + x + w - sr;
+p := p + REAL_TO_INT(rl) + (x * 2) - (p - p) - 4;
+d := 2 + p - q;
+l := (p - q) + 1.5;
+IF d = 6 AND l > 5.4 AND l < 5.6 THEN r := p^ + 1; END_IF;
 END_PROGRAM
 `,
   },

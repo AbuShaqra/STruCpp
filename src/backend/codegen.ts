@@ -2917,6 +2917,7 @@ export class CodeGenerator {
     let net = 0;
     let proto: string | undefined;
     let xwordNet = 0;
+    let real = false;
     interface Frame {
       e: Expression;
       sign: number;
@@ -2975,7 +2976,14 @@ export class CodeGenerator {
         ) {
           xwordNet += f.sign;
         }
-        parts.push(`strucpp::iec_byte_offset(${this.generateExpression(e)})`);
+        const code = this.generateExpression(e);
+        // `(p - q) + 1.5`: a REAL joins a number, it moves no address
+        if (this.isRealValued(e)) {
+          real = true;
+          parts.push(`(${code})`);
+        } else {
+          parts.push(`strucpp::iec_byte_offset(${code})`);
+        }
         stack.pop();
       }
     }
@@ -2984,6 +2992,7 @@ export class CodeGenerator {
       // decltype: the address is not evaluated a second time
       return `reinterpret_cast<decltype(${proto})>(${total})`;
     }
+    if (real) return `(${total})`;
     // `xw - ADR(y)`: an __XWORD address balances the ADR terms
     if (net === 0 || net + xwordNet === 0) {
       return `static_cast<std::intptr_t>(${total})`;
@@ -2993,6 +3002,16 @@ export class CodeGenerator {
       return `static_cast<std::uintptr_t>(${total})`;
     }
     return undefined;
+  }
+
+  /** `e` was typed REAL or LREAL. */
+  private isRealValued(e: Expression): boolean {
+    const t = e.resolvedType;
+    const name =
+      t === undefined
+        ? undefined
+        : this.elementaryAliasBase(typeNameUtil(t).toUpperCase());
+    return name === "REAL" || name === "LREAL";
   }
 
   /** A + / - chain that adrArithmetic computes as an address. */

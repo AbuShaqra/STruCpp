@@ -11,6 +11,7 @@ import type { CompileOptions } from "../../src/index.js";
 
 const DEFAULT: CompileOptions = {};
 const IEC3: CompileOptions = { dialect: "iec-3" };
+const STRICT: CompileOptions = { strict: true };
 const TWINCAT: CompileOptions = {
   features: (
     JSON.parse(
@@ -117,6 +118,62 @@ END_FUNCTION_BLOCK
 PROGRAM Main
 VAR a : FB; r : INT; END_VAR
 a(); a.p^.o := 4;
+END_PROGRAM`,
+  },
+  {
+    name: "refuses an address offset by a value of another type",
+    options: [DEFAULT, TWINCAT, STRICT],
+    errors: [
+      "6: An address can only be offset by + or - an integer, not by REAL",
+      "7: An address can only be offset by + or - an integer, not by REAL",
+      "8: An address can only be offset by + or - an integer, not by REAL",
+      "9: An address can only be offset by + or - an integer, not by BOOL",
+      "10: An address can only be offset by + or - an integer, not by TIME",
+      "11: An address can only be offset by + or - an integer, not by DATE",
+      "12: An address can only be offset by + or - an integer, not by STRING",
+      "13: An address can only be offset by + or - an integer, not by STRING",
+      "14: An address can only be offset by + or - an integer, not by WSTRING",
+      "15: An address can only be offset by + or - an integer, not by S1",
+      "16: An address can only be offset by + or - an integer, not by FB",
+    ],
+    source: `TYPE S1 : STRUCT a : INT; END_STRUCT; AR : REAL; END_TYPE
+FUNCTION F : INT VAR_INPUT i : POINTER TO INT; END_VAR END_FUNCTION
+FUNCTION_BLOCK FB END_FUNCTION_BLOCK
+PROGRAM Main
+VAR p : POINTER TO INT; x : INT; rl : REAL; ar : AR; b : BOOL; t : TIME; d : DATE; s : STRING; ws : WSTRING; st : S1; f1 : FB; r : INT; END_VAR
+p := p + rl;
+p := p - ar;
+p := 1.5 + p;
+p := p + b;
+p := p + t;
+p := p - d;
+p := p + s;
+p := p + '2';
+p := p + ws;
+p := p + st;
+p := p + f1;
+END_PROGRAM`,
+  },
+  {
+    name: "refuses a non-integer offset in chains, arguments, comparisons and FOR",
+    options: [DEFAULT, TWINCAT, STRICT],
+    errors: [
+      "6: An address can only be offset by + or - an integer, not by REAL",
+      "7: An address can only be offset by + or - an integer, not by REAL",
+      "8: An address can only be offset by + or - an integer, not by REAL",
+      "9: An address can only be offset by + or - an integer, not by REAL",
+      "10: FOR control variable 'p' is a POINTER TO, which steps by an integer, not by REAL",
+    ],
+    source: `TYPE S1 : STRUCT a : INT; END_STRUCT; AR : REAL; END_TYPE
+FUNCTION F : INT VAR_INPUT i : POINTER TO INT; END_VAR END_FUNCTION
+FUNCTION_BLOCK FB END_FUNCTION_BLOCK
+PROGRAM Main
+VAR p : POINTER TO INT; x : INT; rl : REAL; ar : AR; b : BOOL; t : TIME; d : DATE; s : STRING; ws : WSTRING; st : S1; f1 : FB; r : INT; END_VAR
+p := p + 1 + 1.5;
+p := ADR(x) + (x + rl);
+r := F(p + rl);
+IF p + 1.5 = p THEN r := 1; END_IF;
+FOR p := ADR(x) TO ADR(x) BY 1.5 DO r := 1; END_FOR;
 END_PROGRAM`,
   },
 ];
