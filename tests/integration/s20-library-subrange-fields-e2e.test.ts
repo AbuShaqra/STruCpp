@@ -47,8 +47,8 @@ VAR c : LSRX; v : INT := 11; END_VAR
 c := v;
 END_PROGRAM
 PROGRAM Konst
-VAR l : LSRT; END_VAR
-l := 101;
+VAR l : LSRT; v : INT := 101; END_VAR
+l := v;
 END_PROGRAM`;
 
 const MAIN = `
@@ -108,7 +108,7 @@ describe("S20 item 80: stores into library subrange ARRAY fields and expression 
       'C = strucpp::iec_subrange_store(2, ::strucpp::LSRX_MIN, ::strucpp::LSRX_MAX, "C",',
     );
     expect(result.cppCode).toContain(
-      'L = strucpp::iec_subrange_store(101, ::strucpp::LSRT_MIN, ::strucpp::LSRT_MAX, "L",',
+      'L = strucpp::iec_subrange_store(V, ::strucpp::LSRT_MIN, ::strucpp::LSRT_MAX, "L",',
     );
   });
 

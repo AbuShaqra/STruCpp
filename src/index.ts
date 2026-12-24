@@ -143,6 +143,7 @@ import {
 import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
 import {
   buildSiblingLibraryNamespaces,
+  hiddenDeclarationRenames,
   lowerLibraryNamespaces,
   lowerTestFileLibraryNamespaces,
   sourceDeclaredNames,
@@ -2827,11 +2828,24 @@ function runPipeline(
     const recordCppNames = mergedOptions.cppNamesAsDeclared === true;
     // First: a qualified library name is its bare name for every pass after.
     namespaceLibraries = [...(mergedOptions.libraries ?? [])];
+    const renamesHidden =
+      mergedOptions.cppNamesAsDeclared !== true &&
+      groupMetadata === undefined &&
+      hasFeature(dialect.features, FEATURES.library_namespaces);
+    const renamedAnyway = renamesHidden
+      ? hiddenDeclarationRenames(
+          ast,
+          mergedOptions.testFiles ?? [],
+          mergedOptions.libraries ?? [],
+          () => "",
+        )
+      : undefined;
     const namespaceErrors = lowerLibraryNamespaces(
       ast,
       mergedOptions.libraries ?? [],
       {
         clashRenames,
+        ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
         wordCounters: hasFeature(dialect.features, FEATURES.word_counters),
         warn: (message, span) =>
@@ -2866,7 +2880,12 @@ function runPipeline(
           structuredClone(testFile),
           ast,
           mergedOptions.libraries ?? [],
-          { clashRenames, enabled: true, featureMessage: () => "" },
+          {
+            clashRenames,
+            ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
+            enabled: true,
+            featureMessage: () => "",
+          },
         );
       }
     }
@@ -3699,7 +3718,10 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
             )?.toString()
           : undefined);
       if (typeof low === "string" && !subrangeLows.has(key)) {
-        subrangeLows.set(key, integerLiteralExpression(low));
+        subrangeLows.set(key, {
+          ...integerLiteralExpression(low),
+          withinSubrange: true,
+        });
       }
       // A subrange's or ARRAY type's own default (no baseType is recorded for those)
       if (

@@ -39,6 +39,7 @@ import { LibraryBlockResolver } from "../library/library-base.js";
 import { wordCounterNames } from "../library/word-counters.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { isElementaryType } from "./type-registry.js";
 import { resolveFieldDeclaration } from "./type-utils.js";
 import {
   addClashRename,
@@ -160,6 +161,8 @@ export interface LibraryNamespaceOptions {
    * (see clash-renames.ts). Without it such a name is refused.
    */
   clashRenames?: ClashRenames;
+  /** Declarations renamed whatever else names them, by library (`hiddenDeclarationRenames`). */
+  renamedAnyway?: ClashRenames;
   /** The program is compiled already, with these renames: a name takes only one of them, or one its archives hold. */
   compiled?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Sibling libraries sharing a multi-library group compile. */
@@ -817,6 +820,7 @@ export function lowerLibraryNamespaces(
       info.library.toUpperCase() === refOwner.toUpperCase();
     if (
       locals.has(upper) ||
+      isRenamedAnyway(info.library, upper) ||
       (!groupMode && ownDeclared.has(upper) && !selfTarget)
     ) {
       const hidden = archives.find((a) => a.manifest.name === info.library);
@@ -925,6 +929,11 @@ export function lowerLibraryNamespaces(
     }
     return name;
   };
+
+  /** Whether a use elsewhere renames `library`'s `upper`: every other use takes the new name too. */
+  function isRenamedAnyway(library: string, upper: string): boolean {
+    return options.renamedAnyway?.get(library)?.has(upper) === true;
+  }
 
   /** Library `library`'s `upper` under its name beside another declaration; undefined (reported) where a compiled program lacks it. */
   function renameBeside(
@@ -1094,6 +1103,12 @@ export function lowerLibraryNamespaces(
     ) {
       return name;
     }
+    if (isRenamedAnyway(library, upper)) {
+      const renamed = clashRenamedName(upper, library);
+      addClashRename(options.clashRenames, library, upper);
+      renamedDeclarations.set(renamed, { library, upper });
+      return renamed;
+    }
     const emitted = [...namespaces.values()]
       .find((n) => n.library === library)
       ?.emittedTypeNames.get(upper);
@@ -1102,6 +1117,57 @@ export function lowerLibraryNamespaces(
     }
     renamedDeclarations.set(emitted, { library, upper });
     return emitted;
+  };
+
+  /** A bare call's FUNCTION `name` under the name a use elsewhere gives it. */
+  const bareLibraryFunction = (name: string): string => {
+    const upper = name.toUpperCase();
+    const library = owner.get(upper);
+    return library !== undefined && isRenamedAnyway(library, upper)
+      ? bareLibraryType(name)
+      : name;
+  };
+
+  /** The types of the variables of the POU being lowered that may have no members, as written. */
+  let localTypes: ReadonlyMap<string, string> = new Map();
+  /** `E.B` beside a variable E without members: a value of a library's enumeration E. */
+  const namesValuePastLocal = (v: VariableExpression): boolean => {
+    const upper = v.name.toUpperCase();
+    const field = v.fieldAccess[0]?.toUpperCase();
+    const library = owner.get(upper);
+    const type = localTypes.get(upper);
+    if (
+      field === undefined ||
+      type === undefined ||
+      library === undefined ||
+      !isRenamedAnyway(library, upper)
+    ) {
+      return false;
+    }
+    const bare = type.slice(type.lastIndexOf(".") + 1).toUpperCase();
+    const infos = [...namespaces.values()];
+    return (
+      infos
+        .find((n) => n.library === library)
+        ?.enumMembers.get(upper)
+        ?.has(field) === true &&
+      (isElementaryType(bare) || infos.some((n) => n.enums.has(bare)))
+    );
+  };
+  /** Lower a POU whose variables are `locals`. */
+  const lowerPou = (pou: ASTNode, locals: ReadonlySet<string>): void => {
+    const types = new Map<string, string>();
+    walkAST(pou, (n) => {
+      if (n.kind !== "VarDeclaration") return;
+      const { names, type } = n as VarDeclaration;
+      if (type.referenceKind !== "none" || type.arrayDimensions !== undefined) {
+        return;
+      }
+      for (const name of names) types.set(name.toUpperCase(), type.name);
+    });
+    localTypes = types;
+    lowerNode(pou, locals);
+    localTypes = new Map();
   };
 
   /** The operands of SIZEOF: a name there may be a type's. */
@@ -1211,6 +1277,13 @@ export function lowerLibraryNamespaces(
             .slice(outerNamespaceCount(parts, call.sourceSpan, locals))
             .join(".");
           const dot = call.functionName.indexOf(".");
+          if (
+            dot < 0 &&
+            call.instance === undefined &&
+            !locals.has(call.functionName.toUpperCase())
+          ) {
+            call.functionName = bareLibraryFunction(call.functionName);
+          }
           if (dot <= 0 || call.functionName.indexOf(".", dot + 1) !== -1) {
             break;
           }
@@ -1257,7 +1330,9 @@ export function lowerLibraryNamespaces(
           const named = v.name.toUpperCase();
           if (
             (v.fieldAccess.length > 0 || typeOperands.has(v)) &&
-            (v.typedLiteral === true || !locals.has(named)) &&
+            (v.typedLiteral === true ||
+              !locals.has(named) ||
+              namesValuePastLocal(v)) &&
             // A global `ctu` is not the block
             !(bareWordNames.has(named) && declared.has(named))
           ) {
@@ -1398,8 +1473,8 @@ export function lowerLibraryNamespaces(
     });
   };
 
-  for (const p of ast.programs) lowerNode(p, variableNames(p.varBlocks, p));
-  for (const f of ast.functions) lowerNode(f, variableNames(f.varBlocks, f));
+  for (const p of ast.programs) lowerPou(p, variableNames(p.varBlocks, p));
+  for (const f of ast.functions) lowerPou(f, variableNames(f.varBlocks, f));
   // `EXTENDS NS.X` / `IMPLEMENTS NS.I`: a library block or interface named
   // through its namespace. Refused for the feature only, it is still that
   // one, so its members are not reported again as undeclared.
@@ -1462,7 +1537,7 @@ export function lowerLibraryNamespaces(
     else if (errors.length > reported) base.name = base.name.slice(dot + 1);
   }
   for (const fb of ast.functionBlocks) {
-    lowerNode(fb, blockMemberNames(fb, ast, archives, renamedDeclarations));
+    lowerPou(fb, blockMemberNames(fb, ast, archives, renamedDeclarations));
   }
   for (const a of ast.actions) lowerNode(a, none);
   for (const i of ast.interfaces) lowerNode(i, none);
@@ -1470,6 +1545,70 @@ export function lowerLibraryNamespaces(
   for (const b of ast.globalVarBlocks) lowerNode(b, none);
   for (const c of ast.configurations) lowerNode(c, none);
   return errors;
+}
+
+/**
+ * The library declarations that lowering the sources and `testFiles` renames
+ * beside a variable of their name (`e` beside `LA.E.B`), found on copies. The
+ * pass then gives every use of one the new name, also a use before it.
+ */
+export function hiddenDeclarationRenames(
+  ast: CompilationUnit,
+  testFiles: readonly TestFile[],
+  archives: readonly StlibArchive[],
+  featureMessage: (construct: string) => string,
+): ClashRenames {
+  const renames: ClashRenames = new Map();
+  const declared = new Set(
+    archives.flatMap(({ manifest: m }) =>
+      [...m.types, ...m.functionBlocks, ...m.functions].map((d) =>
+        d.name.toUpperCase(),
+      ),
+    ),
+  );
+  if (declared.size === 0) return renames;
+  const own = new Set(ast.functionBlocks.map((b) => b.name.toUpperCase()));
+  // A library base's members are not read here: one may have such a name
+  let hides = ast.functionBlocks.some(
+    (b) => b.extends !== undefined && !own.has(b.extends.toUpperCase()),
+  );
+  const visit = (node: ASTNode): void => {
+    if (hides) return;
+    walkAST(node, (n) => {
+      if (
+        n.kind === "VarDeclaration" &&
+        (n as VarDeclaration).names.some((v) => declared.has(v.toUpperCase()))
+      ) {
+        hides = true;
+      }
+      return !hides;
+    });
+  };
+  visit(ast);
+  for (const file of testFiles) {
+    for (const block of [
+      ...(file.setup?.varBlocks ?? []),
+      ...file.testCases.flatMap((tc) => tc.varBlocks),
+    ]) {
+      visit(block);
+    }
+  }
+  if (!hides) return renames;
+  const options: LibraryNamespaceOptions = {
+    clashRenames: renames,
+    enabled: true,
+    featureMessage,
+  };
+  lowerLibraryNamespaces(structuredClone(ast), archives, options);
+  for (const file of testFiles) {
+    lowerTestFileLibraryNamespaces(
+      structuredClone(file),
+      structuredClone(ast),
+      archives,
+      options,
+    );
+  }
+  return renames;
 }
 
 /**

@@ -46,6 +46,8 @@ export interface TypedNode extends ASTNode {
   realIntoInteger?: true;
   /** Resolved type after type checking */
   resolvedType?: IECType;
+  /** Set by the analyzer on an initial value that is a constant inside its variable's subrange. */
+  withinSubrange?: true;
   /**
    * Set by the type checker on an address (`ADR(x)`, `REF(x)`, `ADR(x) + n`)
    * stored in a 64-bit integer that is a TYPE alias or subrange, or a REF

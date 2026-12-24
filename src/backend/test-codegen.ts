@@ -231,7 +231,12 @@ export class TestCodeGenerator extends CodeGenerator {
     cppType: string,
     fn: Pick<FunctionDeclaration, "name" | "returnType">,
   ): string {
-    const code = this.emitInitializer(value, cppType, fn.returnType.name);
+    const code = this.emitInitializer(
+      value,
+      cppType,
+      fn.returnType.name,
+      fn.name,
+    );
     return (
       this.subrangeChecked(fn.returnType, code, value, fn.name, value) ?? code
     );
@@ -550,16 +555,20 @@ export class TestCodeGenerator extends CodeGenerator {
     expr: Expression,
     cppType: string,
     stTypeName: string | undefined,
+    /** What the value is stored in, for a fault's message. */
+    owner?: string,
   ): string {
     const saved = this.outputTempFrame;
     const temps: string[] = [];
     this.outputTempFrame = temps;
+    this.initialValueTarget = owner;
     try {
       const value = this.generateInitializer(expr, cppType, stTypeName);
       return temps.length === 0
         ? value
         : `[&]() -> ${cppType} { ${temps.join(" ")} return ${value}; }()`;
     } finally {
+      this.initialValueTarget = undefined;
       this.outputTempFrame = saved;
     }
   }

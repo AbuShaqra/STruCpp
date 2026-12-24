@@ -530,6 +530,10 @@ This file is the summary; that file is the detail.
     interface kept past its instance and a derived block copied into a base's VAR_INPUT warn. Open: `gp REF= gx` with a global REF_TO fails in g++.
   - **6E assignment attempt:** `?=` (Ed. 3, every dialect) and IL `ST?`. Open: ARRAY[*] OF an interface fails in g++.
   - A library constant named like an enumeration value could be written and its address taken (since 1E); refused again as any constant.
+  - **8A enumerations and subranges:** every store into a subrange is checked (outputs, in/outs, inherited members of a library's block too) and a constant outside it is an
+    error; `subrange-values.ts` holds the one constant folding (`foldIntegerConstant`); a POINTER TO an enumeration moves as any other pointer; `x.Bb` of a
+    variable x of an enumeration is refused; a library declaration is renamed wherever a variable hides it (`hiddenDeclarationRenames`, `library_namespaces` on). The
+    worker's final report is missing; the related suites were run here at the merge.
   - **7B configurations:** a duplicate CONFIGURATION or program instance is an error; a second CONFIGURATION warns that it is outside the debug table and `--build`;
     a RESOURCE without a TASK builds (a default task runs it); instances of one name in two RESOURCEs get C++ members of their own; a program's constructor takes the
     globals it reads. The worker's final report is missing: it stopped after its last commit, and the related suites were run here at the merge.

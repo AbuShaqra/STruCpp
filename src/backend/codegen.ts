@@ -4079,6 +4079,7 @@ export class CodeGenerator {
     }
 
     this.enumInitialNames = enumeratorInitialNames(ast);
+    this.initialValueOwners = undefined;
     // Build set of known struct/UDT types and enum member maps
     const enumDescriptors: Array<{ name: string; members: string[] }> = [];
     for (const td of ast.types) {
@@ -6598,6 +6599,7 @@ export class CodeGenerator {
   }
 
   private collectVarInstMembers(fb: {
+    name?: string;
     methods: MethodDeclaration[];
   }): VarInstMember[] {
     const result: VarInstMember[] = [];
@@ -6621,14 +6623,21 @@ export class CodeGenerator {
         const { name, decl } = byName.get(upper)!;
         const cppType = this.mapTypeRefToCpp(decl.type);
         const mangledName = `__${method.name}__${name}`;
-        const value = decl.initialValue
-          ? this.generateInitializer(
-              decl.initialValue,
+        const { initialValue } = decl;
+        let value: string | undefined;
+        if (initialValue !== undefined) {
+          const pou =
+            this.faultPou ??
+            (fb.name === undefined ? method.name : `${fb.name}.${method.name}`);
+          this.withFaultPou(pou, this.faultOwner, () => {
+            value = this.generateInitializer(
+              initialValue,
               cppType,
               decl.type.name,
               decl.type,
-            )
-          : undefined;
+            );
+          });
+        }
         // A FUNCTION is declared after the classes: a member function calls it
         const calls =
           decl.initialValue !== undefined && holdsCall(decl.initialValue);
@@ -10295,9 +10304,20 @@ export class CodeGenerator {
               s.kind === "field" ? [s.name] : [],
             ),
           ].join(".");
-    const scalar = this.subrangeChecked(type, value, valueExpr, shown, target);
-    if (scalar !== undefined) return scalar;
-    // A whole ARRAY OF a subrange from an array of another element type: each element checked
+    return (
+      this.subrangeChecked(type, value, valueExpr, shown, target) ??
+      this.subrangeArrayChecked(type, value, valueExpr, shown, target)
+    );
+  }
+
+  /** A whole ARRAY OF a subrange from an array of another element type: `value` with each element checked. */
+  private subrangeArrayChecked(
+    type: TypeShape,
+    value: string,
+    valueExpr: Expression | undefined,
+    shown: string,
+    site: { sourceSpan: SourceSpan },
+  ): string | undefined {
     const element = this.subrangeName(this.arrayElementShape(type));
     if (
       element === undefined ||
@@ -10315,7 +10335,7 @@ export class CodeGenerator {
     ) {
       return undefined;
     }
-    return `strucpp::iec_subrange_store_each(${value}, ::strucpp::${element}_MIN, ::strucpp::${element}_MAX, "${shown}", ${this.faultSite(target)})`;
+    return `strucpp::iec_subrange_store_each(${value}, ::strucpp::${element}_MIN, ::strucpp::${element}_MAX, "${shown}", ${this.faultSite(site)})`;
   }
 
   /** The element type of an inline or named ARRAY type (through aliases); undefined for any other. */
@@ -11303,6 +11323,13 @@ export class CodeGenerator {
       : this.enumCasts(code, e.base, e.param, e.arg);
   }
 
+  /** `code` copied back into `arg`: checked against its range when that is a subrange. */
+  private copyOutValue(arg: VariableExpression, code: string): string {
+    return this.lastFieldBitIndex(arg) === undefined
+      ? (this.subrangeStore(arg, code) ?? code)
+      : code;
+  }
+
   private inOutCopyCore(
     copyArg: InOutCopyArg,
     tmp: string,
@@ -11379,10 +11406,12 @@ export class CodeGenerator {
       (addressInto !== undefined || arg.enumCapture !== undefined) &&
       cppType !== undefined
     ) {
-      const out =
+      const out = this.copyOutValue(
+        arg,
         addressInto !== undefined
           ? this.addressAsInteger(addressInto, tmp)
-          : this.capturedEnum(arg, tmp);
+          : this.capturedEnum(arg, tmp),
+      );
       const store = copyArg.sharedElement
         ? this.compositeGlobalStore(arg, out)
         : (this.bitStore(arg, out) ??
@@ -11410,7 +11439,7 @@ export class CodeGenerator {
     const outRaw = outOf(tmp);
     const out = capture
       ? this.structBaseCopyExpression(outRaw, captureFrom, captureTo)
-      : this.inOutEnumCast(arg, outRaw, false);
+      : this.copyOutValue(arg, this.inOutEnumCast(arg, outRaw, false));
     const structBack =
       arg.structCopyFrom !== undefined && arg.structCopyTo !== undefined
         ? { from: arg.structCopyFrom, to: arg.structCopyTo }
@@ -15879,6 +15908,7 @@ export class CodeGenerator {
 
   /** `code` of `value`, read through where a call returns a REFERENCE TO. */
   private readThroughCall(value: Expression, code: string): string {
+    if (this.checkedInitialValues.has(value)) return code;
     let inner = value;
     while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
     return this.returnsReference(inner)
@@ -28533,7 +28563,22 @@ export class CodeGenerator {
     declaredType?: ArrayInitTypeInfo,
   ): string {
     this.initializerDepth++;
+    const checked: Expression[] = [];
     try {
+      const type: ArrayInitTypeInfo | undefined =
+        declaredType ??
+        (stTypeName === undefined || /^IEC_(Ptr|REF)/.test(cppType)
+          ? undefined
+          : { name: stTypeName });
+      if (type !== undefined) {
+        this.checkInitialSubranges(
+          value,
+          type,
+          this.initialValueOwner(value),
+          checked,
+          true,
+        );
+      }
       return this.generateInitializerBody(
         value,
         cppType,
@@ -28541,9 +28586,125 @@ export class CodeGenerator {
         declaredType,
       );
     } finally {
+      for (const e of checked) this.argumentSnapshots.delete(e);
       this.initializerDepth--;
     }
   }
+
+  /** Values of `checkInitialSubranges`, which reads them through any returned REFERENCE TO. */
+  private readonly checkedInitialValues = new WeakSet<Expression>();
+
+  /**
+   * Hold the checked C++ of each value of an initial value that goes into a
+   * subrange and is not known to be inside it (`withinSubrange`), through
+   * STRUCT and ARRAY initializers. `held` receives the values held.
+   */
+  private checkInitialSubranges(
+    written: Expression,
+    type: ArrayInitTypeInfo,
+    owner: string,
+    held: Expression[],
+    whole: boolean,
+  ): void {
+    if (
+      (type.referenceKind ?? "none") !== "none" ||
+      this.aliasReferenceKind(type.name) !== undefined
+    ) {
+      return;
+    }
+    let value = written;
+    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    if (value.kind === "ArrayLiteralExpression") {
+      const element = this.arrayElementAccess(
+        type.name,
+        undefined,
+        undefined,
+        type,
+      );
+      const rows = value.elementsAreArrays !== true;
+      const rest = value.fillRest === undefined ? [] : [value.fillRest];
+      for (const e of [...value.elements, ...rest]) {
+        const at = e.kind === "ArrayLiteralExpression" && rows ? type : element;
+        if (at !== undefined) {
+          this.checkInitialSubranges(e, at, owner, held, false);
+        }
+      }
+      return;
+    }
+    if (value.kind === "StructInitializerExpression") {
+      for (const el of value.elements) {
+        // A SET checks the value it is given
+        if (this.resolvePropertyName(type.name, el.name) !== undefined) {
+          continue;
+        }
+        const field = this.storeLookup.field(type.name, el.name)?.type;
+        if (field !== undefined) {
+          this.checkInitialSubranges(
+            el.value,
+            field,
+            `${owner}.${el.name}`,
+            held,
+            false,
+          );
+        }
+      }
+      return;
+    }
+    if (
+      written.withinSubrange === true ||
+      this.argumentSnapshots.has(written)
+    ) {
+      return;
+    }
+    const shape = type as TypeShape;
+    const element = this.arrayElementShape(shape);
+    if (
+      this.subrangeName(shape) === undefined &&
+      this.subrangeName(element) === undefined
+    ) {
+      return;
+    }
+    const code = this.readThroughCall(
+      written,
+      whole
+        ? this.generateExpression(written)
+        : this.withOwnOutputTemps(() => this.generateExpression(written)),
+    );
+    const checked =
+      this.subrangeChecked(shape, code, written, owner, written) ??
+      this.subrangeArrayChecked(shape, code, written, owner, written);
+    if (checked === undefined) return;
+    this.argumentSnapshots.set(written, checked);
+    this.checkedInitialValues.add(written);
+    held.push(written);
+  }
+
+  /** The variables whose initial value is `value`, for a fault's message. */
+  private initialValueOwner(value: Expression): string {
+    if (this.initialValueOwners === undefined) {
+      const owners = new Map<Expression, string>();
+      if (this.ast !== undefined) {
+        walkAST(this.ast, (node) => {
+          if (node.kind !== "VarDeclaration") return;
+          const { initialValue, names } = node as VarDeclaration;
+          if (initialValue !== undefined) {
+            owners.set(initialValue, names.join(", "));
+          }
+        });
+      }
+      this.initialValueOwners = owners;
+    }
+    return (
+      this.initialValueTarget ??
+      this.initialValueOwners.get(value) ??
+      "an initial value"
+    );
+  }
+
+  /** Set by the test runner's code: what the value being generated is stored in. */
+  protected initialValueTarget: string | undefined;
+
+  private initialValueOwners: Map<Expression, string> | undefined;
 
   /**
    * The GlobalVar a REF() operand lives in, when it is a CONFIGURATION global

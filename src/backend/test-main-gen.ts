@@ -767,6 +767,7 @@ class TestFunctionGenerator {
                   decl.initialValue,
                   cppType,
                   decl.type.name,
+                  decl.names.join(", "),
                 )}`
               : "";
           const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
@@ -999,6 +1000,7 @@ class TestFunctionGenerator {
       decl.initialValue!,
       cppType,
       decl.type.name,
+      decl.names.join(", "),
     );
     const head = `strucpp::iec_struct_init<${cppType}>(`;
     return init.startsWith(head)
@@ -1056,6 +1058,7 @@ class TestFunctionGenerator {
             decl.initialValue,
             cppType,
             decl.type.name,
+            decl.names.join(", "),
           )};`,
         );
       } else {

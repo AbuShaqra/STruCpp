@@ -47,7 +47,7 @@ VAR
   v : INT := 200; i : INT := 1;
 END_VAR
 ls.arr[i] := v; ls.mi[i] := v; ls.x := v; e := v;
-ls.arr := ai; l := 0; l := 100; l := -1; h := 5;
+ls.arr := ai; l := 0; l := 100; h := 5;
 END_PROGRAM`;
 
 describe("S20 item 80: library subrange ARRAY fields and expression bounds (codegen)", () => {
@@ -70,14 +70,17 @@ describe("S20 item 80: library subrange ARRAY fields and expression bounds (code
     );
   });
 
-  it("checks a literal only outside the header's decimal bounds", () => {
+  it("refuses a literal outside the header's decimal bounds, and checks none inside", () => {
     const result = compile(PROGRAM, { libraries: [library()] });
     expect(result.errors).toEqual([]);
     expect(result.cppCode).toContain("    L = 0;");
     expect(result.cppCode).toContain("    L = 100;");
-    expect(result.cppCode).toContain(
-      'L = strucpp::iec_subrange_store(-1, ::strucpp::LSRT_MIN, ::strucpp::LSRT_MAX, "L",',
-    );
+    const refused = compile(PROGRAM.replace("l := 100;", "l := -1;"), {
+      libraries: [library()],
+    });
+    expect(refused.errors.map((e) => e.message)).toEqual([
+      "The value -1 is outside the subrange 0..100 of 'l'",
+    ]);
     // Bounds the header writes in hex are not read: checked at run time
     expect(result.cppCode).toContain(
       'H = strucpp::iec_subrange_store(5, ::strucpp::LSRH_MIN, ::strucpp::LSRH_MAX, "H",',
