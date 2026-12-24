@@ -23967,6 +23967,10 @@ export class TypeChecker {
           continue;
         }
         const kind = this.structReferenceFieldKind(field);
+        if (value !== undefined && kind === "none") {
+          const name = `${type.name}.${field.names[0] ?? ""}`.toUpperCase();
+          this.refuseAddressInDefault(field.type, value, name);
+        }
         const spelled = {
           pointer_to: "POINTER TO",
           ref_to: "REF_TO",
@@ -23995,6 +23999,48 @@ export class TypeChecker {
         );
       }
     }
+  }
+
+  /** `s : S := (n := REF(g))` in a STRUCT: an address for a member of the field `path`. */
+  private refuseAddressInDefault(
+    type: AccessType,
+    value: Expression,
+    path: string,
+    depth = 0,
+  ): void {
+    if (depth > 16) return;
+    if (value.kind === "StructInitializerExpression") {
+      for (const el of value.elements) {
+        const member = this.lookupMember(type.name, el.name);
+        if (member === undefined) continue;
+        this.refuseAddressInDefault(
+          member.type,
+          el.value,
+          `${path}.${el.name.toUpperCase()}`,
+          depth + 1,
+        );
+      }
+      return;
+    }
+    if (value.kind === "ArrayLiteralExpression") {
+      const element = this.initializerElementType(type);
+      if (element === undefined) return;
+      for (const e of value.elements) {
+        this.refuseAddressInDefault(element, e, path, depth + 1);
+      }
+      return;
+    }
+    if (value.kind !== "RefExpression" && !isAddressOf(value)) return;
+    const level = this.aliasExpandedShape(
+      this.referenceShapeOfType(type) ?? { chain: [], base: type.name },
+    ).chain[0];
+    if (level !== "ref_to" && level !== "pointer_to") return;
+    this.addError(
+      `${level === "ref_to" ? "REF_TO" : "POINTER TO"} initializers are not supported in a STRUCT; assign '${path}' in the body instead`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
   }
 
   /**
@@ -24388,8 +24434,8 @@ export class TypeChecker {
   }
 
   /**
-   * A structure initializer element for a REF_TO member other than 0, or a
-   * REF(x) a REFERENCE TO member cannot be bound to. True when refused.
+   * A structure initializer element for a REF_TO member other than REF(x) or
+   * NULL, or a REF(x) the member cannot refer to. True when nothing is left to check.
    */
   private refuseReferenceToElement(
     owner: string,
@@ -24400,15 +24446,22 @@ export class TypeChecker {
     const fieldShape = this.aliasExpandedShape(
       referenceShapeOf(field.type) ?? { chain: [], base: field.type.name },
     );
-    if (fieldShape.chain[0] === "ref_to" && fieldShape.chain.length === 1) {
+    if (fieldShape.chain[0] === "ref_to") {
       if (
         value.kind === "LiteralExpression" &&
         (value.literalType === "NULL" || isUntypedZero(value))
       ) {
         return false;
       }
+      if (value.kind === "RefExpression") {
+        return this.checkRefToInitialValue(
+          { ...field, names: [el.name] },
+          value,
+          this.initializerScope ?? this.symbolTables.globalScope,
+        );
+      }
       this.addError(
-        `Element '${el.name}' of ${owner} is a REF_TO: an initializer takes only 0`,
+        `Element '${el.name}' of ${owner} is a REF_TO: an initializer takes only REF(...) of a variable or NULL`,
         value.sourceSpan.startLine,
         value.sourceSpan.startCol,
         value.sourceSpan.file,
