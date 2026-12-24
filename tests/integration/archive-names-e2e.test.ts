@@ -5,7 +5,7 @@
  * built: as one group, each alone, some of each, or one compiled again beside
  * the group's others; in both load orders.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -15,6 +15,9 @@ import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
+
+// A test builds and runs a program per mix of archives
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const BUNDLED = discoverStlibs("libs").filter((a) =>
   a.manifest.name.startsWith("iec-st"),
@@ -418,5 +421,121 @@ FUNCTION G : INT VAR_INPUT e : EB; END_VAR G := TO_INT(e) * 10 + F(); END_FUNCTI
     );
     expect(program.errors).toEqual([]);
     expect(run(program.headerCode, program.cppCode)).toBe("11");
+  });
+
+  it.each(["namespaces", "twincat"] as const)(
+    "a member keeps its C++ name whatever its type is emitted as (%s)",
+    (set) => {
+      same(
+        set,
+        [
+          `TYPE I : STRUCT q : INT := 3; END_STRUCT; S : STRUCT i : I; END_STRUCT; END_TYPE
+TYPE Max : STRUCT q : INT := 5; END_STRUCT; H : STRUCT max : Max; END_STRUCT; END_TYPE
+FUNCTION_BLOCK B VAR_OUTPUT i : I; k : S; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK C VAR_OUTPUT c : INT := 3; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK K METHOD PUBLIC K : INT K := 4; END_METHOD END_FUNCTION_BLOCK`,
+          `TYPE I : STRUCT w : INT := 5; END_STRUCT; Z : STRUCT i : I; s : LA.I; l : S; END_STRUCT; END_TYPE
+TYPE Max : STRUCT w : INT := 6; END_STRUCT; J : STRUCT max : LA.Max; END_STRUCT; END_TYPE
+FUNCTION_BLOCK C END_FUNCTION_BLOCK
+FUNCTION_BLOCK K END_FUNCTION_BLOCK
+FUNCTION_BLOCK X
+VAR s : S; b : B; i : LA.I; own : I; h : H; j : J; max : Max; c : LA.C; k : LA.K; END_VAR
+METHOD PUBLIC M : INT
+VAR z : Z; END_VAR
+M := s.i.q + b.i.q + b.k.i.q + i.q + own.w + z.i.w + z.s.q + z.l.i.q;
+END_METHOD
+METHOD PUBLIC N : INT N := (h.max.q + j.max.q + max.w) * 10 + c.c + k.K(); END_METHOD
+END_FUNCTION_BLOCK`,
+        ],
+        "x : X; s : S;",
+        "o := (x.M() + s.i.q) * 1000 + x.N();",
+        "31167",
+      );
+    },
+  );
+
+  const speed = `TYPE Speed : STRUCT q : INT := 4; END_STRUCT; END_TYPE`;
+
+  it("a STRUCT's field named like a later library's TYPE", () => {
+    same(
+      "twincat",
+      [
+        `TYPE S1 : STRUCT speed : INT := 2; END_STRUCT; END_TYPE
+FUNCTION Fa : INT VAR s : S1; END_VAR Fa := s.speed; END_FUNCTION
+FUNCTION_BLOCK Ba VAR_OUTPUT speed : INT := 2; END_VAR END_FUNCTION_BLOCK`,
+        `${speed}
+TYPE S2 EXTENDS S1 : STRUCT s : Speed; END_STRUCT; END_TYPE
+TYPE S3 : STRUCT speed : INT := 1; s : Speed; END_STRUCT; END_TYPE
+FUNCTION Fb : INT VAR x : S2; y : S1; z : S3; END_VAR y := x; Fb := x.speed + y.speed + z.speed + z.s.q; END_FUNCTION
+FUNCTION_BLOCK Bb EXTENDS Ba VAR_OUTPUT s : Speed; b : Ba; END_VAR
+METHOD PUBLIC M : INT M := speed + s.q + b.speed; END_METHOD
+END_FUNCTION_BLOCK`,
+      ],
+      "s : S2; b : Bb;",
+      "o := (s.speed + s.s.q) * 100 + Fb() * 10 + b.M() - b.speed + Fa();",
+      "698",
+    );
+  });
+
+  it.each(["default", "twincat"] as const)(
+    "a METHOD named like a later library's TYPE (%s)",
+    (set) => {
+      same(
+        set,
+        [
+          `FUNCTION_BLOCK Ba METHOD PUBLIC Speed : INT Speed := 1; END_METHOD END_FUNCTION_BLOCK
+INTERFACE Ia METHOD Speed : INT END_METHOD END_INTERFACE
+FUNCTION Fa : INT VAR_INPUT i : Ia; END_VAR Fa := i.Speed(); END_FUNCTION`,
+          `${speed}
+FUNCTION Mk : Speed Mk.q := 7; END_FUNCTION
+INTERFACE Ib EXTENDS Ia METHOD G : INT VAR_INPUT v : Speed; speed : INT; END_VAR END_METHOD END_INTERFACE
+FUNCTION_BLOCK Bb EXTENDS Ba
+VAR s : Speed := (q := 9); a : ARRAY[0..1] OF Speed; p : REF_TO Speed; END_VAR
+METHOD PUBLIC R : Speed VAR_INPUT speed : INT; x : Speed := (q := 2); END_VAR R.q := speed + x.q; END_METHOD
+METHOD PUBLIC M : INT
+VAR t : Speed; END_VAR
+t := R(speed := 3); p := REF(s); M := p^.q + t.q + a[1].q + Speed(); t := Mk(); M := M + t.q;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Bi IMPLEMENTS Ib
+VAR s : Speed; END_VAR
+METHOD PUBLIC Speed : INT Speed := s.q + 1; END_METHOD
+METHOD PUBLIC G : INT VAR_INPUT v : Speed; speed : INT; END_VAR G := v.q + speed; END_METHOD
+END_FUNCTION_BLOCK`,
+        ],
+        "b : Bb; c : Bi; i : Ib; v : Speed;",
+        "i := c; o := b.M() * 1000 + b.Speed() * 100 + Fa(c) * 10 + i.G(v, 2);",
+        "26156",
+      );
+    },
+  );
+
+  it.each([
+    [
+      "enumeration",
+      "(V1, V2 := 5) := V2",
+      "TO_INT(Speed#V2) + TO_INT(s) - TO_INT(t)",
+    ],
+    ["subrange", "INT(2..9) := 5", "s + t - a[0]"],
+    ["ARRAY", "ARRAY[0..1] OF INT := [5, 0]", "s[0] + t[1] + a[1][1]"],
+    ["STRING", "STRING(5)", "5 + LEN(s) + LEN(t)"],
+  ])("a METHOD named like a later library's %s", (_, type, value) => {
+    same(
+      "twincat",
+      [
+        `FUNCTION_BLOCK Ba METHOD PUBLIC Speed : INT Speed := 1; END_METHOD END_FUNCTION_BLOCK`,
+        `TYPE Speed : ${type}; END_TYPE
+FUNCTION_BLOCK Bb EXTENDS Ba
+VAR s : Speed; a : ARRAY[0..1] OF Speed; END_VAR
+METHOD PUBLIC M : INT
+VAR t : Speed; END_VAR
+M := ${value} + Speed() * 10 + THIS^.Speed() * 10 + SUPER^.Speed() * 10;
+END_METHOD
+END_FUNCTION_BLOCK`,
+      ],
+      "b : Bb;",
+      "o := b.M();",
+      "35",
+    );
   });
 });

@@ -125,10 +125,10 @@ export interface MemberManglingContext {
   collisions?: ReadonlySet<string> | undefined;
 
   /**
-   * The C++ name of a member's type, where the unit emits the type under
-   * another name than declared; omitted where the names are already C++ names.
+   * The declared name of a member's type, which a member of a library compile
+   * is compared with ({@link declaredTypeNamesOf}); omitted: the name as given.
    */
-  cppTypeName?: ((typeName: string) => string) | undefined;
+  declaredTypeName?: ((typeName: string) => string) | undefined;
 }
 
 /**
@@ -160,11 +160,12 @@ export function memberFunctionNamesByFB(
       addInterface(names, base.toUpperCase(), seen);
     }
   };
+  const declaredName = declaredTypeNamesOf(ast);
   const result = new Map<string, Set<string>>();
   for (const fb of ast.functionBlocks) {
     const names = new Set(fb.methods.map((m) => m.name.toUpperCase()));
     // A member named like the block itself would name its constructor
-    names.add(fb.name.toUpperCase());
+    names.add(declaredName(fb.name).toUpperCase());
     const seen = new Set<string>();
     for (const i of fb.implements ?? []) {
       addInterface(names, i.toUpperCase(), seen);
@@ -172,6 +173,72 @@ export function memberFunctionNamesByFB(
     result.set(fb.name.toUpperCase(), names);
   }
   return result;
+}
+
+/**
+ * The name `ast`'s type is compared with a member's by. A library compile
+ * takes the declared one: the C++ name (`X__LA`, `MAX__L`) depends on what is
+ * compiled beside it, and the names of its members must not.
+ */
+export function declaredTypeNamesOf(
+  ast: CompilationUnit | undefined,
+): (typeName: string) => string {
+  const names = ast?.declaredTypeNames;
+  return names === undefined
+    ? (name) => name
+    : (name) => names.get(name.toUpperCase()) ?? name;
+}
+
+/** Whether a declaration is one of `library`'s; with no library, or none recorded, it is. */
+function isOfLibrary(
+  { libraryOwner }: { libraryOwner?: string },
+  library: string | undefined,
+): boolean {
+  return (
+    library === undefined ||
+    libraryOwner === undefined ||
+    libraryOwner.toUpperCase() === library.toUpperCase()
+  );
+}
+
+/** The library of each top-level declaration of a group compile, by upper-case name. */
+function declaringLibraries(ast: CompilationUnit): Map<string, string> {
+  const owners = new Map<string, string>();
+  for (const d of [
+    ...ast.functionBlocks,
+    ...ast.interfaces,
+    ...ast.programs,
+    ...ast.functions,
+    ...ast.types,
+  ]) {
+    if (d.libraryOwner !== undefined) {
+      owners.set(d.name.toUpperCase(), d.libraryOwner);
+    }
+  }
+  return owners;
+}
+
+/**
+ * {@link typeShadowingMemberNames} for the members of the declaration `owner`:
+ * in a group compile those of its library alone, as when it is compiled alone.
+ */
+export function shadowingNamesOf(
+  ast: CompilationUnit,
+): (owner: string | undefined) => ReadonlySet<string> {
+  const owners = declaringLibraries(ast);
+  const byLibrary = new Map<string | undefined, ReadonlySet<string>>();
+  return (owner) => {
+    const library =
+      owner === undefined
+        ? undefined
+        : owners.get(owner.split(".")[0]!.toUpperCase());
+    let names = byLibrary.get(library);
+    if (names === undefined) {
+      names = typeShadowingMemberNames(ast, library);
+      byLibrary.set(library, names);
+    }
+    return names;
+  };
 }
 
 /** The declarations of one scope: each type used, with the name it declares. */
@@ -184,8 +251,14 @@ type ScopeDeclarations = Array<{ name?: string; type: string }>;
  * the C++ name it is emitted under, `LT__L`): the C++ name would hide the
  * type. A variable named like its own type alone is rule 1, not this.
  */
-export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
-  const userTypes = userDefinedTypeNames(ast);
+export function typeShadowingMemberNames(
+  ast: CompilationUnit,
+  /** Only the scopes of this library of a group compile. */
+  library?: string,
+): Set<string> {
+  const declaredName = declaredTypeNamesOf(ast);
+  const declared = (name: string): string => declaredName(name).toUpperCase();
+  const userTypes = new Set([...userDefinedTypeNames(ast)].map(declared));
   const result = new Set<string>();
   const scopes: ScopeDeclarations[] = [];
   const add = (scope: ScopeDeclarations, blocks: readonly VarBlock[]): void => {
@@ -203,10 +276,11 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
     }
   };
   const typeNameOf = (type: TypeReference): string =>
-    (type.arrayDimensions !== undefined && type.elementTypeName !== undefined
-      ? type.elementTypeName
-      : type.name
-    ).toUpperCase();
+    declared(
+      type.arrayDimensions !== undefined && type.elementTypeName !== undefined
+        ? type.elementTypeName
+        : type.name,
+    );
   const withMethods = (
     blocks: readonly VarBlock[],
     methods: readonly MethodDeclaration[],
@@ -222,6 +296,7 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
     return scope;
   };
   for (const fb of ast.functionBlocks) {
+    if (!isOfLibrary(fb, library)) continue;
     scopes.push(
       withMethods(
         fb.varBlocks,
@@ -234,6 +309,7 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
     scopes.push(withMethods(prog.varBlocks, prog.methods, []));
   }
   for (const fn of ast.functions) {
+    if (!isOfLibrary(fn, library)) continue;
     scopes.push(
       withMethods(fn.varBlocks, [], fn.returnType ? [fn.returnType] : []),
     );
@@ -251,6 +327,7 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
   }
   for (const type of ast.types) {
     if (type.definition.kind !== "StructDefinition") continue;
+    if (!isOfLibrary(type, library)) continue;
     const scope: ScopeDeclarations = [];
     for (const decl of type.definition.fields) {
       addDecl(scope, decl);
@@ -277,11 +354,11 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
         }
         for (const used of [enumType?.toUpperCase(), upper]) {
           if (used !== undefined && enumTypes.has(used)) {
-            scope.push({ type: used });
+            scope.push({ type: declared(used) });
           }
         }
         for (const owner of enumOwners.get(upper) ?? []) {
-          scope.push({ type: owner });
+          scope.push({ type: declared(owner) });
         }
       });
     }
@@ -320,16 +397,16 @@ export function needsMemberMangling(
   ctx: MemberManglingContext,
 ): boolean {
   const upperMember = memberName.toUpperCase();
-  const cppType =
-    memberTypeName !== undefined && ctx.cppTypeName !== undefined
-      ? ctx.cppTypeName(memberTypeName)
+  const declaredType =
+    memberTypeName !== undefined && ctx.declaredTypeName !== undefined
+      ? ctx.declaredTypeName(memberTypeName)
       : memberTypeName;
 
   if (
     memberTypeName !== undefined &&
-    cppType !== undefined &&
+    declaredType !== undefined &&
     memberTypeName !== "" &&
-    upperMember === cppType.toUpperCase() &&
+    upperMember === declaredType.toUpperCase() &&
     ctx.isUserDefinedType(memberTypeName)
   ) {
     return true;
@@ -420,7 +497,9 @@ export function collisionsIn(
 
 /**
  * Adds to `renamedMethods` each METHOD, declared or inherited, whose class uses
- * the user type of its name: the member function would hide the type there.
+ * the user type of its name: the member function would hide the type there. One
+ * another library declares keeps its name, and is added to `hidingMethods`: the
+ * class names the type past it.
  */
 function renameMethodsHidingTypes(
   ast: CompilationUnit,
@@ -430,23 +509,43 @@ function renameMethodsHidingTypes(
     fromLibrary?: string,
   ) => LibraryMemberNames | undefined,
   renamedMethods: Map<string, Set<string>>,
+  hidingMethods: Map<string, Set<string>>,
 ): void {
   type Owner = {
     name: string;
     methods: ReadonlyArray<{ name: string }>;
     extends?: string | readonly string[] | undefined;
     implements?: readonly string[] | undefined;
+    libraryOwner?: string;
+    /** The library of an INTERFACE from an archive. */
+    library?: string;
   };
   const owners: Array<Owner & ASTNode> = [
     ...ast.functionBlocks,
-    ...ast.interfaces,
+    ...ast.interfaces.filter((i) => i.library === undefined),
     ...ast.programs,
   ];
   const named = new Map<string, Owner>();
-  for (const o of owners) named.set(o.name.toUpperCase(), o);
-  /** The METHOD names `owner` has, its bases' and interfaces' included. */
-  const methodsOf = (owner: Owner): Set<string> => {
-    const out = new Set<string>();
+  for (const o of [...ast.interfaces, ...owners]) {
+    named.set(o.name.toUpperCase(), o);
+    if (!("aliases" in o)) continue;
+    for (const alias of o.aliases ?? []) named.set(alias.toUpperCase(), o);
+  }
+  const libraryOf = (owner: Owner): string | undefined =>
+    (owner.library ?? owner.libraryOwner)?.toUpperCase();
+  const declaredName = declaredTypeNamesOf(ast);
+  /** The METHOD names `owner` has, its bases' and interfaces' included; whether another library declares one. */
+  const methodsOf = (owner: Owner): Map<string, boolean> => {
+    const out = new Map<string, boolean>();
+    const add = (
+      methods: ReadonlyArray<{ name: string }>,
+      isForeign: boolean,
+    ): void => {
+      for (const m of methods) {
+        const upper = m.name.toUpperCase();
+        out.set(upper, isForeign || out.get(upper) === true);
+      }
+    };
     const seen = new Set<string>();
     const pending: Array<{ name: string; library?: string | undefined }> = [
       { name: owner.name },
@@ -458,14 +557,14 @@ function renameMethodsHidingTypes(
       seen.add(key);
       const own = at.library === undefined ? named.get(upper) : undefined;
       if (own !== undefined) {
-        for (const m of own.methods) out.add(m.name.toUpperCase());
+        add(own.methods, libraryOf(own) !== libraryOf(owner));
         for (const name of [own.extends ?? [], own.implements ?? []].flat()) {
           pending.push({ name });
         }
         continue;
       }
       const block = libraryBlock(upper, at.library);
-      for (const m of block?.methods ?? []) out.add(m.name.toUpperCase());
+      add(block?.methods ?? [], true);
       if (block?.extends !== undefined) {
         pending.push({ name: block.extends, library: block.baseLibrary });
       }
@@ -473,24 +572,46 @@ function renameMethodsHidingTypes(
     return out;
   };
   for (const owner of owners) {
-    const hiding = [...methodsOf(owner)].filter(isUserDefinedType);
-    if (hiding.length === 0) continue;
+    const methods = methodsOf(owner);
+    if (methods.size === 0) continue;
+    /** Declared names of the user types the class uses. */
     const used = new Set<string>();
+    const use = (type: string): void => {
+      const name = declaredName(type).toUpperCase();
+      if (methods.has(name) && isUserDefinedType(type)) used.add(name);
+    };
     walkAST(owner, (node) => {
       if (node.kind !== "TypeReference") return;
       const type = node as TypeReference;
-      used.add(type.name.toUpperCase());
-      if (type.elementTypeName !== undefined) {
-        used.add(type.elementTypeName.toUpperCase());
-      }
+      use(type.name);
+      if (type.elementTypeName !== undefined) use(type.elementTypeName);
     });
     const upper = owner.name.toUpperCase();
-    for (const method of hiding) {
-      if (!used.has(method)) continue;
-      const methods = renamedMethods.get(upper) ?? new Set<string>();
-      renamedMethods.set(upper, methods.add(method));
+    for (const method of used) {
+      const target =
+        methods.get(method) === true ? hidingMethods : renamedMethods;
+      const names = target.get(upper) ?? new Set<string>();
+      target.set(upper, names.add(method));
     }
   }
+}
+
+/**
+ * The C++ `line` of a class with each type of `names` (upper-cased) spelled
+ * `::strucpp::NAME`: a METHOD of the name hides it there. A name before `(` is
+ * the METHOD's, one after `.`, `->` or `::` a member's.
+ */
+export function typesPastMethods(
+  line: string,
+  names: ReadonlySet<string>,
+): string {
+  return line.replace(
+    /"(?:\\.|[^"\\])*"|\/\/.*|(<?)(?<![\w.:]|->)\b([A-Za-z_]\w*)\b(?!\s*\()/g,
+    (text: string, angle?: string, name?: string) =>
+      name !== undefined && names.has(name.toUpperCase())
+        ? `${angle === "<" ? "< " : ""}::strucpp::${name}`
+        : text,
+  );
 }
 
 /**
@@ -522,9 +643,13 @@ export function memberNameCollisions(
     fromLibrary?: string,
   ) => LibraryMemberNames | undefined,
   renamedMethods?: Map<string, Set<string>>,
+  /** Filled with the METHODs of other libraries that hide a type, per upper-cased block. */
+  hidingMethods: Map<string, Set<string>> = new Map(),
 ): Map<string, Set<string>> {
   const collisions = new Map<string, Set<string>>();
-  const shadowingNames = typeShadowingMemberNames(ast);
+  const shadowingNames = shadowingNamesOf(ast);
+  const declaredTypeName = declaredTypeNamesOf(ast);
+  const libraries = declaringLibraries(ast);
   const memberFunctions = memberFunctionNamesByFB(ast);
   const blocks = new Map(
     ast.functionBlocks.map((f) => [f.name.toUpperCase(), f]),
@@ -553,7 +678,8 @@ export function memberNameCollisions(
     if (hidesRuntimeType(name.toUpperCase())) rename(scope, name.toUpperCase());
     return mangledMemberName(name, typeName, {
       isUserDefinedType,
-      shadowingNames,
+      shadowingNames: shadowingNames(scope),
+      declaredTypeName,
       memberFunctions: functions,
       collisions: collisions.get(scope),
     }).toUpperCase();
@@ -602,7 +728,9 @@ export function memberNameCollisions(
       .flatMap((d) =>
         d.names.map((n) => {
           const upper = n.toUpperCase();
-          const shadows = isUserDefinedType(n) && used(d).has(upper);
+          const shadows =
+            (isUserDefinedType(n) && used(d).has(upper)) ||
+            hidingMethods.get(scope.split(".")[0]!)?.has(upper) === true;
           if (shadows || hidesRuntimeType(upper)) rename(scope, upper);
           const renamed =
             (isUserDefinedType(d.type.name) &&
@@ -640,13 +768,19 @@ export function memberNameCollisions(
       seen.add(key);
       const user = blocks.get(upper);
       if (user !== undefined) {
+        const members = declared(
+          upper,
+          user.varBlocks,
+          isMember,
+          memberFunctions.get(upper),
+        );
+        // Another library's keep their names, as beside its archive
+        const isForeign =
+          libraries.get(upper) !== libraries.get(name.toUpperCase());
         out.push(
-          ...declared(
-            upper,
-            user.varBlocks,
-            isMember,
-            memberFunctions.get(upper),
-          ),
+          ...(isForeign
+            ? members.map(({ written, cpp }) => ({ written, cpp }))
+            : members),
           ...fixed(user.methods.map((m) => m.name)).map((e) => ({
             ...e,
             methodOf: upper,
@@ -750,6 +884,7 @@ export function memberNameCollisions(
       isUserDefinedType,
       libraryBlock,
       renamedMethods,
+      hidingMethods,
     );
   }
   for (let round = 0; round < 8; round++) {

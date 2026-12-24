@@ -29,6 +29,7 @@
  */
 
 import { replaceStretches } from "../frontend/source-scanner.js";
+import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import { UNION_HELPER_GUARD } from "../backend/union-codegen.js";
 import {
   libraryStNamespace,
@@ -595,11 +596,23 @@ function applyRenamings(
       (r) => r.library === lib && r.emittedAlready !== true,
     );
     const used = [...own];
+    const depended = new Set(
+      archiveChunks.flatMap((c) =>
+        c.deps.map((d) => `${d.library}:${d.name.toUpperCase()}`),
+      ),
+    );
     for (const chunk of archiveChunks) {
       for (const dep of chunk.deps) {
         if (dep.library === lib) continue;
         for (const r of all) {
           if (!dependsOn(dep, r) || used.includes(r)) continue;
+          // Known by its new name here: the other is a member's of its name
+          if (
+            r.emittedAlready === true &&
+            depended.has(`${r.library}:${r.newChunk}`)
+          ) {
+            continue;
+          }
           const known = used.find((u) => u.cpp === r.cpp);
           if (known !== undefined) {
             errors.push(
@@ -642,7 +655,9 @@ function applyRenamings(
     for (const r of used) {
       // A bare `X` is what is emitted as `X`, beside an `X` emitted as `X__LB`
       const names =
-        r.cpp === r.declared || emittedHere.has(r.declared)
+        r.cpp === r.declared ||
+        emittedHere.has(r.declared) ||
+        (r.emittedAlready === true && declaresType(archive, r.declared))
           ? [r.cpp]
           : [r.cpp, r.declared];
       for (const name of names) {
@@ -746,9 +761,9 @@ function applyRenamings(
  * The archives with the C++ names of their declarations and those the other
  * archives' chunks name them by made one. A declaration another archive names
  * `X__NS`, but its own emits as `X`, is emitted as `X__NS`: the dependent was
- * compiled beside another library's `X`. One another archive names `X`, but its
- * own emits as `X__NS`, is renamed in the dependent: that was compiled with an
- * archive that emits `X`.
+ * compiled beside another library's `X`. One its own archive emits under any
+ * other name than the dependent's (`X__NS` for `X`, `X__L` for `X__NS`) is
+ * renamed in the dependent: that was compiled with another build of it.
  */
 export function withRecordedCppNames(archives: readonly StlibArchive[]): {
   archives: StlibArchive[];
@@ -768,9 +783,28 @@ export function withRecordedCppNames(archives: readonly StlibArchive[]): {
   };
 }
 
-/** The declarations a chunk of another archive depends on as `X` while their archive emits `X__NS`. */
+/**
+ * The declared names that a dependency on the chunk `name` of `library` can
+ * mean, upper-cased: `X` itself, `X__NS`, or `X__L` of a runtime name.
+ */
+function declaredNamesOfDependency(name: string, library: string): string[] {
+  const upper = name.toUpperCase();
+  return [
+    upper,
+    declaredBeside(upper, library),
+    upper.replace(/__L_*$/, ""),
+  ].filter((n, i, all) => n !== "" && all.indexOf(n) === i);
+}
+
+/** The declarations a chunk of another archive depends on under a name their archive does not emit them under. */
 function outdatedReferences(archives: readonly StlibArchive[]): Renaming[] {
   const byName = new Map(archives.map((a) => [a.manifest.name, a]));
+  const chunksOf = new Map(
+    archives.map((a) => [
+      a.manifest.name,
+      new Map((a.chunks ?? []).map((c) => [c.name.toUpperCase(), c])),
+    ]),
+  );
   const found = new Map<string, Renaming>();
   for (const { manifest, chunks } of archives) {
     for (const { deps } of chunks ?? []) {
@@ -778,40 +812,49 @@ function outdatedReferences(archives: readonly StlibArchive[]): Renaming[] {
         const upper = dep.name.toUpperCase();
         const key = `${dep.library}:${upper}`;
         const owner = byName.get(dep.library);
+        const emittedChunks = chunksOf.get(dep.library);
         if (
           owner === undefined ||
+          emittedChunks === undefined ||
           dep.library === manifest.name ||
+          emittedChunks.has(upper) ||
           found.has(key)
         ) {
           continue;
         }
-        const emitted = clashRenamedName(upper, dep.library);
-        const ownChunks = owner.chunks ?? [];
-        const target = ownChunks.find((c) => c.name.toUpperCase() === emitted);
-        if (
-          target === undefined ||
-          ownChunks.some((c) => c.name.toUpperCase() === upper) ||
-          emittedName(owner, upper) !== emitted
-        ) {
-          continue;
+        for (const declared of declaredNamesOfDependency(upper, dep.library)) {
+          const entry = clashEntry(owner, declared);
+          if (entry === undefined) continue;
+          const newCpp = emittedName(owner, declared);
+          const target =
+            emittedChunks.get(newCpp) ?? emittedChunks.get(declared);
+          if (target === undefined) continue;
+          const isGlobal = target.kind === "inlineGlobal";
+          // A global's chunk has its declared name beside the runtime's too
+          const plain =
+            isGlobal && RUNTIME_NAMESPACE_NAMES.has(declared)
+              ? `${declared}_`
+              : declared;
+          const cpp = upper === declared ? plain : upper;
+          found.set(key, {
+            emittedAlready: true,
+            library: dep.library,
+            declared,
+            name: declared,
+            isGlobal,
+            chunk: upper,
+            newChunk: target.name.toUpperCase(),
+            cpp,
+            newCpp: entry.cppName === undefined ? plain : newCpp,
+            kind: target.kind,
+            // As the dependent was compiled with it
+            header: target.header.replace(
+              new RegExp(`(?<=\\b|IEC_)${newCpp}(?=\\b|_)`, "gi"),
+              cpp,
+            ),
+          });
+          break;
         }
-        found.set(key, {
-          emittedAlready: true,
-          library: dep.library,
-          declared: upper,
-          name: upper,
-          isGlobal: target.kind === "inlineGlobal",
-          chunk: upper,
-          newChunk: emitted,
-          cpp: upper,
-          newCpp: emitted,
-          kind: target.kind,
-          // As the dependent was compiled with it
-          header: target.header.replace(
-            new RegExp(`(?<=\\b|IEC_)${emitted}(?=\\b|_)`, "gi"),
-            upper,
-          ),
-        });
       }
     }
   }

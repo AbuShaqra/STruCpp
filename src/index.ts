@@ -4064,6 +4064,12 @@ function runPipeline(
   const earlierErrors = errors.length;
   const semanticWarnings = warnings.length;
   try {
+    if (mergedOptions.cppNamesAsDeclared === true) {
+      ast.declaredTypeNames = libraryDeclaredTypeNames(
+        ast,
+        mergedOptions.libraries ?? [],
+      );
+    }
     const semanticResult = newAnalyzer().analyze(ast, freshSymbolTables());
     const echoes =
       other === undefined
@@ -4828,6 +4834,38 @@ function compileOnce(
   };
 }
 
+/**
+ * The declared names of the types a library compile emits under another name:
+ * its own (`ownCppNames` by declared name) and those of `archives`.
+ */
+function libraryDeclaredTypeNames(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+  ownCppNames: Readonly<Record<string, string>> = {},
+): Map<string, string> {
+  const names = new Map<string, string>();
+  const add = (cppName: string, name: string): void => {
+    if (cppName.toUpperCase() !== name.toUpperCase()) {
+      names.set(cppName.toUpperCase(), name);
+    }
+  };
+  for (const { manifest: m } of archives) {
+    for (const { name, cppName } of [
+      ...m.types,
+      ...m.functionBlocks,
+      ...(m.interfaces ?? []),
+    ]) {
+      if (cppName !== undefined) add(cppName, name);
+    }
+  }
+  for (const d of [...ast.types, ...ast.functionBlocks, ...ast.interfaces]) {
+    const name = libraryDeclaredNameOf(d);
+    if (name !== undefined) add(d.name, name);
+  }
+  for (const [name, cppName] of Object.entries(ownCppNames)) add(cppName, name);
+  return names;
+}
+
 /** The library of each declaration of a library compile, alone or of a group. */
 function declaringLibraryOf(pipeline: PipelineResult): DeclaringLibrary {
   const { mergedOptions, libraryOwnership } = pipeline;
@@ -4925,6 +4963,13 @@ function generateCode(
         libraryNames,
         own,
       );
+  if (opts.cppNamesAsDeclared === true) {
+    ast.declaredTypeNames = libraryDeclaredTypeNames(
+      ast,
+      pipeline.allArchives,
+      opts.ownCppNames,
+    );
+  }
   const emittedArchives = archivesWithCppNames(
     pipeline.allArchives,
     libraryNames,
