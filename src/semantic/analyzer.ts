@@ -6605,7 +6605,11 @@ export class SemanticAnalyzer {
           ? accessorlessPropertyProblems(fb)
           : []),
         ...repeatedInterfaceProblems(fb, ifaceDecls),
-        ...memberKindClashes(fb, bases),
+        ...memberKindClashes(
+          fb,
+          bases,
+          hasFeature(this.features, FEATURES.property_over_method),
+        ),
         ...inheritedMemberClashes(fb, bases),
         ...(this.iec3Rules ? missingOverrideProblems(fb, bases) : []),
         ...overrideAccessProblems(fb, bases, this.iec3Rules),
@@ -13053,6 +13057,21 @@ export class SemanticAnalyzer {
     return false;
   }
 
+  /** Whether `upper` is a PROPERTY of the block or its bases that no METHOD nearer to it hides. */
+  private isOwnProperty(upper: string, ctx: UndeclaredVarContext): boolean {
+    const seen = new Set<string>();
+    let fbName = ctx.fbName;
+    while (fbName !== undefined && !seen.has(fbName.toUpperCase())) {
+      seen.add(fbName.toUpperCase());
+      const fb = this.symbolTables.lookupFunctionBlock(fbName)?.declaration;
+      if (fb === undefined) return false;
+      if (declarationNamed(fb.properties, upper) !== undefined) return true;
+      if (declarationNamed(fb.methods, upper) !== undefined) return false;
+      fbName = fb.extends;
+    }
+    return false;
+  }
+
   /**
    * `PRG_A.X()` inside PRG_A: X must be a method or action of PRG_A. A member
    * X is lowered to `X()` with program_methods and refused without it, as
@@ -13278,6 +13297,10 @@ export class SemanticAnalyzer {
         span.startCol,
         span.file,
       );
+      return;
+    }
+    if (this.isOwnProperty(upper, ctx) && !this.namesFunction(upper)) {
+      this.refuseCallee(call, "a PROPERTY");
       return;
     }
     if (this.isContextName(upper, ctx)) return;
