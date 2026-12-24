@@ -4523,7 +4523,10 @@ export function parse(
   globalDots: ReadonlyMap<string, IToken>;
 } {
   const lexResult = tokens.tokenize(source);
-  const named = keywordsAsNames(lexResult.tokens);
+  const named = tokens.withStrayOperators(
+    lexResult,
+    keywordsAsNames(lexResult.tokens),
+  );
   const scoped =
     options.globalScopeOperator === true
       ? takeGlobalScopeDots(named)
@@ -4544,7 +4547,10 @@ export function parse(
       ...tokens.missingQuoteErrors(lexResult, parser.errors),
       ...lexResult.errors,
       ...(tooDeep ?? [
-        ...withFeatureNames(parser, named, options),
+        ...tokens.withoutStrayFollowers(
+          lexResult,
+          withFeatureNames(parser, named, options),
+        ),
         ...parser.refusals,
       ]),
     ],
@@ -4576,7 +4582,7 @@ export function parseTestSource(
 } {
   const lexResult = tokens.tokenizeTest(source);
   const words = testWordsAsNames(lexResult.tokens);
-  const named = keywordsAsNames(words);
+  const named = tokens.withStrayOperators(lexResult, keywordsAsNames(words));
   const scoped =
     options.globalScopeOperator === true
       ? takeGlobalScopeDots(named)
@@ -4593,7 +4599,10 @@ export function parseTestSource(
   // What the parser reports from an unfinished statement on follows from it
   const unfinished =
     testParser.errors.length > 0 ? unfinishedTestStatement(words) : undefined;
-  const reported = withFeatureNames(testParser, named, options);
+  const reported = tokens.withoutStrayFollowers(
+    lexResult,
+    withFeatureNames(testParser, named, options),
+  );
   const parserErrors =
     unfinished === undefined
       ? reported

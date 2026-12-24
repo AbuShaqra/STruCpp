@@ -813,6 +813,110 @@ export function multilineLiterals(tokens: readonly IToken[]): IToken[] {
   );
 }
 
+/** The messages at a character that is left out of the tokens. */
+const SKIPPED_CHARACTER =
+  /^Unexpected characters? '|is not a character of ST: |is not allowed in a name: /;
+
+/** The refused characters of `lexed` outside every token, each with the place in its tokens where it stood. */
+function skippedCharacters(
+  lexed: ILexingResult,
+): Array<{ error: ILexingError; index: number }> {
+  const { tokens, errors } = lexed;
+  const found: Array<{ error: ILexingError; index: number }> = [];
+  for (const error of errors) {
+    if (!SKIPPED_CHARACTER.test(error.message)) continue;
+    // The first token that ends past the character
+    let low = 0;
+    let high = tokens.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if ((tokens[mid]!.endOffset ?? tokens[mid]!.startOffset) < error.offset) {
+        low = mid + 1;
+      } else high = mid;
+    }
+    // One that holds the character is a name with a refused letter
+    const next = tokens[low];
+    if (next === undefined || next.startOffset > error.offset) {
+      found.push({ error, index: low });
+    }
+  }
+  return found;
+}
+
+/** The tokens an operand ends with and starts with, by name. */
+const OPERAND_END =
+  /Literal$|^(?:Identifier|RParen|RBracket|Caret|TRUE|FALSE)$/;
+const OPERAND_START = /Literal$|^(?:Identifier|LParen|Minus|NOT|TRUE|FALSE)$/;
+
+/**
+ * `input`, the lexer's tokens, with an operator for a refused character
+ * between two operands: the one it means (`%`, `||`), or `+` before a `(`,
+ * where `b $ (c)` would be read as a call of `b`.
+ */
+export function withStrayOperators(
+  lexed: ILexingResult,
+  input: IToken[],
+): IToken[] {
+  if (lexed.errors.length === 0) return input;
+  const strays = new Map<number, { error: ILexingError; type: TokenType }>();
+  for (const { error, index } of skippedCharacters(lexed)) {
+    const before = lexed.tokens[index - 1];
+    const next = lexed.tokens[index];
+    if (
+      before === undefined ||
+      next === undefined ||
+      !OPERAND_END.test(before.tokenType.name) ||
+      !OPERAND_START.test(next.tokenType.name)
+    ) {
+      continue;
+    }
+    const type = error.message.startsWith("Unexpected character '%'")
+      ? MOD
+      : error.message.startsWith("Unexpected characters '||'")
+        ? OR
+        : next.tokenType === LParen
+          ? Plus
+          : undefined;
+    if (type !== undefined) strays.set(next.startOffset, { error, type });
+  }
+  if (strays.size === 0) return input;
+  return input.flatMap((token) => {
+    const stray = strays.get(token.startOffset);
+    if (stray === undefined) return [token];
+    const { error, type } = stray;
+    const operator: IToken = {
+      image: type.name.toUpperCase(),
+      tokenType: type,
+      tokenTypeIdx: type.tokenTypeIdx!,
+      startOffset: error.offset,
+      endOffset: error.offset + error.length - 1,
+      startLine: error.line ?? token.startLine!,
+      endLine: error.line ?? token.startLine!,
+      startColumn: error.column ?? token.startColumn!,
+      endColumn: (error.column ?? token.startColumn!) + error.length - 1,
+    };
+    return [operator, token];
+  });
+}
+
+/**
+ * `errors`, the parser's, without those at a character the lexer refused and
+ * skipped, or at the first token after it: they follow from that character.
+ */
+export function withoutStrayFollowers<E extends { token: IToken }>(
+  lexed: ILexingResult,
+  errors: readonly E[],
+): E[] {
+  if (errors.length === 0 || lexed.errors.length === 0) return [...errors];
+  const after = new Set<number>();
+  for (const { error, index } of skippedCharacters(lexed)) {
+    after.add(error.offset);
+    const next = lexed.tokens[index];
+    if (next !== undefined) after.add(next.startOffset);
+  }
+  return errors.filter((e) => !after.has(e.token.startOffset));
+}
+
 /**
  * The error of a quote never closed that pairs with a later literal's: the
  * first error of the source then stands at the literal over a line end it
