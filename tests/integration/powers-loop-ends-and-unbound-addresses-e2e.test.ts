@@ -288,6 +288,25 @@ x := -LREAL#-5.0; r[5] := LREAL_TO_DINT(x); r[6] := 3 - (-DINT#-5);`,
     expected: "7 7 7 5000 5 5 -2",
     only: ["default", "TwinCAT"],
   },
+  {
+    name: "ADR of a REFERENCE TO in an initial value",
+    shared: `TYPE S : STRUCT f : REFERENCE TO INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK Kb
+VAR_INPUT ri : REFERENCE TO INT; END_VAR
+VAR p : POINTER TO INT := ADR(ri); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+IF p = 0 THEN o := 1; END_IF;
+END_FUNCTION_BLOCK
+`,
+    program: main(
+      `p : POINTER TO INT := ADR(rr); rr : REFERENCE TO INT; i : INT := 4; rb : REFERENCE TO INT REF= i; q : POINTER TO INT := ADR(rb);
+s : S; ps : POINTER TO INT := ADR(s.f); k : Kb; a : ARRAY[0..1] OF POINTER TO INT := [ADR(rr), 0];`,
+      `IF p = 0 THEN r[0] := 1; END_IF; r[1] := q^; IF ps = 0 THEN r[2] := 1; END_IF;
+k(); r[3] := k.o; IF a[0] = 0 THEN r[4] := 1; END_IF;`,
+    ),
+    expected: "1 4 1 1 1",
+    only: ["default", "TwinCAT"],
+  },
 ];
 
 describe("Refusals and messages", () => {

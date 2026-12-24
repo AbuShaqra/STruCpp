@@ -20276,6 +20276,31 @@ export class CodeGenerator {
     );
   }
 
+  /**
+   * An initial value's ADR operand that is a REFERENCE TO not bound yet: it
+   * is generated as the reference itself, which may not be constructed.
+   */
+  private isUnboundAtStart(operand: Expression): boolean {
+    if (this.initializerDepth === 0 || operand.kind !== "VariableExpression") {
+      return false;
+    }
+    if (this.isPlainReference(operand)) return true;
+    if (this.accessEndsInReference(operand)) return true;
+    const upper = operand.name.toUpperCase();
+    const type =
+      this.globalDeclType(upper) ?? this.libraryGlobalTypes.get(upper);
+    return (
+      type !== undefined &&
+      !this.currentScopeVarTypes.has(upper) &&
+      !operand.isDereference &&
+      operand.fieldAccess.length === 0 &&
+      operand.subscripts.length === 0 &&
+      (operand.accessChain?.length ?? 0) === 0 &&
+      (type.referenceKind === "reference_to" ||
+        this.isReferenceToAliasName(type.name))
+    );
+  }
+
   /** `rr`, a REFERENCE TO variable of the scope, with no access. */
   private isPlainReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
@@ -24480,8 +24505,11 @@ export class CodeGenerator {
         const address = args[0] ?? "";
         // An unbound REFERENCE TO has the address NULL; only its value faults
         const reference = this.refWrapper(address);
-        return address.startsWith("strucpp::iec_ref(") && reference !== address
-          ? `strucpp::iec_ref_address(${reference})`
+        if (address.startsWith("strucpp::iec_ref(") && reference !== address) {
+          return `strucpp::iec_ref_address(${reference})`;
+        }
+        return operand !== undefined && this.isUnboundAtStart(operand)
+          ? `strucpp::iec_unbound_address(${address})`
           : `&(${address})`;
       }
 
