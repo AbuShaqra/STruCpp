@@ -492,11 +492,6 @@ function parseArgs(args: string[]): CLIOptions {
     i++;
   }
 
-  if (options.testSpecified && options.test.length === 0) {
-    console.error("error: --test needs a test file");
-    process.exit(2);
-  }
-
   if (options.compileLibs !== undefined) {
     const conflicts: Array<[boolean, string]> = [
       [options.compileLib, "--compile-lib"],
@@ -528,6 +523,11 @@ function parseArgs(args: string[]): CLIOptions {
       console.error(`error: ${options.outputMissingOption} needs a value`);
       process.exit(usageExit);
     }
+  }
+
+  if (options.testSpecified && options.test.length === 0) {
+    console.error("error: --test needs a test file");
+    process.exit(2);
   }
 
   for (const { file } of options.fileDefines) {
