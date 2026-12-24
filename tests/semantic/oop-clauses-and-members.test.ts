@@ -55,6 +55,55 @@ ${body === "" ? "r := 1;" : body}
 END_PROGRAM
 `;
 
+describe("SUPER in a block without a base", () => {
+  const block = (members: string): string =>
+    `FUNCTION_BLOCK FA
+VAR v : INT := 9; END_VAR
+${members}
+END_FUNCTION_BLOCK
+`;
+  const USES: Array<[string, string]> = [
+    ["a METHOD call", "METHOD PUBLIC G : INT\nG := SUPER.G();\nEND_METHOD"],
+    ["a value", "METHOD PUBLIC G : INT\nG := SUPER.v;\nEND_METHOD"],
+    ["a target", "METHOD PUBLIC G : INT\nSUPER.v := 1;\nEND_METHOD"],
+    ["the body", "v := SUPER.G();"],
+  ];
+  const message = "SUPER has no base here: FUNCTION_BLOCK 'FA' extends nothing";
+  for (const [set, options] of SETS) {
+    it.each(USES)(`${set}: refuses it in %s`, (_, members) => {
+      expect(errorsOf(block(members) + program("x : FA;"), options)).toEqual([
+        message,
+      ]);
+    });
+  }
+
+  it("refuses it in a PROPERTY, an ACTION, a call of the body and a library", () => {
+    for (const members of [
+      "PROPERTY P : INT\nGET\nP := SUPER^.P;\nEND_GET\nEND_PROPERTY",
+      "v := 1;\nACTION AC\nv := SUPER.G();\nEND_ACTION",
+      "SUPER^();",
+    ]) {
+      expect(errorsOf(block(members) + program("x : FA;"), IN_TWINCAT)).toEqual(
+        [message],
+      );
+    }
+    expect(libraryErrors(block(USES[0]![1]))).toEqual([message]);
+  });
+
+  it("accepts it in a derived block", () => {
+    expect(
+      errorsOf(
+        `${block("METHOD PUBLIC G : INT\nG := v;\nEND_METHOD")}FUNCTION_BLOCK FB EXTENDS FA
+METHOD PUBLIC OVERRIDE G : INT
+G := SUPER.G() + SUPER.v;
+END_METHOD
+END_FUNCTION_BLOCK
+${program("x : FB;", "r := x.G();")}`,
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe("the signature of an OVERRIDE", () => {
   const base = (sections: string, result = ""): string => `FUNCTION_BLOCK FA
 METHOD PUBLIC M${result}

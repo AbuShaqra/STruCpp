@@ -85,6 +85,7 @@ import {
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { refuseCircularExtends } from "./circular-extends.js";
+import { refuseSuperWithoutBase } from "./oop-clauses.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import {
   declaredPouNames,
@@ -6017,6 +6018,9 @@ export class SemanticAnalyzer {
 
     this.validateRedeclaredPrototypes(ast, ifaceDecls);
 
+    const refuse = (message: string, span: SourceSpan): void =>
+      this.addError(message, span.startLine, span.startCol, span.file);
+
     // A PROGRAM has no base and no derived types: nothing to override.
     for (const prog of ast.programs) {
       for (const method of prog.methods) {
@@ -6036,6 +6040,8 @@ export class SemanticAnalyzer {
     }
 
     for (const fb of ast.functionBlocks) {
+      refuseSuperWithoutBase(fb, refuse);
+
       // ABSTRACT + FINAL on same FB is contradictory
       if (fb.isAbstract && fb.isFinal) {
         this.addError(
