@@ -112,6 +112,8 @@ export const IL_OPERATORS = new Set<string>([
 export interface ILCallParam {
   /** Absent for a positional argument. */
   name?: string;
+  /** Where `name` is written. */
+  nameAt?: { line: number; column: number };
   value: string;
   isOutput: boolean;
   /** `NOT q => x` */
@@ -174,6 +176,18 @@ export interface POURegion {
   isIL: boolean;
 }
 
+/** An IL body in the generated ST; both texts have the same lines. */
+export interface ILBodyRange {
+  /** The first line, and the first column of the body on it. */
+  startLine: number;
+  startColumn: number;
+  /** The last line, and the column after the body on it. */
+  endLine: number;
+  endColumn: number;
+  /** The column after the body on the last line in the original source. */
+  ilEndColumn: number;
+}
+
 /** Result of the IL transpilation process. */
 export interface ILTranspileResult {
   /** Whether any IL was detected and transpiled */
@@ -197,6 +211,8 @@ export interface ILTranspileResult {
     ilColumn: number;
     operator?: boolean;
   }>;
+  /** Where each IL body lies, in the generated ST and in the original source. */
+  bodyRanges?: ILBodyRange[];
   /** The pragmas of the IL bodies, which the generated ST leaves out. */
   pragmas?: Array<{ text: string; line: number; column: number }>;
   /** Transpilation errors */

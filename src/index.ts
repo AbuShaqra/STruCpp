@@ -289,6 +289,7 @@ import {
   shortPragmaText,
   tokenize,
 } from "./frontend/lexer.js";
+import { movePlacesToIl, type ILFilePlaces } from "./il/il-positions.js";
 import { loneCrAsLf } from "./frontend/source-scanner.js";
 import {
   applyConditionalPragmas,
@@ -1774,8 +1775,8 @@ function prepareFile(
   stopsOnError: boolean;
   /** Every error is one of an IL body. */
   onlyIlErrors: boolean;
-  /** The text before IL→ST, when the file has IL: positions moved to IL read it. */
-  ilText?: string;
+  /** Where the IL bodies lie and the text before IL→ST, when the file has IL. */
+  ilPlaces?: ILFilePlaces;
   /** IL operands in the generated ST and the IL positions naming them. */
   operandOrigins: NonNullable<
     ReturnType<typeof transpileILSource>["operandOrigins"]
@@ -1861,7 +1862,15 @@ function prepareFile(
     stopsOnError,
     onlyIlErrors: pragmaErrors === 0,
     operandOrigins,
-    ...(ilResult.hasIL ? { ilText: loneCrAsLf(beforeIl) } : {}),
+    ...(ilResult.hasIL
+      ? {
+          ilPlaces: {
+            bodies: ilResult.bodyRanges ?? [],
+            origins: operandOrigins,
+            source: loneCrAsLf(beforeIl),
+          },
+        }
+      : {}),
   };
 }
 
@@ -2273,6 +2282,8 @@ interface PipelineResult {
   stringDefaultLength: number;
   /** IL operand origins by file, for diagnostics found after analysis (set once analysis ran). */
   ilOrigins?: OperandOrigins;
+  /** The IL bodies of each file, to move the places of `ast` to them. */
+  ilByFile?: ReadonlyMap<string, ILFilePlaces>;
   /** Bundled declarations a user library replaces incompatibly (see override-library.ts). */
   blockedOverrides?: ReadonlyMap<string, OverrideMismatch>;
   /** Multi-library group ownership assigned before analysis and codegen. */
@@ -2429,8 +2440,8 @@ function runPipeline(
   let effectiveSource = source;
   /** File name → its IL operands in the generated ST. */
   const ilOrigins: OperandOrigins = new Map();
-  /** File name → its text as written where it differs from the parsed one (IL bodies). */
-  const writtenByFile = new Map<string, string>();
+  /** File name → its IL bodies, with its text as written: the parsed one differs. */
+  const ilByFile = new Map<string, ILFilePlaces>();
   /** File name → its lexer and parse errors, and those of its IL bodies. */
   const parseErrorsByFile = new Map<string, CompileError[]>();
   /** Whether an IL body in error is only parsed on to learn what is unused. */
@@ -2476,8 +2487,8 @@ function runPipeline(
         prepared.operandOrigins,
       );
     }
-    if (prepared.ilText !== undefined) {
-      writtenByFile.set(mergedOptions.fileName ?? "main.st", prepared.ilText);
+    if (prepared.ilPlaces !== undefined) {
+      ilByFile.set(mergedOptions.fileName ?? "main.st", prepared.ilPlaces);
     }
     warnings.push(...prepared.warnings);
     const own = syntaxErrorsOf(prepared, mergedOptions.fileName ?? "main.st");
@@ -2731,8 +2742,8 @@ function runPipeline(
         if (prepared.operandOrigins.length > 0) {
           ilOrigins.set(addlSource.fileName, prepared.operandOrigins);
         }
-        if (prepared.ilText !== undefined) {
-          writtenByFile.set(addlSource.fileName, prepared.ilText);
+        if (prepared.ilPlaces !== undefined) {
+          ilByFile.set(addlSource.fileName, prepared.ilPlaces);
         }
         warnings.push(...prepared.warnings);
         const own = syntaxErrorsOf(prepared, addlSource.fileName);
@@ -4102,7 +4113,8 @@ function runPipeline(
     const given = givenSources(source, mergedOptions);
     annotateErrorsWithPouContext(errors, ast, given);
     annotateErrorsWithPouContext(warnings, ast, given);
-    const written = new Map([...sourcesByFile, ...writtenByFile]);
+    const written = new Map(sourcesByFile);
+    for (const [file, { source: text }] of ilByFile) written.set(file, text);
     respellDiagnostics(errors, spellingsOf(ast), written, primaryFile);
     respellDiagnostics(warnings, spellingsOf(ast), written, primaryFile);
   }
@@ -4135,6 +4147,7 @@ function runPipeline(
     stringByteIndex,
     stringDefaultLength,
     ilOrigins,
+    ilByFile,
     blockedOverrides: overridden.blocked,
     ...(groupOwnership !== undefined
       ? { libraryOwnership: groupOwnership }
@@ -4658,6 +4671,7 @@ function compileOnce(
     );
   }
 
+  moveTreeToIl(pipeline);
   return {
     success: true,
     cppFiles: codeResult.cppFiles,
@@ -4705,6 +4719,12 @@ function compileOnce(
     ...(debugTableCpp !== undefined ? { debugTableCpp } : {}),
     ...(debugMap !== undefined ? { debugMap } : {}),
   };
+}
+
+/** The places of the tree handed out: those of the IL source in an IL body. */
+function moveTreeToIl({ ast, ilByFile, mergedOptions }: PipelineResult): void {
+  if (ast === undefined || ilByFile === undefined) return;
+  movePlacesToIl(ast, ilByFile, mergedOptions.fileName ?? "main.st");
 }
 
 /** The debug table of an analysed pipeline; undefined without its tables. */
@@ -5118,6 +5138,7 @@ function analyzeOnce(
     }
   }
 
+  moveTreeToIl(pipeline);
   return {
     ...(pipeline.ast ? { ast: pipeline.ast } : {}),
     ...(pipeline.symbolTables ? { symbolTables: pipeline.symbolTables } : {}),

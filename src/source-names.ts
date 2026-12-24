@@ -74,6 +74,20 @@ export function sourceNames(ast: CompilationUnit): readonly SourceName[] {
   return names;
 }
 
+/** Give each name of `ast` the place `moved` gives for its own; undefined drops it. */
+export function moveSourceNames(
+  ast: CompilationUnit,
+  moved: (span: SourceSpan) => SourceSpan | undefined,
+): void {
+  namesByUnit.set(
+    ast,
+    sourceNames(ast).flatMap((name) => {
+      const sourceSpan = moved(name.sourceSpan);
+      return sourceSpan === undefined ? [] : [{ ...name, sourceSpan }];
+    }),
+  );
+}
+
 const NAME = /^[A-Z_]\w*$/i;
 
 /** Tokens a name behind them is a value after. */

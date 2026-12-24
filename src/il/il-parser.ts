@@ -149,7 +149,17 @@ function parseArguments(
     const start = part.start + part.text.search(/\S/);
     const named = /^(?:(NOT)\s+(?=\w+\s*=>))?(\w+)\s*(:=|=>)\s*/i.exec(written);
     params.push({
-      ...(named !== null ? { name: named[2]! } : {}),
+      ...(named !== null
+        ? {
+            name: named[2]!,
+            nameAt: at(
+              start +
+                (named[1] === undefined
+                  ? 0
+                  : /^NOT\s+/i.exec(written)![0].length),
+            ),
+          }
+        : {}),
       value: written.slice(named?.[0].length ?? 0),
       isOutput: named?.[3] === "=>",
       ...(named?.[1] !== undefined ? { negated: true as const } : {}),
