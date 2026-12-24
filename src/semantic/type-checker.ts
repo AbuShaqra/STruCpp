@@ -6650,6 +6650,8 @@ export class TypeChecker {
       (t) =>
         t.definition.kind === "EnumDefinition" &&
         t.qualifiedOnly !== true &&
+        // An inline enumeration's values are written qualified by now
+        t.inline?.owner === undefined &&
         t.definition.members.some(
           (m) => m.name.toUpperCase() === expr.name.toUpperCase(),
         ),
@@ -22418,6 +22420,7 @@ export class TypeChecker {
         (t) =>
           t.definition.kind === "EnumDefinition" &&
           t.qualifiedOnly !== true &&
+          t.inline?.owner === undefined &&
           t.definition.members.some((m) => m.name.toUpperCase() === upper),
       )
       .map((t) => t.name);

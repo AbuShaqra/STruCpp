@@ -1649,7 +1649,7 @@ export class CodeGenerator {
   /** Each library alias TYPE's base, upper-cased. */
   private libraryAliasBases: Map<string, string> = new Map();
   /** Library enumerations whose manifest records their values. */
-  private libraryEnums: LibraryEnumValues[] = [];
+  protected libraryEnums: LibraryEnumValues[] = [];
 
   /** Extended type metadata for library FB fields (array dims, reference kind) */
   private libraryFBFieldTypeRefs: Map<string, LibraryFieldShape> = new Map();

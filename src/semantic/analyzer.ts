@@ -74,6 +74,7 @@ import {
   displayInlineTypes,
   settleTestInlineMembers,
 } from "../frontend/lower-inline-types.js";
+import { libraryDeclarationsIn } from "./library-declarations.js";
 import { respellClashRenames } from "../library/clash-renames.js";
 import {
   displayInlineElementTypes,
@@ -12270,7 +12271,6 @@ export class SemanticAnalyzer {
     this.warnings = [];
     this.testInternalAccess = true;
     this.testFileDialect = testFile.dialect;
-    if (sourceAst !== undefined) settleTestInlineMembers(testFile, sourceAst);
     this.testFileSource =
       testFile.source !== undefined
         ? { file: testFile.fileName, text: testFile.source }
@@ -12360,6 +12360,9 @@ export class SemanticAnalyzer {
     // The program's declarations have their C++ names by now
     if (sourceAst !== undefined) {
       renamePouReferencesInTests(sourceAst, [testFile]);
+      settleTestInlineMembers(testFile, sourceAst, () =>
+        libraryDeclarationsIn(sourceSymbolTables.globalScope),
+      );
     }
     // `f.Prop(...)`, a REFERENCE TO property, runs through a variable as in a POU
     if (

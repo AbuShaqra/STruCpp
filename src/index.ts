@@ -41,6 +41,7 @@ import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
 import { transpileILSource } from "./il/il-transpiler.js";
 import { buildProjectModel } from "./project-model.js";
+import { libraryDeclarationsIn } from "./semantic/library-declarations.js";
 import { SymbolTables } from "./semantic/symbol-table.js";
 import {
   rewriteAmbiguousRefCalls,
@@ -3033,6 +3034,21 @@ function runPipeline(
             l.manifest.types.map((t) => t.name.toUpperCase()),
           ),
         ),
+        (unit) => {
+          const tables = new SymbolTables();
+          for (const { manifest } of mergedOptions.libraries ?? []) {
+            registerLibrarySymbols(manifest, tables);
+          }
+          const withInterfaces = {
+            ...unit,
+            interfaces: [...unit.interfaces],
+          };
+          addLibraryInterfaces(withInterfaces, mergedOptions.libraries ?? []);
+          return {
+            ...libraryDeclarationsIn(tables.globalScope),
+            interfaces: withInterfaces.interfaces,
+          };
+        },
       ),
     ];
     lowerReferenceArrayAliases(
