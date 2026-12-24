@@ -17769,8 +17769,17 @@ export class TypeChecker {
     const libraryType = symbolTableFbInitLookup(this.symbolTables).type;
     for (const { decl, name } of all.order) {
       delete decl.fbInitBeforeGlobals;
-      if (changes(name.toUpperCase()) === false) decl.fbInitUnread = true;
-      else delete decl.fbInitUnread;
+      delete decl.fbInitUnread;
+      // An initial value may be set at start-up only (fbInitBeforeGlobals)
+      if (decl.initialValue !== undefined) continue;
+      const stored = plan.storedInstance(decl.type);
+      if (
+        stored !== undefined &&
+        plan.needs(stored.name) &&
+        changes(name.toUpperCase()) === false
+      ) {
+        decl.fbInitUnread = true;
+      }
     }
     // The order the FB_init work needs before a later creation: creation
     // dependencies and what each FB_init's arguments and body need created.

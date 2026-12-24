@@ -301,6 +301,8 @@ END_FUNCTION_BLOCK
 VAR_GLOBAL lg : FB_Q; total : INT; counter : FB_Count; END_VAR
 FUNCTION Rd : INT Rd := lg.v; END_FUNCTION
 FUNCTION Rd2 : INT Rd2 := Rd(); END_FUNCTION
+VAR_GLOBAL late : INT := lg.v; END_VAR
+FUNCTION RdLate : INT RdLate := late; END_FUNCTION
 FUNCTION NoRd : INT NoRd := counter.Four(); END_FUNCTION
 FUNCTION Local : INT VAR a : FB_Q; END_VAR Local := a.v; END_FUNCTION
 FUNCTION_BLOCK FB_R
@@ -389,6 +391,14 @@ describe("code reading a library's global instance before its FB_init", () => {
     ).toEqual([refused("g")]);
   });
 
+  it("is refused for a library variable set after an FB_init", () => {
+    expect(
+      diagnostics(`VAR_GLOBAL g : INT := RdLate(); END_VAR\n${MAIN}`, {
+        libraries,
+      }).errors,
+    ).toEqual([refused("g").replace("'lg'", "'late'")]);
+  });
+
   it("is refused where a member's initial value calls it", () => {
     for (const [code, type] of [
       ["", "FB_C"],
@@ -465,6 +475,7 @@ PROGRAM Main VAR q : INT := Rd(); END_VAR q := q; END_PROGRAM
     expect(read).toEqual([
       ["RD", ["LG"]],
       ["RD2", ["LG"]],
+      ["RDLATE", ["LATE"]],
     ]);
     const block = (m: typeof first, name: string) =>
       m!.functionBlocks.find((f) => f.name.toUpperCase() === name);
