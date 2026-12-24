@@ -28296,8 +28296,21 @@ export class TypeChecker {
       );
       return;
     }
-    if (leftName === undefined) return;
+    if (leftName === undefined || rightName === undefined) return;
     const isUnion = this.isUnionStorageType(leftName);
+    if (
+      hasFeature(this.features, FEATURES.struct_compare) &&
+      this.aliasTarget(leftName).toUpperCase() !==
+        this.aliasTarget(rightName).toUpperCase()
+    ) {
+      this.addError(
+        `${expr.operator} cannot compare ${leftName.toUpperCase()} with ${rightName.toUpperCase()}: they are different STRUCT types; compare their members`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return;
+    }
     if (hasFeature(this.features, FEATURES.struct_compare)) {
       const why = isUnion
         ? "is a UNION"
@@ -28381,7 +28394,9 @@ export class TypeChecker {
       const inner = unparenthesized(expr);
       if (inner.kind !== "VariableExpression") return undefined;
       const sym = scope.lookup(inner.name);
-      if (sym?.kind !== "variable") return undefined;
+      if (sym?.kind !== "variable" && sym?.kind !== "constant") {
+        return undefined;
+      }
       const declared = sym.declaration as VarDeclaration | undefined;
       if (!declared) return undefined;
       const access = resolveAccessType(declared.type, inner, this.accessLookup);
