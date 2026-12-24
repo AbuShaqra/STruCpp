@@ -138,3 +138,13 @@ TYPE A2 : ARRAY[0..1] OF INT := [3, 4]; END_TYPE
     expect(run(["N", "M"], source)).toBe("4 3");
   });
 });
+
+describe("a list with more values than the ARRAY holds", () => {
+  it.each(VENDOR)("is refused in an assignment (%s)", (set) => {
+    expect(
+      errorsOf(main("a : ARRAY[0..1] OF INT;", "a := [1, 2, 3];"), set),
+    ).toEqual([
+      "Initializer for 'a' has 3 values but the array holds 2. The extra values would be discarded.",
+    ]);
+  });
+});
