@@ -4813,6 +4813,8 @@ export class CodeGenerator {
 
     // Generate function block class declarations and late structs
     // (topologically sorted by dependency)
+    const declaredBlocks = new Set<string>();
+    this.pendingStatics = [];
     for (const node of this.sortedHeaderClasses) {
       if (node.kind === "type") {
         const typeCode = typeCodeGen.emitTypeDeclarations([node.type], false);
@@ -4864,6 +4866,9 @@ export class CodeGenerator {
       this.emitHeaderChunkMarker("begin", "functionBlock", fb.name);
       this.generateFBHeaderDeclaration(fb);
       this.emitInputDefaultPrototypes(fb.methods);
+      this.queueStaticMembers(fb, ast);
+      declaredBlocks.add(fb.name.toUpperCase());
+      this.emitReadyStatics(declaredBlocks, 1);
       this.emitHeaderChunkMarker("end", "functionBlock", fb.name);
     }
     this.currentFBInterfaceMethods = new Set();
@@ -4872,6 +4877,7 @@ export class CodeGenerator {
     // GVL globals that hold a function block, now that its class is complete,
     // then their FB_init
     this.emitGlobalSegment(ast, 2);
+    this.emitReadyStatics(declaredBlocks, 2);
     this.emitFbInitSegment(ast, 2);
 
     // Shared instances of PROGRAMs whose VAR_EXTERNALs bind file-scope globals,
@@ -4890,10 +4896,12 @@ export class CodeGenerator {
     // Globals whose creation uses a PROGRAM instance, now that it exists,
     // then the FB_init of those of them that are instances
     this.emitGlobalSegment(ast, 3);
+    this.emitReadyStatics(declaredBlocks, 3);
     this.emitFbInitSegment(ast, 3);
     const { maxStage } = this.planGlobals(ast);
     for (let at = 4; at <= maxStage; at++) {
       this.emitGlobalSegment(ast, at);
+      this.emitReadyStatics(declaredBlocks, at);
       this.emitFbInitSegment(ast, at);
     }
     this.emitLibraryGlobalsFbInit();
@@ -5175,6 +5183,12 @@ export class CodeGenerator {
       ) ||
       (item.decl.initialValue !== undefined &&
         this.usesLateLibraryCode(item.decl.initialValue, declaredGlobals));
+    // A class with a member for a global it hides needs that global before it
+    const namedByClasses = new Set(
+      ast.functionBlocks.flatMap((fb) =>
+        (fb.globalAliases ?? []).map((a) => a.name.toUpperCase()),
+      ),
+    );
     const segment = new Map<string, number>();
     for (const item of order) {
       const upper = item.name.toUpperCase();
@@ -5195,6 +5209,15 @@ export class CodeGenerator {
       for (const d of dependencies.get(upper) ?? []) {
         // A PROGRAM instance it uses is created after the PROGRAM classes
         at = Math.max(at, d.startsWith("PROGRAM ") ? 3 : (segment.get(d) ?? 0));
+      }
+      // The VAR_STAT variables its functions' blocks start from come first
+      if (
+        at < 2 &&
+        item.decl.initialValue !== undefined &&
+        !namedByClasses.has(upper) &&
+        this.callsBlockWithStatics(item.decl.initialValue)
+      ) {
+        at = 2;
       }
       // After the PROGRAM instances, its FB_init too (global-order.ts lateUsers)
       if (programUsers.has(upper)) at = 3;
@@ -5753,8 +5776,7 @@ export class CodeGenerator {
             block.blockType === "VAR_IN_OUT"
               ? ""
               : this.scalarTypeInit(decl.type);
-          // A VAR_STAT is defined after the constructor (emitStaticMembers);
-          // one with FB_init after the class, before a global instance runs it
+          // A VAR_STAT is defined after the class (queueStaticMembers)
           this.emitHeader(
             block.isStatic === true
               ? `    static ${cppType} ${memberName};`
@@ -5862,17 +5884,6 @@ export class CodeGenerator {
 
     this.emitHeader("};");
     this.emitHeaderLineReset();
-    for (const block of fb.varBlocks) {
-      if (block.isStatic !== true) continue;
-      for (const decl of block.declarations) {
-        if (!this.startsWithFbInit(decl)) continue;
-        for (const name of decl.names) {
-          this.emitHeader(
-            `inline ${this.mapTypeRefToCpp(decl.type)} ${fb.name}::${this.mangleMemberIfNeeded(name, decl.type.name)};`,
-          );
-        }
-      }
-    }
     this.emitHeader("");
     this.emitSignatureAdapters(fb, false);
   }
@@ -7631,14 +7642,6 @@ export class CodeGenerator {
     );
   }
 
-  /** Whether the VAR_STAT `decl` has FB_init work and no other initial value. */
-  private startsWithFbInit(decl: VarDeclaration): boolean {
-    return (
-      decl.initialValue === undefined &&
-      this.fbInitInstanceLines(decl, decl.names[0] ?? "").length > 0
-    );
-  }
-
   /** `lines`, the FB_init calls of the VAR_STAT `name`, run once: at its first use. */
   private emitStartedOnce(lines: readonly string[], name: string): void {
     if (lines.length === 0) return;
@@ -7650,9 +7653,152 @@ export class CodeGenerator {
     this.emit("    }");
   }
 
-  /** The definitions of a block's VAR_STAT variables, with their initial values. */
-  private emitStaticMembers(fb: CompilationUnit["functionBlocks"][0]): void {
+  /** The VAR_STAT definitions the header has no place for yet. */
+  private pendingStatics: Array<{
+    owner: string;
+    lines: string[];
+    /** The blocks of the sources whose class has to be complete before it. */
+    blocks: ReadonlySet<string>;
+    /** The stage of the globals it takes the address of (see planGlobals). */
+    stage: number;
+  }> = [];
+
+  /**
+   * Header: the queued definitions whose classes, and globals up to `stage`,
+   * are declared. In a library compile a global has a chunk of its own, so a
+   * definition waiting for one stays in the .cpp (emitStaticMembers).
+   */
+  private emitReadyStatics(declared: ReadonlySet<string>, stage: number): void {
+    if (stage > 1 && this.options.emitChunkMarkers === true) return;
+    this.pendingStatics = this.pendingStatics.filter((item) => {
+      if (item.stage > stage || [...item.blocks].some((b) => !declared.has(b)))
+        return true;
+      item.lines.forEach((line, i) =>
+        this.emitHeader(i === 0 ? `inline ${line}` : line),
+      );
+      return false;
+    });
+  }
+
+  /** Whether a FUNCTION of the sources `value` calls comes to an instance of a block with VAR_STAT variables. */
+  private callsBlockWithStatics(value: ASTNode): boolean {
+    const seen = new Set<string>();
+    let found = false;
+    const visitVariables = (blocks: readonly VarBlock[]): void => {
+      for (const decl of blocks.flatMap((b) => b.declarations)) {
+        this.sourceBlocksHeldBy(decl.type).forEach(visitBlock);
+      }
+    };
+    const visitBlock = (upper: string): void => {
+      const fb = blockNamed(this.ast, upper);
+      if (fb === undefined || found || seen.has(`block ${upper}`)) return;
+      seen.add(`block ${upper}`);
+      if (fb.varBlocks.some((b) => b.isStatic === true)) {
+        found = true;
+        return;
+      }
+      visitVariables([
+        ...fb.varBlocks,
+        ...fb.methods.flatMap((m) => m.varBlocks),
+      ]);
+      if (fb.extends !== undefined) visitBlock(fb.extends.toUpperCase());
+      visitCalls(fb);
+    };
+    const visitCalls = (node: ASTNode): void =>
+      walkAST(node, (n) => {
+        if (n.kind !== "FunctionCallExpression") return;
+        const upper = (n as FunctionCallExpression).functionName.toUpperCase();
+        const func = this.ast?.functions.find(
+          (f) => f.name.toUpperCase() === upper,
+        );
+        if (func === undefined || seen.has(upper)) return;
+        seen.add(upper);
+        visitVariables(func.varBlocks);
+        visitCalls(func);
+      });
+    visitCalls(value);
+    return found;
+  }
+
+  /** The blocks of the sources a value of `type` holds, by upper-case name. */
+  private sourceBlocksHeldBy(type: TypeReference): Set<string> {
+    const held = new Set<string>();
+    const seen = new Set<string>();
+    const visit = (name: string): void => {
+      const upper = name.toUpperCase();
+      if (seen.has(upper)) return;
+      seen.add(upper);
+      if (this.sortedFBs.some((f) => f.name.toUpperCase() === upper)) {
+        held.add(upper);
+        return;
+      }
+      const definition = typeNamed(this.ast, upper)?.definition;
+      if (definition !== undefined) {
+        typeNamesHeldByTypeDefinition(definition).forEach(visit);
+      }
+    };
+    typeNamesHeldByValue(type).forEach(visit);
+    return held;
+  }
+
+  /**
+   * The definitions of a block's VAR_STAT variables, with their initial values:
+   * in the header, so that they come before the global instances whose creation
+   * or FB_init uses them.
+   */
+  private queueStaticMembers(
+    fb: CompilationUnit["functionBlocks"][0],
+    ast: CompilationUnit,
+  ): void {
     if (!fb.varBlocks.some((b) => b.isStatic === true)) return;
+    const { segment } = this.planGlobals(ast);
+    const stageOf = (decl: VarDeclaration): number => {
+      let stage = 1;
+      walkAST(decl, (n) => {
+        if (n.kind !== "VariableExpression") return;
+        const name = (n as VariableExpression).name.toUpperCase();
+        stage = Math.max(stage, segment.get(name) ?? 1);
+      });
+      return stage;
+    };
+    const interfaceMethods = this.currentFBInterfaceMethods;
+    const implementedMethods = this.currentFBImplementedMethods;
+    this.withHiddenTypeNames(fb, () =>
+      this.withFaultPou(fb.name, fb.name, () => {
+        const leave = this.enterBlock(fb);
+        this.enterScope(fb.varBlocks);
+        const queued = this.staticMemberDefinitions(fb).map(
+          ({ decl, lines }) => ({
+            owner: fb.name,
+            lines,
+            blocks: this.sourceBlocksHeldBy(decl.type),
+            stage: stageOf(decl),
+          }),
+        );
+        // An instance's creation may read the values
+        this.pendingStatics.push(
+          ...queued.filter((q) => q.blocks.size === 0),
+          ...queued.filter((q) => q.blocks.size > 0),
+        );
+        this.exitScope();
+        leave();
+      }),
+    );
+    this.currentFBInterfaceMethods = interfaceMethods;
+    this.currentFBImplementedMethods = implementedMethods;
+  }
+
+  /** The definitions of `fb` left over by the header. */
+  private emitStaticMembers(fb: CompilationUnit["functionBlocks"][0]): void {
+    for (const { owner, lines } of this.pendingStatics) {
+      if (owner === fb.name) for (const line of lines) this.emit(line);
+    }
+  }
+
+  private staticMemberDefinitions(
+    fb: CompilationUnit["functionBlocks"][0],
+  ): Array<{ decl: VarDeclaration; lines: string[] }> {
+    const definitions: Array<{ decl: VarDeclaration; lines: string[] }> = [];
     const declared = new Map<
       string,
       { decl: VarDeclaration; isStatic: boolean; cppName?: string }
@@ -7718,21 +7864,27 @@ export class CodeGenerator {
     };
     for (const { name, reads } of order) {
       const { decl, isStatic } = declared.get(name)!;
-      if (!isStatic || this.startsWithFbInit(decl)) continue;
+      if (!isStatic) continue;
       // A constant that is a member of each instance is declared for the value alone
       const constants = reads.filter((r) => !declared.get(r)!.isStatic);
       if (constants.length === 0) {
-        this.emit(definition(name, `${fb.name}::`));
+        definitions.push({ decl, lines: [definition(name, `${fb.name}::`)] });
         continue;
       }
       const cppType = this.mapTypeRefToCpp(decl.type);
       const cppName = cppNameOf(name);
-      this.emit(`${cppType} ${fb.name}::${cppName} = []() -> ${cppType} {`);
-      for (const c of constants) this.emit(`    const ${definition(c, "")}`);
-      this.emit(`    ${definition(name, "")}`);
-      this.emit(`    return ${cppName};`);
-      this.emit("}();");
+      definitions.push({
+        decl,
+        lines: [
+          `${cppType} ${fb.name}::${cppName} = []() -> ${cppType} {`,
+          ...constants.map((c) => `    const ${definition(c, "")}`),
+          `    ${definition(name, "")}`,
+          `    return ${cppName};`,
+          "}();",
+        ],
+      });
     }
+    return definitions;
   }
 
   /** The blocks of the sources that `fb` extends, nearest first. */
@@ -7947,9 +8099,8 @@ export class CodeGenerator {
     return lines;
   }
 
-  private generateFBImplementationBody(
-    fb: CompilationUnit["functionBlocks"][0],
-  ): void {
+  /** Make `fb` the block whose code is generated; the function returned ends that. */
+  private enterBlock(fb: CompilationUnit["functionBlocks"][0]): () => void {
     const savedReferenceScope = this.currentReferenceScope;
     this.currentReferenceScope = fbReferenceScope(fb.name);
     this.currentFBName = fb.name;
@@ -7976,6 +8127,36 @@ export class CodeGenerator {
         .filter((e) => !isElementaryType(e.typeName))
         .map((e) => e.name.toUpperCase()),
     );
+    // The members are declared after the variables: initial values reach the globals.
+    if (externalDecls.length > 0) {
+      const ns = this.projectModel
+        ? getProjectNamespace(this.projectModel)
+        : "strucpp";
+      this.externalPointerOf = new Map(
+        externalDecls.map((e) => [
+          e.name.toUpperCase(),
+          `(&${ns}::${globalCppName(e.name)})`,
+        ]),
+      );
+    }
+    return () => {
+      this.externalPointerOf = undefined;
+      this.currentFBName = undefined;
+      this.currentFBExtends = undefined;
+      this.currentFBVarBlocks = [];
+      this.currentFBInterfaceMethods = new Set();
+      this.currentFBImplementedMethods = new Set();
+      this.programExternals = new Set();
+      this.compositeExternals = new Set();
+      this.currentReferenceScope = savedReferenceScope;
+    };
+  }
+
+  private generateFBImplementationBody(
+    fb: CompilationUnit["functionBlocks"][0],
+  ): void {
+    const leave = this.enterBlock(fb);
+    const externalDecls = this.collectFBExternals(fb);
 
     // Constructor with initializer list for variables with defaults
     const fbInits: string[] = [];
@@ -7992,13 +8173,6 @@ export class CodeGenerator {
           `${externalPointerName(e.name)}(&${ns}::${globalCppName(e.name)})`,
         );
       }
-      // The members are declared after the variables: initial values reach the globals.
-      this.externalPointerOf = new Map(
-        externalDecls.map((e) => [
-          e.name.toUpperCase(),
-          `(&${ns}::${globalCppName(e.name)})`,
-        ]),
-      );
     }
     // Members named like their type are reached by their C++ names.
     this.enterScope(fb.varBlocks);
@@ -8143,14 +8317,7 @@ export class CodeGenerator {
     }
     this.emitFbExit(fb);
 
-    this.currentFBName = undefined;
-    this.currentFBExtends = undefined;
-    this.currentFBVarBlocks = [];
-    this.currentFBInterfaceMethods = new Set();
-    this.currentFBImplementedMethods = new Set();
-    this.programExternals = new Set();
-    this.compositeExternals = new Set();
-    this.currentReferenceScope = savedReferenceScope;
+    leave();
   }
 
   /** `__fb_exit_all` of `fb`: its own FB_exit, those of the instances it holds, then its base's work. */
@@ -28343,11 +28510,12 @@ export class CodeGenerator {
           m.varBlocks.filter((b) => b.blockType === "VAR_INST"),
         );
         for (const block of [...n.fb.varBlocks, ...instBlocks]) {
-          // These members hold their variable's address.
+          // These members hold their variable's address, or are no part of an instance.
           if (
             heldOnly &&
             (block.blockType === "VAR_IN_OUT" ||
-              block.blockType === "VAR_EXTERNAL")
+              block.blockType === "VAR_EXTERNAL" ||
+              block.isStatic === true)
           ) {
             continue;
           }
