@@ -3707,6 +3707,7 @@ export class TypeChecker {
     // `a : ARRAY[0..3] OF INT := 0` as a STRUCT field is its zero value
     if (
       isField &&
+      decl.type.arrayDimensions !== undefined &&
       decl.initialValue.kind === "LiteralExpression" &&
       decl.initialValue.literalType === "INT" &&
       decl.initialValue.value === 0 &&
@@ -3993,7 +3994,13 @@ export class TypeChecker {
       }
     } else {
       const single = this.singleValueType(inner);
-      if (single !== undefined && (array || block || all)) {
+      if (single === undefined && array && this.givesStructure(inner)) {
+        message = "Cannot assign a structure to an array";
+      }
+      if (
+        single !== undefined &&
+        (array || block || all || this.isEnumerationTypeName(single))
+      ) {
         message = array
           ? "Cannot assign a single value to an array"
           : `Cannot assign ${single} to ${base.toUpperCase()}`;
@@ -4005,6 +4012,32 @@ export class TypeChecker {
     return true;
   }
 
+  /** Whether `value` names a STRUCT or FUNCTION_BLOCK, not a list of them. */
+  private givesStructure(value: Expression): boolean {
+    if (value.kind !== "VariableExpression") return false;
+    const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    const sym = this.hasMemberAccess(value)
+      ? undefined
+      : scope.lookup(value.name);
+    const type =
+      sym?.kind === "constant"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : this.accessedDeclaredType(value, scope);
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none"
+    ) {
+      return false;
+    }
+    const base = this.aliasBase(type.name);
+    return (
+      this.isStructType(base) ||
+      this.isLibraryStructType(base) ||
+      this.isFbTypeName(base)
+    );
+  }
+
   /** The element of a list being checked against its type. */
   private checkedListElement: Expression | undefined;
 
@@ -4014,10 +4047,27 @@ export class TypeChecker {
       return value.literalType === "NULL" ? undefined : value.literalType;
     }
     const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    // An operator gives one value; its type may not be known yet
+    if (value.kind === "UnaryExpression" || value.kind === "BinaryExpression") {
+      const type = value.resolvedType;
+      return type?.typeKind === "elementary"
+        ? (type as ElementaryType).name
+        : "a single value";
+    }
+    // `E.e1`
+    if (
+      value.kind === "VariableExpression" &&
+      value.fieldAccess.length === 1 &&
+      scope.lookup(value.name)?.kind !== "variable" &&
+      this.isEnumerationTypeName(value.name.toUpperCase())
+    ) {
+      return value.name.toUpperCase();
+    }
     const sym =
       value.kind === "VariableExpression" && !this.hasMemberAccess(value)
         ? scope.lookup(value.name)
         : undefined;
+    if (sym?.kind === "enumValue") return sym.enumType.toUpperCase();
     const type =
       sym?.kind === "constant"
         ? (sym.declaration as VarDeclaration | undefined)?.type
