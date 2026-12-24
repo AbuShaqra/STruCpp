@@ -144,6 +144,23 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
   });
 });
 
+it("one argument for FB_init inputs that refer to different enumerations is refused", () => {
+  const init = (type: string): string =>
+    `METHOD PUBLIC FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; q : REFERENCE TO ${type}; END_VAR END_METHOD END_FUNCTION_BLOCK`;
+  for (const [base, own] of [
+    ["EA", "EB"],
+    ["EB", "EA"],
+  ] as const) {
+    const result = compile(
+      `${TYPES}FUNCTION_BLOCK F1 ${init(base)} FUNCTION_BLOCK F2 EXTENDS F1 ${init(own)} PROGRAM Main VAR b : EB; g : F2(q := b); END_VAR ; END_PROGRAM`,
+      { features: FEATURES },
+    );
+    expect(result.errors.map((e) => e.message)).toEqual([
+      "Input 'q' has different types in FB_init of the block and of its base: a variable of another enumeration cannot be bound to both",
+    ]);
+  }
+});
+
 it("a CONFIGURATION global that is an unbound reference is passed on unbound", () => {
   const result = compile(
     `${TYPES}PROGRAM Main VAR_EXTERNAL gq : REFERENCE TO EB; ge : EB; END_VAR VAR z : REFERENCE TO EA; y : REA REF= ge; END_VAR z REF= gq; END_PROGRAM
