@@ -390,3 +390,105 @@ std::cout<<" |";T(p.G(0,0));T(p.G(0,1));T(p.G(1,0));T(p.G(1,1));std::cout<<" |";
     );
   });
 });
+
+describe("= and <> of two STRUCT types", () => {
+  const main = (
+    statement: string,
+  ): string => `TYPE S : STRUCT a : INT; END_STRUCT; AS : S; T : STRUCT a : INT; END_STRUCT;
+H : STRUCT f : T; END_STRUCT; END_TYPE
+VAR_GLOBAL CONSTANT KS : S := (a := 1); KT : T := (a := 1); END_VAR
+FUNCTION FT : T FT.a := 1; END_FUNCTION
+PROGRAM Main
+VAR s1 : S; t1 : T; as1 : AS; h1 : H; ar : ARRAY[0..1] OF T; p : REF_TO T; r : BOOL; END_VAR
+${statement}
+END_PROGRAM`;
+
+  it("are refused, one type through an alias is not", () => {
+    for (const same of ["s1 = as1", "KS <> s1", "h1.f = ar[1]", "KT = p^"]) {
+      expect(errorsOf(main(`r := ${same};`)), same).toEqual([]);
+    }
+    for (const other of ["t1", "h1.f", "ar[0]", "p^", "KT", "FT()"]) {
+      expect(errorsOf(main(`r := s1 = ${other};`)), other).toEqual([
+        "7: = cannot compare S with T: they are different STRUCT types; compare their members",
+      ]);
+    }
+    expect(errorsOf(main("IF KS <> KT THEN ; END_IF"))).toEqual([
+      "7: <> cannot compare S with T: they are different STRUCT types; compare their members",
+    ]);
+  });
+});
+
+describe("a warning about a repeated value", () => {
+  it("is given once", () => {
+    const wraps =
+      "The constant expression is -1, outside USINT (0..255): it wraps";
+    expect(
+      warningsOf(`TYPE S : STRUCT u : USINT; END_STRUCT; END_TYPE
+VAR_GLOBAL
+g : ARRAY[0..2] OF USINT := [3(-1)];
+END_VAR
+PROGRAM Main
+VAR
+a : ARRAY[0..99] OF USINT := [100(-1)];
+b : ARRAY[0..2] OF S := [3((u := -1))];
+c : ARRAY[0..2, 0..1] OF USINT := [3([-1, 2])];
+d : ARRAY[0..3] OF USINT := [-1, 3(-1)];
+END_VAR
+END_PROGRAM`).filter((w) => w.includes("wraps")),
+    ).toEqual([7, 8, 9, 10, 10, 3].map((line) => `${line}: ${wraps}`));
+  });
+});
+
+describe("a whole ARRAY[*] assignment of another length", () => {
+  it.skipIf(!hasGpp)("faults with the variable, POU and line", () => {
+    const fault = "Array lengths differ in a whole-array assignment to";
+    expect(
+      run(
+        "vla_lengths",
+        `FUNCTION F : INT
+VAR_IN_OUT v : ARRAY[*] OF INT; w : ARRAY[*] OF INT; END_VAR
+v := w;
+END_FUNCTION
+FUNCTION F2 : INT
+VAR_IN_OUT v : ARRAY[*,*] OF INT; w : ARRAY[*,*] OF INT; END_VAR
+v := w;
+END_FUNCTION
+FUNCTION F3 : INT
+VAR_IN_OUT v : ARRAY[*,*,*] OF INT; w : ARRAY[*,*,*] OF INT; END_VAR
+v := w;
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_IN_OUT v : ARRAY[*] OF INT; END_VAR
+VAR l : ARRAY[0..3] OF INT; END_VAR
+METHOD M
+VAR_INPUT w : ARRAY[*] OF INT; END_VAR
+VAR_OUTPUT o : ARRAY[*] OF INT; END_VAR
+o := w;
+END_METHOD
+v := l;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_INPUT n : INT; END_VAR
+VAR a : ARRAY[0..1] OF INT; b : ARRAY[1..4] OF INT; c : ARRAY[2..3] OF INT := [5,6]; a2 : ARRAY[0..1,0..1] OF INT; b2 : ARRAY[0..1,0..2] OF INT; 
+a3 : ARRAY[0..1,0..1,0..1] OF INT; b3 : ARRAY[0..1,0..1,0..2] OF INT; x : INT; fbi : FB; END_VAR
+CASE n OF
+0: x := F(a, b);
+1: x := F2(a2, b2);
+2: x := F3(a3, b3);
+3: fbi(v := a);
+4: fbi.M(w := b, o => a);
+5: x := F(a, c);
+END_CASE
+END_PROGRAM`,
+        faultsPerCase(6),
+      ).split("\n"),
+    ).toEqual([
+      `${fault} V in F, line 3`,
+      `${fault} V in F2, line 7`,
+      `${fault} V in F3, line 11`,
+      `${fault} V in FB, line 21`,
+      `${fault} O in FB.M, line 19`,
+      "ok",
+    ]);
+  });
+});
