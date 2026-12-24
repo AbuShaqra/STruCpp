@@ -235,15 +235,155 @@ const SIGN_CASES: Case[] = (
   want: { r },
 }));
 
+/** Parentheses in bodies with labels, jumps and returns. */
+const PARENTHESIS_CASES: Case[] = (
+  [
+    [
+      "before a jump",
+      "LD a\nMUL( b\nADD 1\n)\nST r\nGT 50\nJMPC L\nLD r\nJMP E\nL:\nLD 0\nE: ST r",
+      9,
+    ],
+    [
+      "in a loop",
+      "T: LD i\nADD 1\nST i\nMUL( b\nADD 1\n)\nADD( r\nMUL 1\n)\nST r\nLD i\nLT 5\nJMPC T",
+      45,
+    ],
+    [
+      "nested, before a jump on their value",
+      "LD x\nAND( a\nGT( b\nADD 0\n)\n)\nJMPCN E\nLD 7\nST r\nE:",
+      7,
+    ],
+    [
+      "on a value carried to a label",
+      "LD a\nJMP L\nL: ADD( b\nMUL 2\n)\nJMP M\nM: MUL 2\nST r",
+      14,
+    ],
+    ["before RETC", "LD a\nMUL( a\n)\nST r\nGT( b\n)\nRETC\nLD 0\nST r", 9],
+    ["with a store inside", "LD a\nADD( b\nST a\nMUL 4\n)\nJMP E\nE: ST r", 11],
+    [
+      "with a CAL inside",
+      "LD a\nADD( b\nCAL cl(CLK := x)\n)\nJMP E\nE: ADD cl.q\nST r",
+      6,
+    ],
+  ] as Array<[string, string, number]>
+).map(([name, body, r]) => ({
+  name: `parentheses ${name}`,
+  vars: "a : INT := 3; b : INT := 2; r : INT; i : INT; x : BOOL := TRUE;",
+  body,
+  want: { r },
+}));
+
+/** Comments over a line end inside an instruction. */
+const COMMENT_CASES: Case[] = (
+  [
+    ["before an operand", "LD a\nADD (* x\ny *) 4\nST r", 7],
+    ["over three lines", "LD a\nADD (* x\n\n y *) b\nST r", 5],
+    ["with CR LF", "LD a\r\nADD (* x\r\ny *) 4\r\nST r\r", 7],
+    [
+      "before and after an instruction",
+      "(* m\n n *) LD a\nADD b (* t\n u *)\nST r",
+      5,
+    ],
+    ["in an index", "LD t[ (* x\ny *) 2]\nST (* z\n z *) r", 7],
+    [
+      "in a call",
+      "CAL (* q\n q *) h(v := (* x\n y *) a,\n w := b (* m\n n *))\nLD h.o\nST r",
+      32,
+    ],
+    [
+      "at labels and jumps",
+      "JMP (* x\n x *) L\nL: (* k\n k *) LD a\nADD b\nST r",
+      5,
+    ],
+    [
+      "at parentheses",
+      "LD a\nMUL( (* x\n x *) b\nADD (* c\n c *) 1\n) (* e\n e *)\nST r",
+      9,
+    ],
+    ["in a function", "LD a\nLIMIT (* x\n x *) a, (* c\n c *) 10\nST r", 3],
+  ] as Array<[string, string, number]>
+).map(([name, body, r]) => ({
+  name: `a comment over lines ${name}`,
+  vars: "a : INT := 3; b : INT := 2; r : INT; h : Two; t : ARRAY[0..3] OF INT := [5, 6, 7, 8];",
+  body,
+  want: { r },
+}));
+
+/** Instructions that give the value of a named input. */
+const LIST_CASES: Case[] = (
+  [
+    [
+      "of a block",
+      "CAL h(\nv := (\nLD a\nADD b\n),\nw := 4\n)\nLD h.o\nST r",
+      54,
+    ],
+    ["of a function", "Tens(\np := (\nLD a\nADD b\n),\nq := 4\n)\nST r", 54],
+    [
+      "that hold a call with such values",
+      "Tens(\np := (\nTens(p := (\nLD a\n),\nq := (\nLD 5\n)\n)\n),\nq := (\nLD 2\nMUL 2\n))\nST r",
+      354,
+    ],
+    [
+      "with parentheses",
+      "CAL h(v := (\nLD a\nMUL( b\nADD 3\n)\n), w := (\nLD 1\n))\nLD h.o\nST r",
+      151,
+    ],
+    [
+      "that store, the value held outside kept",
+      "LD a\nCAL h(v := (\nLD 9\nST a\n), w := 0)\nADD b\nST r",
+      5,
+    ],
+    [
+      "inside a parenthesis",
+      "LD a\nADD( a\nCAL h(v := (\nLD 9\nST a\nLD 1\n), w := a)\n)\nADD h.o\nST r",
+      25,
+    ],
+    [
+      "not run with a call that is not made",
+      "LD a\nGT 5\nCALC h(v := (\nLD 9\nST a\nLD 1\n), w := 0)\nLD a\nST r",
+      3,
+    ],
+    [
+      "run with a conditional call",
+      "LD a\nGT 5\nCALCN h(v := (\nLD 9\nST a\nLD 1\n), w := 0)\nLD a\nST r",
+      9,
+    ],
+    [
+      "in a body with a jump",
+      "L: CAL h(v := (\nLD (* x\n y *) a\nADD b\n), w := 4)\nLD h.o\nST r\nGT 100\nJMPC L",
+      54,
+    ],
+    [
+      "or an expression over lines",
+      "CAL h(v := (\na +\nb\n), w := 4)\nLD h.o\nST r",
+      54,
+    ],
+  ] as Array<[string, string, number]>
+).map(([name, body, r]) => ({
+  name: `an instruction list as value ${name}`,
+  vars: "a : INT := 3; b : INT := 2; r : INT; h : Two;",
+  body,
+  want: { r },
+}));
+
 const CASES: Case[] = [
   ...NOT_CASES,
   ...LITERAL_CASES,
   ...SUPER_CASES,
   ...ACTION_CASES,
   ...SIGN_CASES,
+  ...PARENTHESIS_CASES,
+  ...COMMENT_CASES,
+  ...LIST_CASES,
 ];
 
-const DECLARATIONS = `FUNCTION_BLOCK Cl VAR_INPUT CLK : BOOL; END_VAR VAR_OUTPUT q : INT; z : INT; END_VAR
+const DECLARATIONS = `FUNCTION Tens : INT VAR_INPUT p : INT; q : INT; END_VAR
+Tens := p * 10 + q;
+END_FUNCTION
+FUNCTION_BLOCK Two VAR_INPUT v : INT; w : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
+o := v * 10 + w;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Cl VAR_INPUT CLK : BOOL; END_VAR VAR_OUTPUT q : INT; z : INT; END_VAR
 IF CLK THEN q := q + 1; END_IF; z := 100;
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Ba VAR_INPUT x : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
@@ -374,6 +514,44 @@ describe("refused", () => {
 
   it.each([
     ["LD a\n&N\nST r", "2:1 &N needs an operand"],
+    [
+      "JMP 10\n10: LD a\nST r",
+      "2:1 '10' is no label: a label is an identifier, not a number",
+    ],
+    [
+      "LD a\n1a:\nST r",
+      "2:1 '1a' is no label: a label is an identifier, not a number",
+    ],
+    ["LD a\nJMP 10\nST r", "2:5 Undefined label '10'"],
+    ["LD a\nOR (* x\ny *) zz\nST r", "3:6 Undeclared variable 'zz'"],
+    [
+      "LD a\nOR (* x\ny *) b c\nST r",
+      "3:8 Unexpected 'c' in the operand of OR: an IL instruction has one operand and a line of its own",
+    ],
+    [
+      "LD a (* x\ny *) ADD b\nST r",
+      "2:6 Unexpected 'ADD' in the operand of LD: an IL instruction has one operand and a line of its own",
+    ],
+    ["LD TRUE\nJMPC (* x\ny *) Nix", "3:6 Undefined label 'Nix'"],
+    ["CAL (* x\ny *) ff(v := a)", "2:6 Undeclared function 'ff'"],
+    [
+      "LD a\nOR( b\nL: AND c\n)\nST r",
+      "3:1 Label 'L' cannot stand between 'OR(' and its ')'",
+    ],
+    [
+      "LD a\nOR( b\nL:\n)\nST r",
+      "3:1 Label 'L' cannot stand between 'OR(' and its ')'",
+    ],
+    [
+      "LD a\nOR( b\n&( 3\nJMP E\n)\n)\nST r\nE:",
+      "4:1 JMP cannot stand between '&(' and its ')'",
+    ],
+    ["LD a\nOR( b\nRET\n)", "3:1 RET cannot stand between 'OR(' and its ')'"],
+    [
+      "LD a\nOR( b\nJMP E\nE: ST r",
+      "2:1 The parenthesis of OR is never closed",
+    ],
+    ["LD a\nJMP E\nE: OR b\n)\nST r", "4:1 Unexpected closing parenthesis"],
     ["LD a\n&( b\nST r", "2:1 The parenthesis of & is never closed"],
     ["LD a\n&N a\n& zz\nST r", "3:3 Undeclared variable 'zz'"],
     [
@@ -386,6 +564,42 @@ describe("refused", () => {
         errorsOf(
           "PROGRAM Main VAR a : WORD; b : WORD; c : WORD; r : WORD; END_VAR",
           body,
+          "END_PROGRAM",
+          options,
+        ),
+      ).toEqual([message]);
+    }
+  });
+
+  it.each([
+    [
+      "LD a\nJMP L\n), w := 4)\nL:",
+      "3:1 JMP cannot stand in the instructions that give the value of 'v'",
+    ],
+    [
+      "LD a\nL: ADD 1\n), w := 4)",
+      "3:1 Label 'L' cannot stand in the instructions that give the value of 'v'",
+    ],
+    [
+      "LD a\n  CAL h()\n), w := 4)",
+      "3:3 CAL cannot stand in the instructions that give the value of 'v'",
+    ],
+    [
+      "LD a\nADD b c\n), w := 4)",
+      "3:7 Unexpected 'c' in the operand of ADD: an IL instruction has one operand and a line of its own",
+    ],
+    ["LD a\nADD zz\n), w := 4)", "3:5 Undeclared variable 'zz'"],
+    [
+      "ADD b\n), w := 4)",
+      "2:1 The accumulator holds no value here: load one first (LD) on every way to this instruction",
+    ],
+    ["LD s\n), w := 4)", "2:4 Cannot assign STRING to INT"],
+  ])("a value of instructions: %j", (body, message) => {
+    for (const options of Object.values(SETS)) {
+      expect(
+        errorsOf(
+          "PROGRAM Main VAR a : INT; b : INT; s : STRING; h : Two; END_VAR",
+          `CAL h(v := (\n${body}`,
           "END_PROGRAM",
           options,
         ),

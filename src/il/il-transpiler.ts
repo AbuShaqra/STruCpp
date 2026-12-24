@@ -94,7 +94,11 @@ export function transpileILSource(
     const region = ilRegions[i]!;
 
     // Parse IL body
-    const parseResult = parseILBody(region.bodyText, region.bodyStartLine);
+    const parseResult = parseILBody(
+      region.bodyText,
+      region.bodyStartLine,
+      region.continuedLines,
+    );
     ilLabels.unshift(...parseResult.labels);
     for (const err of parseResult.errors) {
       const entry: ILTranspileResult["errors"][number] = {

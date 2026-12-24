@@ -514,8 +514,8 @@ END_PROGRAM
   });
 });
 
-describe("Parens with control flow rejected (issue 5)", () => {
-  it("should error when AND( ... ) appears together with JMP", () => {
+describe("Parens with and without control flow", () => {
+  it("should accept AND( ... ) in a body with a jump", () => {
     const result = transpileILSource(`
 FUNCTION_BLOCK Mixed
   VAR_INPUT a : BOOL; b : BOOL; c : BOOL; END_VAR
@@ -528,10 +528,8 @@ LD FALSE
 label:
 END_FUNCTION_BLOCK
     `);
-    expect(result.errors.length).toBeGreaterThan(0);
-    expect(result.errors[0]!.message).toMatch(
-      /Parenthesized.*not supported.*control flow/i,
-    );
+    expect(result.errors).toEqual([]);
+    expect(result.stSource).toMatch(/IF \(a AND \(\(b OR c\)\)\) THEN/);
   });
 
   it("should still accept parens in straight-line IL (no control flow)", () => {
