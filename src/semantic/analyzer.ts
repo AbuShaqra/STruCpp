@@ -221,6 +221,7 @@ import {
   integerTypeRange,
 } from "../literal-utils.js";
 import { cp1252Byte } from "../byte-utils.js";
+import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
 import {
   exactTimeLiteralNanoseconds,
   parseDateLiteralToDays,
@@ -9927,43 +9928,23 @@ export class SemanticAnalyzer {
     if (hasFeature(this.features, FEATURES.fb_init))
       this.validateFbInitArgumentNames(ast);
     this.validateInitialValueNames(ast);
-    this.validateSubrangeInitialValues(ast, [ast]);
+    this.validateSubrangeInitialValues(ast);
   }
 
   /**
    * A constant initial value outside its subrange is refused: a variable's,
-   * a STRUCT field's, an ARRAY element's and a TYPE's own default.
+   * a STRUCT field's, an ARRAY element's and a TYPE's own default. One inside
+   * it is marked, so codegen checks only the rest at run time.
    */
   private validateSubrangeInitialValues(
     ast: CompilationUnit,
-    roots: readonly ASTNode[],
+    /** A test file's nodes, whose names are not looked up here; the unit without them. */
+    testNodes?: readonly ASTNode[],
   ): void {
     const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
-    const rangeOf = (
-      name: string | undefined,
-    ): { lo: bigint; hi: bigint } | undefined => {
-      let upper = name?.toUpperCase();
-      for (let i = 0; i < 32 && upper !== undefined; i++) {
-        const decl = types.get(upper);
-        if (decl === undefined) return undefined;
-        const def = decl.definition;
-        if (def.kind === "SubrangeDefinition") {
-          const lo = exactIntegerValue(def.lowerBound);
-          const hi = exactIntegerValue(def.upperBound);
-          return lo === undefined || hi === undefined ? undefined : { lo, hi };
-        }
-        if (def.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
-          return undefined;
-        }
-        upper = def.name.toUpperCase();
-      }
-      return undefined;
-    };
-    const elementOf = (type: TypeReference): string | undefined => {
-      if (type.arrayDimensions !== undefined) return type.elementTypeName;
-      const def = types.get(type.name.toUpperCase())?.definition;
-      return def?.kind === "ArrayDefinition" ? def.elementType.name : undefined;
-    };
+    const typeOf = (upper: string): TypeDeclaration | undefined =>
+      types.get(upper) ?? this.symbolTables.lookupType(upper)?.declaration;
+    let scope: Scope | undefined;
     const reported = new Set<Expression>();
     const check = (
       value: Expression,
@@ -9971,10 +9952,14 @@ export class SemanticAnalyzer {
       owner: string,
     ): void => {
       if (reported.has(value)) return;
-      const range = rangeOf(typeName);
-      const v = exactIntegerValue(value);
-      if (range === undefined || v === undefined) return;
-      if (v >= range.lo && v <= range.hi) return;
+      const range = subrangeBounds(typeName, typeOf);
+      if (range === undefined) return;
+      const v = foldIntegerConstant(value, scope, true);
+      if (v === undefined) return;
+      if (v >= range.lo && v <= range.hi) {
+        value.withinSubrange = true;
+        return;
+      }
       reported.add(value);
       this.addError(
         `The initial value ${v} of '${owner}' is outside its subrange ${range.lo}..${range.hi}`,
@@ -9983,70 +9968,134 @@ export class SemanticAnalyzer {
         value.sourceSpan.file,
       );
     };
+    /** The element type of an ARRAY, inline or a TYPE through aliases. */
+    const elementOf = (type: TypeReference): TypeReference | undefined => {
+      let at = type;
+      for (let i = 0; i < 32; i++) {
+        if ((at.referenceKind ?? "none") !== "none") return undefined;
+        if (at.arrayDimensions !== undefined) {
+          return at.elementTypeName === undefined ||
+            at.elementReferenceChain !== undefined
+            ? undefined
+            : plain(at.elementTypeName, type);
+        }
+        const def = typeOf(at.name.toUpperCase())?.definition;
+        if (def?.kind === "ArrayDefinition") return def.elementType;
+        if (def?.kind !== "TypeReference") return undefined;
+        at = def;
+      }
+      return undefined;
+    };
+    const plain = (name: string, at: ASTNode): TypeReference => ({
+      kind: "TypeReference",
+      sourceSpan: at.sourceSpan,
+      name,
+      isReference: false,
+      referenceKind: "none",
+    });
+    /** The declared type of `field` of a STRUCT or FUNCTION_BLOCK, of the sources or a library. */
+    const fieldOf = (
+      owner: string,
+      field: string,
+    ): TypeReference | undefined => {
+      const own = resolveFieldDeclaration(owner, field, ast);
+      if (own !== undefined) return own.type;
+      const upper = field.toUpperCase();
+      let name = owner;
+      for (let i = 0; i < 32; i++) {
+        const def = typeOf(name.toUpperCase())?.definition;
+        if (def?.kind === "StructDefinition") {
+          return def.fields.find((f) =>
+            f.names.some((n) => n.toUpperCase() === upper),
+          )?.type;
+        }
+        if (def?.kind !== "TypeReference") break;
+        name = def.name;
+      }
+      const block = this.symbolTables.lookupFunctionBlock(name);
+      if (block?.libraryName === undefined) return undefined;
+      for (const fb of this.symbolTables.libraryFunctionBlockChain(block)) {
+        const member = [...fb.inputs, ...fb.outputs, ...fb.locals].find(
+          (m) => m.name.toUpperCase() === upper,
+        );
+        if (member !== undefined) return member.declaration?.type;
+      }
+      return undefined;
+    };
     // Into STRUCT initialisers and ARRAY literals, nested ones included
     const checkValue = (
-      value: Expression,
-      type: TypeReference | undefined,
-      typeName: string | undefined,
+      written: Expression,
+      type: TypeReference,
       owner: string,
     ): void => {
+      let value = written;
+      while (value.kind === "ParenthesizedExpression") value = value.expression;
+      if ((type.referenceKind ?? "none") !== "none") return;
       if (value.kind === "ArrayLiteralExpression") {
-        const element =
-          type !== undefined
-            ? elementOf(type)
-            : typeName === undefined
-              ? undefined
-              : elementOfName(typeName);
-        for (const e of value.elements) {
+        const element = elementOf(type);
+        const rows = value.elementsAreArrays !== true;
+        for (const e of [
+          ...value.elements,
+          ...(value.fillRest !== undefined ? [value.fillRest] : []),
+        ]) {
           // A nested literal of a multi-dimensional ARRAY has the same elements
-          if (e.kind === "ArrayLiteralExpression") {
-            checkValue(e, type, typeName, owner);
-          } else {
-            checkValue(e, undefined, element, owner);
-          }
+          if (e.kind === "ArrayLiteralExpression" && rows) {
+            checkValue(e, type, owner);
+          } else if (element !== undefined) checkValue(e, element, owner);
         }
       } else if (value.kind === "StructInitializerExpression") {
         for (const el of value.elements) {
-          const field =
-            typeName === undefined
-              ? undefined
-              : resolveFieldDeclaration(typeName, el.name, ast);
+          const field = fieldOf(type.name, el.name);
           if (field !== undefined) {
-            checkValue(
-              el.value,
-              field.type,
-              field.type.name,
-              `${owner}.${el.name}`,
-            );
+            checkValue(el.value, field, `${owner}.${el.name}`);
           }
         }
-      } else if (type === undefined || type.arrayDimensions === undefined) {
-        check(value, typeName, owner);
+      } else if (type.arrayDimensions === undefined) {
+        check(written, type.name, owner);
       }
     };
-    const elementOfName = (name: string): string | undefined => {
-      const def = types.get(name.toUpperCase())?.definition;
-      return def?.kind === "ArrayDefinition" ? def.elementType.name : undefined;
+    const seen = new Set<VarDeclaration>();
+    const visit = (root: ASTNode, at: Scope | undefined): void => {
+      scope = at;
+      walkAST(root, (node) => {
+        if (node.kind !== "VarDeclaration") return;
+        const decl = node as VarDeclaration;
+        if (seen.has(decl)) return;
+        seen.add(decl);
+        if (decl.initialValue !== undefined) {
+          checkValue(decl.initialValue, decl.type, decl.names.join(", "));
+        }
+      });
     };
-    const checkDecl = (decl: VarDeclaration): void => {
-      if (decl.initialValue === undefined) return;
-      checkValue(
-        decl.initialValue,
-        decl.type,
-        decl.type.arrayDimensions === undefined ? decl.type.name : undefined,
-        decl.names.join(", "),
-      );
-    };
+    const global = this.symbolTables.globalScope;
+    if (testNodes !== undefined) {
+      for (const node of testNodes) visit(node, undefined);
+      return;
+    }
+    scope = global;
     for (const type of ast.types) {
       if (type.defaultValue !== undefined) {
-        checkValue(type.defaultValue, undefined, type.name, type.name);
+        checkValue(type.defaultValue, plain(type.name, type), type.name);
       }
     }
-    for (const root of roots) {
-      walkAST(root, (node) => {
-        if (node.kind === "VarDeclaration") checkDecl(node as VarDeclaration);
-      });
+    // Each POU's declarations with its scope, whose constants the values name
+    for (const pou of [...ast.functionBlocks, ...ast.programs]) {
+      const own =
+        this.symbolTables.getFBScope(pou.name) ??
+        this.symbolTables.getProgramScope(pou.name);
+      for (const method of pou.methods) {
+        visit(
+          method,
+          this.symbolTables.getMethodScope(pou.name, method.name) ?? own,
+        );
+      }
+      visit(pou, own);
     }
+    for (const fn of ast.functions) {
+      visit(fn, this.symbolTables.getFunctionScope(fn.name));
+    }
+    for (const config of ast.configurations) visit(config, undefined);
+    visit(ast, global);
   }
 
   /**

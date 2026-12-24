@@ -3643,7 +3643,10 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
             )?.toString()
           : undefined);
       if (typeof low === "string" && !subrangeLows.has(key)) {
-        subrangeLows.set(key, integerLiteralExpression(low));
+        subrangeLows.set(key, {
+          ...integerLiteralExpression(low),
+          withinSubrange: true,
+        });
       }
       // A subrange's or ARRAY type's own default (no baseType is recorded for those)
       if (

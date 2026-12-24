@@ -221,6 +221,7 @@ import {
   typeUntypedNot,
   untypedNotTarget,
 } from "./untyped-not.js";
+import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
 
 // Re-export from type-utils for backward compatibility
 export { ELEMENTARY_TYPES, TYPE_CATEGORIES } from "./type-utils.js";
@@ -9164,7 +9165,7 @@ export class TypeChecker {
         ? BigInt(bare.value)
         : undefined) ??
       (bare.kind === "VariableExpression" && scope !== undefined
-        ? this.foldIntegerConstant(bare, scope, 0)
+        ? foldIntegerConstant(bare, scope)
         : undefined)
     );
   }
@@ -10147,7 +10148,7 @@ export class TypeChecker {
     let offset = 0n;
     for (const t of terms) {
       if (t === addresses[0]) continue;
-      const v = this.foldIntegerConstant(t.expr, scope, 0);
+      const v = foldIntegerConstant(t.expr, scope);
       if (v === undefined) return;
       offset += t.sign > 0 ? v : -v;
     }
@@ -10274,67 +10275,6 @@ export class TypeChecker {
     const name =
       declared !== undefined ? pointerReadTarget(declared, e) : undefined;
     return name !== undefined ? elementarySize(name) : undefined;
-  }
-
-  /** An integer constant expression's value: literals, constants, + - * and parentheses. */
-  private foldIntegerConstant(
-    e: Expression,
-    scope: Scope,
-    depth: number,
-  ): bigint | undefined {
-    if (depth > 16) return undefined;
-    switch (e.kind) {
-      case "LiteralExpression": {
-        if (e.literalType !== "INT") return undefined;
-        const v = e.value;
-        return typeof v === "number" && Number.isSafeInteger(v)
-          ? BigInt(v)
-          : typeof v === "bigint"
-            ? v
-            : undefined;
-      }
-      case "ParenthesizedExpression":
-        return this.foldIntegerConstant(e.expression, scope, depth + 1);
-      case "UnaryExpression": {
-        const v = this.foldIntegerConstant(e.operand, scope, depth + 1);
-        if (v === undefined) return undefined;
-        return e.operator === "-" ? -v : e.operator === "+" ? v : undefined;
-      }
-      case "BinaryExpression": {
-        const l = this.foldIntegerConstant(e.left, scope, depth + 1);
-        const r = this.foldIntegerConstant(e.right, scope, depth + 1);
-        if (l === undefined || r === undefined) return undefined;
-        if (e.operator === "+") return l + r;
-        if (e.operator === "-") return l - r;
-        if (e.operator === "*") return l * r;
-        return undefined;
-      }
-      case "VariableExpression": {
-        if (
-          e.isDereference ||
-          e.fieldAccess.length > 0 ||
-          e.subscripts.length > 0
-        ) {
-          return undefined;
-        }
-        const symbol = scope.lookup(e.name);
-        const declaration =
-          symbol?.kind === "constant" || symbol?.kind === "variable"
-            ? symbol.declaration
-            : undefined;
-        const value = declaration?.initialValue;
-        // An archive's CONSTANT is a variable symbol with its recorded value
-        if (
-          value === undefined ||
-          (symbol?.kind !== "constant" && declaration?.libraryConstant !== true)
-        ) {
-          return undefined;
-        }
-        return this.foldIntegerConstant(value, scope, depth + 1);
-      }
-      default:
-        return undefined;
-    }
   }
 
   /**
@@ -20452,10 +20392,9 @@ export class TypeChecker {
           if (
             decl.initialValue !== undefined &&
             !isNullInitializer(decl.initialValue) &&
-            this.foldIntegerConstant(
+            foldIntegerConstant(
               decl.initialValue,
               this.symbolTables.globalScope,
-              0,
             ) === 0n
           ) {
             const span = decl.initialValue.sourceSpan;
@@ -23228,6 +23167,18 @@ export class TypeChecker {
         if (this.isTimerPresetTakingLtime(stmt.target, valueType, scope)) {
           break;
         }
+        this.refuseOutsideSubrange(
+          stmt.target.kind === "CallResultAccessExpression"
+            ? stmt.target.storeType
+            : (this.accessedDeclaredType(stmt.target, scope) ??
+                (stmt.target.kind === "VariableExpression" &&
+                !this.hasMemberAccess(stmt.target)
+                  ? this.resultVariableType(stmt.target.name)
+                  : undefined)),
+          stmt.target,
+          stmt.value,
+          scope,
+        );
         const errorsBefore = this.errors.length;
         this.ltimeStores.add(stmt.value);
         // `v := p^`: typed by what the pointer reaches (no type of its own here)
@@ -24051,7 +24002,7 @@ export class TypeChecker {
       const bare = unparenthesized(e);
       const scope = this.lastResolvedScope;
       return bare.kind === "VariableExpression" && scope !== undefined
-        ? this.foldIntegerConstant(bare, scope, 0)
+        ? foldIntegerConstant(bare, scope)
         : undefined;
     };
     const exponent = valueOf(power.right);
@@ -24888,7 +24839,7 @@ export class TypeChecker {
       (valueExpr.kind === "LiteralExpression" &&
         valueExpr.literalType === "NULL") ||
       isUntypedZero(value) ||
-      this.foldIntegerConstant(value, scope, 0) === 0n ||
+      foldIntegerConstant(value, scope) === 0n ||
       trueAddress
     ) {
       return false;
@@ -25397,10 +25348,7 @@ export class TypeChecker {
       shape: ReferenceShape | undefined,
       expr: Expression,
     ): "ok" | "refuse" | "none" => {
-      if (
-        isUntypedZero(expr) ||
-        this.foldIntegerConstant(expr, scope, 0) === 0n
-      ) {
+      if (isUntypedZero(expr) || foldIntegerConstant(expr, scope) === 0n) {
         return "ok";
       }
       const shapeBase =
@@ -25611,10 +25559,7 @@ export class TypeChecker {
         this.validateReferenceValue(targetShape, value, scope);
         return true;
       }
-      if (
-        isUntypedZero(inner) ||
-        this.foldIntegerConstant(inner, scope, 0) === 0n
-      ) {
+      if (isUntypedZero(inner) || foldIntegerConstant(inner, scope) === 0n) {
         return false;
       }
       if (
@@ -25641,7 +25586,7 @@ export class TypeChecker {
       );
       return true;
     }
-    if (this.foldIntegerConstant(inner, scope, 0) === 0n) return false;
+    if (foldIntegerConstant(inner, scope) === 0n) return false;
     this.addError(
       `Cannot assign a value to ${describeReferenceShape(targetShape)}: a REF_TO takes REF(...), another reference or 0`,
       inner.sourceSpan.startLine,
@@ -25658,7 +25603,7 @@ export class TypeChecker {
     if (inner.literalType === "NULL") return false;
     if (
       inner.literalType === "INT" &&
-      (isUntypedZero(inner) || this.foldIntegerConstant(inner, scope, 0) === 0n)
+      (isUntypedZero(inner) || foldIntegerConstant(inner, scope) === 0n)
     ) {
       return false;
     }
@@ -25885,6 +25830,42 @@ export class TypeChecker {
       return undefined;
     }
     return this.resolveNamedType(this.aliasBase(alias.target.name));
+  }
+
+  /** `s := 9`, `s : INT(1..5)`: a constant outside the target's subrange. */
+  private refuseOutsideSubrange(
+    type: AccessType | undefined,
+    target: Expression,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      ((type.referenceKind ?? "none") !== "none" &&
+        (type.referenceKind !== "reference_to" ||
+          (type.referenceChain?.length ?? 1) > 1))
+    ) {
+      return;
+    }
+    const range = subrangeBounds(
+      type.name,
+      (upper) => this.symbolTables.lookupType(upper)?.declaration,
+    );
+    if (range === undefined) return;
+    const v = foldIntegerConstant(value, scope, true);
+    if (v === undefined || (v >= range.lo && v <= range.hi)) return;
+    const stored =
+      target.kind === "VariableExpression"
+        ? ` of '${[target.name, ...target.fieldAccess].join(".")}'`
+        : " it is stored in";
+    const span = value.sourceSpan;
+    this.addError(
+      `The value ${v} is outside the subrange ${range.lo}..${range.hi}${stored}`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
   }
 
   private validateAssignment(
@@ -26288,7 +26269,7 @@ export class TypeChecker {
       this.untypedConstantKind(value) === "INT"
         ? this.constantIntegerValue(value)
         : bare.kind === "VariableExpression" && scope !== undefined
-          ? this.foldIntegerConstant(bare, scope, 0)
+          ? foldIntegerConstant(bare, scope)
           : undefined;
     if (v !== undefined) return v >= range.min && v <= range.max;
     const adapted = this.adaptedIntegerType(value, range);
@@ -27684,7 +27665,7 @@ export class TypeChecker {
     });
     const zero =
       literal &&
-      this.foldIntegerConstant(source, scope, 0) === 0n &&
+      foldIntegerConstant(source, scope) === 0n &&
       !this.refAssignsRefTo(target, scope);
     if (zero && hasFeature(this.features, FEATURES.reference_zero)) {
       stmt.unbinds = true;
@@ -33672,7 +33653,7 @@ export class TypeChecker {
     // One error for a selection already refused
     if (this.refusedSelections.has(unparenthesized(value))) return true;
     // A constant 0 (`1 - 1`) is NULL too.
-    if (this.foldIntegerConstant(value, scope, 0) === 0n) return false;
+    if (foldIntegerConstant(value, scope) === 0n) return false;
     let integer = this.storedIntegerBase(value, scope);
     if (integer === undefined && value.kind === "VariableExpression") {
       // An alias of REFERENCE TO an integer is used as its referent
@@ -34009,7 +33990,7 @@ export class TypeChecker {
     return (
       ofLiterals(value) ||
       (plain.kind === "VariableExpression" &&
-        (this.foldIntegerConstant(value, scope, 0) !== undefined ||
+        (foldIntegerConstant(value, scope) !== undefined ||
           (value.resolvedType?.typeKind === "enum" &&
             !this.hasMemberAccess(plain) &&
             isConstantSymbol(scope.lookup(plain.name)))))
@@ -37824,7 +37805,7 @@ export class TypeChecker {
     if (operand !== undefined && "refused" in operand) return;
     const rank = operand?.rank;
     const value =
-      this.constantIntegerValue(dim) ?? this.foldIntegerConstant(dim, scope, 0);
+      this.constantIntegerValue(dim) ?? foldIntegerConstant(dim, scope);
     if (value === undefined) return;
     // A constant DIM outside 1..rank of an array of a known rank
     const outOfShape = rank !== undefined && value > BigInt(rank);

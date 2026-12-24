@@ -178,3 +178,109 @@ PROGRAM Main VAR d : D; r : INT; END_VAR d(); r := d.r; END_PROGRAM`;
     },
   );
 });
+
+const RANGES = `TYPE S : INT(1..5); END_TYPE
+TYPE AS : S; END_TYPE
+TYPE ST : STRUCT s : S; q : INT; END_STRUCT END_TYPE
+TYPE W : ARRAY[0..1] OF S; END_TYPE
+VAR_GLOBAL CONSTANT K9 : INT := 9; K2 : INT := 2; END_VAR
+FUNCTION FO : INT VAR_OUTPUT o : INT; END_VAR o := 40; FO := 1; END_FUNCTION
+FUNCTION FIO : INT VAR_IN_OUT e : INT; END_VAR e := e + 50; FIO := 1; END_FUNCTION
+FUNCTION F9 : INT F9 := 9; END_FUNCTION
+FUNCTION FL : INT VAR_INPUT i : INT; END_VAR VAR s : S := i; END_VAR FL := s; END_FUNCTION
+FUNCTION FS : INT VAR_INPUT i : INT; END_VAR VAR t : ST := (s := i); END_VAR FS := t.s; END_FUNCTION
+FUNCTION FA : INT VAR_INPUT i : INT; END_VAR VAR w : W := [1, i]; END_VAR FA := w[1]; END_FUNCTION
+FUNCTION_BLOCK B
+VAR n : INT; END_VAR
+VAR_OUTPUT c : INT; END_VAR
+METHOD PUBLIC M : INT VAR_OUTPUT o : INT; END_VAR o := 40; END_METHOD
+METHOD PUBLIC MIO : INT VAR_IN_OUT io : INT; END_VAR io := 40; END_METHOD
+PROPERTY PUBLIC P : S SET n := P; END_SET END_PROPERTY
+c := n;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK BI
+METHOD PUBLIC MI : INT VAR_INST k : S := F9(); END_VAR MI := k; END_METHOD
+END_FUNCTION_BLOCK
+`;
+const ranged = (vars: string, body: string): string =>
+  `PROGRAM Main VAR r : INT; ${vars} END_VAR ${body} END_PROGRAM`;
+
+describe("a store outside a subrange", () => {
+  // VARs, body, the fault
+  const FAULTS: Array<[string, string, string]> = [
+    ["x : S;", "FO(o => x);", "40 outside 1..5 stored in X in MAIN"],
+    ["x : AS;", "r := FO(o => x);", "40 outside 1..5 stored in X in MAIN"],
+    ["t : ST;", "FO(o => t.s);", "40 outside 1..5 stored in T.S in MAIN"],
+    ["x : S; f : B;", "f.M(o => x);", "40 outside 1..5 stored in X in MAIN"],
+    ["x : S;", "FIO(e := x);", "51 outside 1..5 stored in X in MAIN"],
+    ["x : S; f : B;", "f.MIO(io := x);", "40 outside 1..5 stored in X in MAIN"],
+    ["x : S := F9();", "r := x;", "9 outside 1..5 stored in X in MAIN"],
+    ["i : INT := 9; x : S := i;", ";", "9 outside 1..5 stored in X in MAIN"],
+    ["", "r := FL(9);", "9 outside 1..5 stored in S in FL"],
+    ["", "r := FS(9);", "9 outside 1..5 stored in T.S in FS"],
+    ["", "r := FA(9);", "9 outside 1..5 stored in W in FA"],
+    ["f : BI;", "r := f.MI();", "9 outside 1..5 stored in K in BI.MI"],
+    ["f : B; i : INT := 12;", "f.P := i;", "12 outside 1..5 stored in P in B"],
+  ];
+  it.skipIf(!hasGpp).each(FAULTS)("%s %s", (vars, body, fault) => {
+    const out = run(RANGES + ranged(vars, body));
+    expect(out).toContain(`fault: Value ${fault}`);
+    const la = library("LA", RANGES, "default");
+    expect(run(ranged(vars, body), "default", [la])).toContain(
+      `fault: Value ${fault}`,
+    );
+  });
+
+  it.skipIf(!hasGpp)("does not fault inside it", () => {
+    const source = ranged(
+      "i : INT := 4; x : S := i; y : S := K2 * 2; f : B; t : ST := (s := i);",
+      "f.P := i; f(); FIO(e := i); r := x + y + f.c + t.s + FL(3) + FA(2);",
+    );
+    expect(run(RANGES + source)).toBe("21");
+  });
+
+  // VARs, body, the message
+  const REFUSED: Array<[string, string, string]> = [
+    ["x : S := 9;", "", "The initial value 9 of 'x' is outside its subrange"],
+    ["x : S := 3 + 4;", "", "The initial value 7 of 'x' is outside"],
+    ["x : S := 40 / 2;", "", "The initial value 20 of 'x' is outside"],
+    ["x : AS := K9;", "", "The initial value 9 of 'x' is outside"],
+    ["t : ST := (s := 9);", "", "The initial value 9 of 't.s' is outside"],
+    ["a : W := [2, 7];", "", "The initial value 7 of 'a' is outside"],
+    [
+      "a : ARRAY[0..1] OF ST := [(s := 2), (s := K9)];",
+      "",
+      "The initial value 9 of 'a.s' is outside",
+    ],
+    ["x : S;", "x := 9;", "The value 9 is outside the subrange 1..5 of 'x'"],
+    ["x : S;", "x := K9;", "The value 9 is outside the subrange 1..5 of 'x'"],
+    ["t : ST;", "t.s := 0;", "The value 0 is outside the subrange 1..5 of"],
+    ["f : B;", "f.P := 12;", "The value 12 is outside the subrange 1..5 of"],
+  ];
+  it.each(REFUSED)("refuses the constant: %s %s", (vars, body, message) => {
+    for (const set of ["default", "twincat"] as const) {
+      const quiet = (text: string): string => text.toLowerCase();
+      const own = errorsOf(RANGES + ranged(vars, body), set);
+      expect(quiet(own)).toContain(quiet(message));
+      const la = library("LA", RANGES, set);
+      expect(quiet(errorsOf(ranged(vars, body), set, [la]))).toContain(
+        quiet(message),
+      );
+    }
+  });
+
+  it("refuses it under iec-3, and one of an expression-bounded subrange", () => {
+    const source = `TYPE XR : INT(1 + 1..2 * 5); END_TYPE\n`;
+    expect(errorsOf(source + ranged("x : XR := 11;", ""), "iec-3")).toBe(
+      "The initial value 11 of 'x' is outside its subrange 2..10",
+    );
+    expect(errorsOf(source + ranged("x : XR;", "x := 1;"), "iec-3")).toBe(
+      "The value 1 is outside the subrange 2..10 of 'x'",
+    );
+  });
+
+  it.skipIf(!hasGpp)("reads a constant a variable of its name hides", () => {
+    const vars = "K9 : INT := 3; x : S := K9;";
+    expect(run(RANGES + ranged(vars, "r := x;"))).toBe("3");
+  });
+});
