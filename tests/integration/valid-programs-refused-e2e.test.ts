@@ -255,3 +255,60 @@ r5 := SEL(TRUE, i, j); r6 := MUX(1, j, k);`;
     ]);
   });
 });
+
+describe("a PROPERTY of a call result", () => {
+  const BLOCK = `TYPE S : STRUCT a : INT; END_STRUCT; AS1 : S; EN : (e1, e2, e3); END_TYPE
+INTERFACE I1 PROPERTY PI : DINT GET END_GET END_PROPERTY END_INTERFACE
+FUNCTION_BLOCK B0 PROPERTY PUBLIC PZ : DINT GET PZ := 5; END_GET END_PROPERTY END_FUNCTION_BLOCK
+FUNCTION_BLOCK B EXTENDS B0 IMPLEMENTS I1
+VAR v : AS1 := (a := 7); x : INT := 3; END_VAR
+METHOD PUBLIC Me : REFERENCE TO B Me REF= THIS^; END_METHOD
+METHOD PUBLIC Mp : POINTER TO B Mp := THIS; END_METHOD
+METHOD PUBLIC It : I1 It := THIS^; END_METHOD
+PROPERTY PUBLIC PS : AS1 GET PS := v; END_GET SET v := PS; END_SET END_PROPERTY
+PROPERTY PUBLIC PE : EN GET PE := e3; END_GET END_PROPERTY
+PROPERTY PUBLIC PX : INT GET PX := x; END_GET SET x := PX; END_SET END_PROPERTY
+PROPERTY PUBLIC PT : TIME GET PT := T#2s; END_GET END_PROPERTY
+PROPERTY PUBLIC PD : DINT GET PD := 40; END_GET END_PROPERTY
+PROPERTY PUBLIC PI : DINT GET PI := 6; END_GET END_PROPERTY
+PROPERTY PUBLIC PR : REFERENCE TO INT GET PR REF= x; END_GET END_PROPERTY
+PROPERTY PUBLIC PQ : STRING GET PQ := 'abc'; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+`;
+
+  it.skipIf(!hasGpp).each([
+    ["o := MOVE(b1.Me().PS); r := o.a;", "7"],
+    ["o := SEL(FALSE, b1.Mp()^.PS, y); r := o.a;", "7"],
+    ["y.a := 9; b1.Me().PS := y; o := b1.Me().PS; r := o.a;", "9"],
+    ["t := ADD(b1.Me().PT, T#1s); r := TO_INT(t / T#1ms);", "3000"],
+    ["t := b1.Me().PX * T#1s + b1.Me().PT; r := TO_INT(t / T#1ms);", "5000"],
+    ["r := TO_INT(ADD(b1.Me().PD, 1, 2));", "43"],
+    ["r := TO_INT(b1.Mp()^.PD);", "40"],
+    ["r := TO_INT(ADD(b1.It().PI, 1, 2) + MAX(b1.Me().PZ, 2));", "14"],
+    ["e := SEL(TRUE, e1, b1.Me().PE); IF e = e3 THEN r := 1; END_IF;", "1"],
+    ["b1.Me().PX := 5; r := MAX(b1.Me().PX, 2) + b1.Me().PR;", "10"],
+    ["r := LEN(CONCAT(b1.Me().PQ, 'x'));", "4"],
+  ])("has its value in %s", (body, expected) => {
+    const vars = "b1 : B; o, y : S; r : INT; t : TIME; e : EN;";
+    expect(run(["R"], `${BLOCK}${main(vars, body)}`, "twincat3")).toBe(
+      expected,
+    );
+  });
+
+  it.each([
+    "r := b1.Me().PT;",
+    "t := b1.Me().PX + T#1s;",
+    "b1.Me().PX := 'abc';",
+    "b1.Me().PX := T#1s;",
+    "s := b1.Me().PX;",
+  ])("is refused in %s as on a variable", (body) => {
+    const errors = (b: string): string[] =>
+      errorsOf(
+        `${BLOCK}${main("b1 : B; r : INT; t : TIME; s : STRING;", b)}`,
+        "twincat3",
+      );
+    const plain = errors(body.replace(".Me()", ""));
+    expect(plain).toHaveLength(1);
+    expect(errors(body)).toEqual(plain);
+  });
+});

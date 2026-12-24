@@ -8944,12 +8944,14 @@ export class TypeChecker {
           this.aliasBase(currentTypeName),
           step.name,
         );
-        if (
-          i === steps.length - 1 ||
-          property === undefined ||
-          property.arrayDimensions !== undefined
-        ) {
+        if (property === undefined || property.arrayDimensions !== undefined) {
           return undefined;
+        }
+        // The value the PROPERTY gives; a reference's target is typed below
+        if (i === steps.length - 1) {
+          currentTypeName = property.name;
+          currentType = this.resolveNamedType(property.name);
+          continue;
         }
         if (
           i === steps.length - 2 &&
