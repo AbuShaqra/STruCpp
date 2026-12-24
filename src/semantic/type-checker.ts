@@ -47369,6 +47369,23 @@ export class TypeChecker {
   /** Divisions already reported by {@link reportMixedSignDivision}. */
   private mixedSignDivisionReported = new WeakSet<Expression>();
 
+  /** Operations {@link untypedConstant} found to be no constant. */
+  private noConstants = new WeakSet<Expression>();
+
+  /** The value of an untyped integer constant; a chain of operators is not walked again at each of them. */
+  private untypedConstant(e: Expression): bigint | undefined {
+    if (this.noConstants.has(e)) return undefined;
+    const value =
+      e.kind === "BinaryExpression" &&
+      (this.noConstants.has(e.left) || this.noConstants.has(e.right))
+        ? undefined
+        : untypedIntegerConstant(e)?.value;
+    if (value === undefined && e.kind !== "FunctionCallExpression") {
+      this.noConstants.add(e);
+    }
+    return value;
+  }
+
   /** {@link mixedSignPair} of a `/` or MOD, a negative constant expression (`(1 - 8) / ud`) included. */
   private mixedSignDivisionPair(
     left: Expression,
@@ -47388,10 +47405,10 @@ export class TypeChecker {
       [left, right],
       [right, left],
     ] as const) {
-      if ((untypedIntegerConstant(constant)?.value ?? 0n) >= 0n) continue;
+      if ((this.untypedConstant(constant) ?? 0n) >= 0n) continue;
       const type = other.resolvedType;
       const unsigned =
-        type === undefined || untypedIntegerConstant(other) !== undefined
+        type === undefined || this.untypedConstant(other) !== undefined
           ? undefined
           : this.integerOrBitBase(type);
       if (unsigned !== undefined && (UNSIGNED_BITS[unsigned] ?? 0) >= 32) {
@@ -47419,7 +47436,17 @@ export class TypeChecker {
     ) {
       return;
     }
-    const signed = this.signedNarrowType(expr);
+    const operands = [expr.left, expr.right];
+    const signed =
+      expr.divideAs ??
+      (operands.some(dividesMixedSigns) &&
+      operands.every(
+        (e) =>
+          e.resolvedType !== undefined &&
+          this.integerOrBitBase(e.resolvedType) !== undefined,
+      )
+        ? "LINT"
+        : this.signedNarrowType(expr));
     if (signed !== undefined) expr.signedAs = signed;
   }
 
@@ -47485,7 +47512,7 @@ export class TypeChecker {
     return (
       pair !== undefined &&
       UNSIGNED_BITS[pair.unsigned] === 32 &&
-      (untypedIntegerConstant(pair.at)?.value ?? 0n) < 0n
+      (this.untypedConstant(pair.at) ?? 0n) < 0n
     );
   }
 
@@ -47497,10 +47524,7 @@ export class TypeChecker {
   private signedNarrowType(
     expr: BinaryExpression | UnaryExpression,
   ): "DINT" | "LINT" | undefined {
-    if (
-      hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
-      dividesMixedSigns(expr)
-    ) {
+    if (hasFeature(this.features, FEATURES.unsigned_arithmetic)) {
       return undefined;
     }
     let type: "DINT" | "LINT" = "DINT";
@@ -47511,7 +47535,7 @@ export class TypeChecker {
         ? [expr.operand]
         : [expr.left, expr.right];
     for (const e of operands) {
-      const constant = untypedIntegerConstant(e)?.value;
+      const constant = this.untypedConstant(e);
       if (constant !== undefined) {
         below ||= constant < 0n;
         continue;
@@ -47546,13 +47570,13 @@ export class TypeChecker {
    * not the 32 bits that arithmetic with `other` is computed in.
    */
   private takesWideConstant(constant: Expression, other: Expression): boolean {
-    const value = untypedIntegerConstant(constant)?.value;
+    const value = this.untypedConstant(constant);
     if (
       value === undefined ||
       value > IEC_LINT_MAX ||
       (value >= -2147483648n && value <= 2147483647n) ||
       other.resolvedType === undefined ||
-      untypedIntegerConstant(other) !== undefined
+      this.untypedConstant(other) !== undefined
     ) {
       return false;
     }
@@ -47583,7 +47607,7 @@ export class TypeChecker {
     let constant = false;
     for (const e of [expr.left, expr.right]) {
       if (signedComputeType(e) === "LINT") return false;
-      if (untypedIntegerConstant(e) !== undefined) {
+      if (this.untypedConstant(e) !== undefined) {
         constant = true;
         continue;
       }
@@ -47637,7 +47661,7 @@ export class TypeChecker {
         variables++;
         continue;
       }
-      if (untypedIntegerConstant(e) !== undefined) continue;
+      if (this.untypedConstant(e) !== undefined) continue;
       // `us - s - us2` stays signed
       if (signedComputeType(e) !== undefined) {
         unsigned = signed = true;
@@ -47684,7 +47708,7 @@ export class TypeChecker {
       [expr.left, leftType],
       [expr.right, rightType],
     ] as const) {
-      const constant = untypedIntegerConstant(e)?.value;
+      const constant = this.untypedConstant(e);
       if (constant !== undefined) {
         if (constant < -2147483648n || constant > 4294967295n) return;
         signed ||= constant < 0n;
@@ -47712,7 +47736,7 @@ export class TypeChecker {
   private multipliesPastDint(left: Expression, right: Expression): boolean {
     let typed = false;
     for (const e of [left, right]) {
-      const constant = untypedIntegerConstant(e)?.value;
+      const constant = this.untypedConstant(e);
       if (constant !== undefined) {
         if (constant <= 32767n || constant > 65535n) return false;
         continue;
@@ -51710,9 +51734,10 @@ export class TypeChecker {
     const mixesReal =
       realLiteral &&
       (types.size === 0 ? integerLiteral : INTEGER_STORAGE[only] !== undefined);
-    const values = args.map((a) => a.value);
-    const widens = values.some((value) =>
-      values.some(
+    // The operands themselves: the order they run in is known by them
+    const operands = args.map((a) => a.value);
+    const widens = operands.some((value) =>
+      operands.some(
         (other) =>
           this.takesWideConstant(value, other) ||
           (["+", "-", "*"].includes(operator) &&
@@ -51729,8 +51754,6 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    // The operands themselves: the order they run in is known by them
-    const operands = args.map((a) => a.value);
     const binary = operands.map(groupedOperand).reduce(
       (left, right): Expression => ({
         kind: "BinaryExpression",

@@ -362,6 +362,18 @@ int main() { strucpp::Program_MAIN p; p.run(); std::cout << p.R.get(); }`,
     },
   );
 
+  it("a REAL made of a LINT operation is selected as a REAL", () => {
+    check(
+      "LREAL",
+      [
+        ["MIN((ud3 * d3) * 0.5, y)", 3],
+        ["MAX((ud3 * d3) * 0.5, y)", 4.5],
+        ["MAX((us1 - us3) * 0.25, -1.0)", -0.5],
+      ],
+      {},
+    );
+  });
+
   it("a narrow unsigned difference beside a ULINT warns", () => {
     const warnings = check(
       "LINT",
@@ -440,7 +452,7 @@ END_PROGRAM`,
           ["MAX(k, k ** 2) MOD j", 1],
           ["MAX(l10, l10 ** 2) - l10", 90],
           ["MAX(k, (k + 297) ** 5)", 2430000000000],
-        ["MUX(2, k, k, (k + 297) ** 5)", 2430000000000],
+          ["MUX(2, k, k, (k + 297) ** 5)", 2430000000000],
         ],
         opts,
       );
