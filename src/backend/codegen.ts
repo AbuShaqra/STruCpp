@@ -15811,6 +15811,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase()) ??
       this.libraryGlobalTypes.get(value.name.toUpperCase());
     return root !== undefined && hasAccess
@@ -15876,6 +15877,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase());
     const type =
       root !== undefined && hasAccess
@@ -15905,6 +15907,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase());
     const type =
       root !== undefined && hasAccess
@@ -15939,6 +15942,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase());
     const type =
       root !== undefined && hasAccess
@@ -15959,6 +15963,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase());
     const type =
       root !== undefined && hasAccess
@@ -18258,8 +18263,22 @@ export class CodeGenerator {
       accessChain: chain.slice(0, -1),
     };
     delete baseAccess.namedBitIndex;
-    const base = this.generateCallResultAccess(baseAccess);
     const tmp = `__gbv_${this.tempVarCounter++}`;
+    const property = target.bitProperty;
+    if (property !== undefined) {
+      const holder: CallResultAccessExpression = {
+        ...baseAccess,
+        accessChain: chain.slice(0, -2),
+      };
+      if (property.referred === true) holder.referredTarget = true;
+      const object = this.instanceObject(
+        this.generateCallResultAccess(holder),
+        property.owner,
+      );
+      const get = `__gbo.get_${property.name}()`;
+      return `{ auto&& __gbo = ${object}; const bool ${tmp} = static_cast<bool>(${value()}); __gbo.set_${property.name}(static_cast<decltype(${get})>((${get} & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit}))); }`;
+    }
+    const base = this.generateCallResultAccess(baseAccess);
     const stored = this.bitStoredValue(
       baseAccess,
       `(__gbb & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`,
@@ -18297,7 +18316,17 @@ export class CodeGenerator {
       implicitReference && expr.accessChain[0]?.kind !== "dereference"
         ? this.refTarget(`(${call})`, this.callResultName(expr.call), expr)
         : `(${call})`;
-    return this.generateAccessChain(base, expr.accessChain, "", baseType, expr);
+    const code = this.generateAccessChain(
+      base,
+      expr.accessChain,
+      "",
+      baseType,
+      expr,
+    );
+    const last = expr.accessChain[expr.accessChain.length - 1];
+    return expr.referredTarget === true
+      ? this.refTarget(code, last?.kind === "field" ? last.name : "[]", expr)
+      : code;
   }
 
   /**
@@ -19715,7 +19744,8 @@ export class CodeGenerator {
     if (
       (operand?.kind !== "VariableExpression" &&
         operand?.kind !== "FunctionCallExpression" &&
-        operand?.kind !== "MethodCallExpression") ||
+        operand?.kind !== "MethodCallExpression" &&
+        operand?.kind !== "CallResultAccessExpression") ||
       operand.boundAs === undefined ||
       bound.startsWith("strucpp::iec_bound_as<")
     ) {
@@ -19759,12 +19789,17 @@ export class CodeGenerator {
    */
   private heldAsElementaryAlias(operand: Expression): boolean {
     if (
-      operand.kind !== "VariableExpression" ||
-      this.endsWithDereference(operand)
+      operand.kind === "CallResultAccessExpression"
+        ? operand.boundPointee === true || operand.referredTarget === true
+        : operand.kind !== "VariableExpression" ||
+          this.endsWithDereference(operand)
     ) {
       return false;
     }
-    const type = this.declaredStoreType(operand);
+    const type =
+      operand.kind === "CallResultAccessExpression"
+        ? operand.boundType
+        : this.declaredStoreType(operand);
     if (
       type === undefined ||
       (type.referenceKind ?? "none") !== "none" ||
@@ -19801,6 +19836,16 @@ export class CodeGenerator {
   private pointeeOfWrapper(operand: Expression): boolean {
     while (operand.kind === "ParenthesizedExpression") {
       operand = operand.expression;
+    }
+    if (operand.kind === "CallResultAccessExpression") {
+      const target = operand.boundType;
+      return (
+        operand.boundPointee === true &&
+        target !== undefined &&
+        (target.referenceKind ?? "none") === "none" &&
+        this.aliasReferenceKind(target.name) === undefined &&
+        !this.heldAsSubrange(target.name)
+      );
     }
     if (
       operand.kind !== "VariableExpression" ||
@@ -24343,6 +24388,7 @@ export class CodeGenerator {
               ? this.currentFunctionResult
               : undefined) ??
             this.currentScopeVarTypeRefs.get(root) ??
+            this.inheritedMemberTypeRef(root) ??
             this.globalDeclType(root) ??
             this.libraryGlobalTypes.get(root) ??
             this.namespaceGlobalTypeRef(root));
@@ -30605,6 +30651,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase());
     const type =
       root !== undefined && hasAccess

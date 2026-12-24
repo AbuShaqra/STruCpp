@@ -2800,24 +2800,7 @@ export class ASTBuilder {
     const target = variableNodes[0]
       ? this.buildVariableExpression(variableNodes[0])
       : this.createDummyVariable(node);
-    // `r REF= F().a;`: built like a primary expression, for the type checker to refuse.
-    const callNode = getFirstNode(children.callResultTarget);
-    const thisNode = getFirstNode(children.thisAccess);
-    const constantNode = getFirstNode(children.expression);
-    // `r REF= (k)`: the variable itself
-    let constant = constantNode
-      ? this.buildExpression(constantNode)
-      : undefined;
-    while (constant?.kind === "ParenthesizedExpression") {
-      constant = constant.expression;
-    }
-    const source =
-      constant ??
-      (callNode ? this.buildPrimaryExpression(callNode) : undefined) ??
-      (thisNode ? this.buildThisAccessExpression(thisNode) : undefined) ??
-      (variableNodes[1]
-        ? this.buildVariableExpression(variableNodes[1])
-        : this.createDummyVariable(node));
+    const source = this.buildRefSource(children, node, variableNodes[1]);
 
     return {
       kind: "RefAssignStatement",
@@ -5328,19 +5311,27 @@ export class ASTBuilder {
     };
   }
 
-  /** The source of a THIS or SUPER member's `REF=`: a variable, `THIS^` or `THIS.x`. */
-  private buildRefSource(children: CstChildren, node: CstNode): Expression {
-    const thisNode = getFirstNode(children.thisAccess);
-    if (thisNode) return this.buildThisAccessExpression(thisNode);
-    const superNode = getFirstNode(children.superAccess);
-    if (superNode) return this.buildSuperAccessExpression(superNode);
+  /** The source of `REF=`: the variable `sourceNode`, `THIS^`, `THIS.x`, a call and its selectors, or a constant. */
+  private buildRefSource(
+    children: CstChildren,
+    node: CstNode,
+    sourceNode: CstNode | undefined,
+  ): Expression {
     const constantNode = getFirstNode(children.expression);
     if (constantNode) {
-      return (
-        this.buildExpression(constantNode) ?? this.createDummyLiteral(node)
-      );
+      // `r REF= (k)`: the variable itself
+      let constant = this.buildExpression(constantNode);
+      while (constant?.kind === "ParenthesizedExpression") {
+        constant = constant.expression;
+      }
+      if (constant !== undefined) return constant;
     }
-    const sourceNode = getFirstNode(children.variable);
+    // `r REF= F().a`: built like a primary expression, for the type checker to judge
+    const callNode = getFirstNode(children.callResultTarget);
+    const call = callNode && this.buildPrimaryExpression(callNode);
+    if (call !== undefined) return call;
+    const thisNode = getFirstNode(children.thisAccess);
+    if (thisNode) return this.buildThisAccessExpression(thisNode);
     return sourceNode
       ? this.buildVariableExpression(sourceNode)
       : this.createDummyVariable(node);
@@ -5397,7 +5388,11 @@ export class ASTBuilder {
         kind: "RefAssignStatement",
         sourceSpan: nodeToSourceSpan(node),
         target,
-        source: this.buildRefSource(children, node),
+        source: this.buildRefSource(
+          children,
+          node,
+          getFirstNode(children.variable),
+        ),
       };
     }
 
@@ -5492,7 +5487,11 @@ export class ASTBuilder {
           kind: "RefAssignStatement",
           sourceSpan: nodeToSourceSpan(node),
           target: buildTarget(),
-          source: this.buildRefSource(children, node),
+          source: this.buildRefSource(
+            children,
+            node,
+            getFirstNode(children.variable),
+          ),
         };
       }
       const exprNode = getFirstNode(children.expression);

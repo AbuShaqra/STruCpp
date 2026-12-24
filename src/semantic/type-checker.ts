@@ -7696,6 +7696,10 @@ export class TypeChecker {
         if (!this.referenceToInitializers.has(expr)) {
           this.refuseConstantAddress(expr.operand, "REF()", scope);
           this.refusePropertyStorage(expr.operand, "REF()", scope);
+          const operand = unparenthesized(expr.operand);
+          if (operand.kind === "CallResultAccessExpression") {
+            this.refuseResultReference(operand, "REF()", scope);
+          }
         }
         if (operandType) {
           // REF of a REFERENCE TO takes the referent, as ADR does; a TYPE
@@ -9610,12 +9614,6 @@ export class TypeChecker {
       }
     }
     const written = this.writeTargets.has(expr);
-    // After `^` the selectors name the memory the result points to, not the temporary.
-    const throughPointer =
-      expr.accessChain.some((s) => s.kind === "dereference") ||
-      (expr.accessChain[0]?.kind === "subscript" &&
-        this.callResultReferenceShape(expr.call, scope)?.chain[0] ===
-          "pointer_to");
     // A REFERENCE TO is dereferenced implicitly, so its selectors reach the
     // referenced storage without `^`.
     const implicitReference =
@@ -9623,22 +9621,8 @@ export class TypeChecker {
       "reference_to";
     if (
       (written || this.referenceSources.has(expr)) &&
-      !throughPointer &&
-      !implicitReference &&
-      // An INTERFACE refers to its block: a store runs that block's SET
-      !(
-        callType !== undefined &&
-        "name" in callType &&
-        this.interfaceNamed(callType.name as string) !== undefined
-      )
+      this.refuseStoreIntoResultCopy(expr, scope)
     ) {
-      const span = expr.selectorSpan;
-      this.addError(
-        `A call result cannot ${written ? "be written" : "be bound to a reference"}: it is a temporary value; assign the result to a variable first`,
-        span.startLine,
-        span.startCol,
-        span.file,
-      );
       return undefined;
     }
     // With the feature off the analyzer's refusal is the one error at the selector.
@@ -9981,6 +9965,10 @@ export class TypeChecker {
     if (last !== undefined) {
       const chain =
         last.chain[0] === "reference_to" ? last.chain.slice(1) : last.chain;
+      // Read or stored through, as a variable's REFERENCE TO is
+      if (last.chain[0] === "reference_to" && !this.rebindTargets.has(expr)) {
+        expr.referredTarget = true;
+      }
       currentType =
         chain.length > 0
           ? this.referenceShapeType({ ...last, chain })
@@ -9988,6 +9976,78 @@ export class TypeChecker {
     }
     if (currentType) expr.resolvedType = currentType;
     return currentType;
+  }
+
+  /** A store into, or a reference to, a copy that ends with the statement. True when refused. */
+  private refuseStoreIntoResultCopy(
+    expr: CallResultAccessExpression,
+    scope: Scope,
+  ): boolean {
+    const written = this.writeTargets.has(expr);
+    expr.settledTarget = true;
+    const last = expr.accessChain.at(-1);
+    // A bit is stored into the value it belongs to
+    const bit =
+      written &&
+      last?.kind === "field" &&
+      (/^\d+$/.test(last.name) || expr.namedBitIndex === true);
+    const { copy, property } = this.resultPath(
+      bit ? { ...expr, accessChain: expr.accessChain.slice(0, -1) } : expr,
+      scope,
+      !written ? "refer" : this.rebindTargets.has(expr) ? "rebind" : "store",
+    );
+    if (!copy) return bit && this.settleResultPropertyBit(expr, scope);
+    const span = expr.selectorSpan;
+    this.addError(
+      property === undefined
+        ? `A call result cannot ${written ? "be written" : "be bound to a reference"}: it is a temporary value; assign the result to a variable first`
+        : written
+          ? `Cannot store into a member of the value of PROPERTY '${property}': its getter returns a copy; assign the whole property instead`
+          : `A reference needs a variable, not the value PROPERTY '${property}' gives: its getter returns a copy; assign it to a variable first`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
+  }
+
+  /** `f.M().P.3 := b`: the bit goes through GET and SET of P. True when P has no SET, which is reported. */
+  private settleResultPropertyBit(
+    expr: CallResultAccessExpression,
+    scope: Scope,
+  ): boolean {
+    delete expr.bitProperty;
+    const chain = expr.accessChain;
+    const step = chain.at(-2);
+    if (step?.kind !== "field") return false;
+    const type = this.callResultAccessType(
+      expr,
+      chain.slice(0, -2),
+      scope,
+      this.memberOrPropertyLookup,
+    );
+    if (type === undefined) return false;
+    const holder = this.expandAccessAlias(type);
+    const owner = this.aliasBase(holder.name);
+    const property = this.fbPropertyDeclaration(owner, step.name);
+    if (
+      property === undefined ||
+      accessLevels(this.expandAccessAlias(property.type)).length > 0
+    ) {
+      return false;
+    }
+    if (!this.hasAccessor(owner, property.name, "setter")) {
+      this.reportMissingAccessor(owner, property.name, expr, "SET");
+      return true;
+    }
+    expr.bitProperty = {
+      name: property.name,
+      owner,
+      ...(chain.length > 2 && accessLevels(holder)[0] === "reference_to"
+        ? { referred: true as const }
+        : {}),
+    };
+    return false;
   }
 
   /** `f()^.txt[1]`: the character or string unit `step` reaches in a string held in memory; undefined for no string. */
@@ -18252,6 +18312,7 @@ export class TypeChecker {
         this.refuseReadOnlyPropertyStore(arg.value, scope);
       }
       this.resolveExprType(arg.value, scope);
+      if (arg.isOutput) this.storeThroughReturnedReference(arg, scope);
     }
     const readsValues =
       this.isStandardFunctionCall(expr, scope) &&
@@ -18319,6 +18380,10 @@ export class TypeChecker {
       const what = `${expr.functionName.toUpperCase()}()`;
       if (
         !this.refusePropertyAddress(addressed, what, scope) &&
+        !(
+          addressed.kind === "CallResultAccessExpression" &&
+          this.refuseResultReference(addressed, what, scope, expr)
+        ) &&
         !this.refuseNoAddress(addressed, what, scope)
       ) {
         this.markFunctionAddress(expr, addressed, scope);
@@ -18924,6 +18989,7 @@ export class TypeChecker {
         this.refuseReadOnlyPropertyStore(arg.value, scope);
       }
       this.resolveExprType(arg.value, scope);
+      if (arg.isOutput) this.storeThroughReturnedReference(arg, scope);
     }
 
     if (expr.object.kind === "VariableExpression") {
@@ -26509,9 +26575,11 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     this.referenceToInitializers.add(value);
+    const errorsBefore = this.errors.length;
     this.resolveExprType(value, scope);
     const source = value.operand;
     if (source.kind !== "VariableExpression") {
+      if (this.errors.length > errorsBefore) return;
       this.addError(
         `REFERENCE TO '${decl.names[0] ?? ""}' must be bound to a variable, not an expression`,
         source.sourceSpan.startLine,
@@ -29386,6 +29454,12 @@ export class TypeChecker {
         ) {
           break;
         }
+        if (
+          stmt.source.kind === "CallResultAccessExpression" &&
+          this.refuseResultReference(stmt.source, "REF=", scope)
+        ) {
+          break;
+        }
         if (!this.settleRefAssignConstant(stmt, scope)) break;
         // REF= rebinds a reference, so the target must be declared
         // REF_TO / REFERENCE TO. Catch `plainVar REF= x` here with a clear
@@ -29450,7 +29524,10 @@ export class TypeChecker {
             aliased !== undefined && aliased.chain.length > 0
               ? aliased
               : writtenShape;
-          const sourceShape = this.declaredReferenceShape(stmt.source, scope);
+          const sourceShape =
+            stmt.source.kind === "CallResultAccessExpression"
+              ? this.resultReferenceShape(stmt.source, scope)
+              : this.declaredReferenceShape(stmt.source, scope);
           if (
             stmt.source.kind === "FunctionCallExpression" ||
             stmt.source.kind === "MethodCallExpression"
@@ -29475,7 +29552,8 @@ export class TypeChecker {
             (targetShape.chain[0] === "ref_to" ||
               targetShape.chain[0] === "reference_to") &&
             sourceShape !== undefined &&
-            stmt.source.kind === "VariableExpression"
+            (stmt.source.kind === "VariableExpression" ||
+              stmt.source.kind === "CallResultAccessExpression")
           ) {
             const mismatch = this.referenceBindingMismatch(
               targetShape,
@@ -35304,6 +35382,17 @@ export class TypeChecker {
         );
         return;
       }
+      if (
+        references &&
+        value.kind === "CallResultAccessExpression" &&
+        this.refuseResultReference(
+          value,
+          `REFERENCE TO input '${input.name}'`,
+          scope,
+        )
+      ) {
+        return;
+      }
       const array = this.arrayReferenceBinding(input.type, value, scope);
       if (array !== undefined) {
         if (array !== "ok") {
@@ -35348,6 +35437,13 @@ export class TypeChecker {
         if (mismatch !== undefined) fail(mismatch);
         return;
       }
+      if (value.kind === "CallResultAccessExpression") {
+        const reached = this.resultReferenceShape(value, scope);
+        const mismatch =
+          reached && this.referenceBindingMismatch(target, reached, value);
+        if (mismatch !== undefined) fail(mismatch);
+        return;
+      }
       if (value.kind !== "VariableExpression") {
         fail(
           `REFERENCE TO input '${input.name}' needs a variable to refer to, not an expression`,
@@ -35382,6 +35478,20 @@ export class TypeChecker {
       const mismatch = this.referenceBindingMismatch(target, source, value);
       if (mismatch !== undefined) fail(mismatch);
     });
+  }
+
+  /** The shape of the variable `value` ends at, PROPERTYs on the way included. */
+  private resultReferenceShape(
+    value: CallResultAccessExpression,
+    scope: Scope,
+  ): ReferenceShape | undefined {
+    const type = this.callResultAccessType(
+      value,
+      value.accessChain,
+      scope,
+      this.memberOrPropertyLookup,
+    );
+    return type === undefined ? undefined : this.referenceShapeOfType(type);
   }
 
   /** Operands {@link refusePropertyStorage} has reported. */
@@ -35710,7 +35820,14 @@ export class TypeChecker {
       value.kind === "FunctionCallExpression" ||
       value.kind === "MethodCallExpression"
         ? this.declaredCallResult(value, scope)
-        : undefined;
+        : value.kind === "CallResultAccessExpression"
+          ? this.callResultAccessType(
+              value,
+              value.accessChain,
+              scope,
+              this.memberOrPropertyLookup,
+            )
+          : undefined;
     // An array is no other REFERENCE TO's either
     if (want === undefined && !this.isReferableType(target.name)) {
       return undefined;
@@ -35888,7 +36005,8 @@ export class TypeChecker {
     if (
       value.kind === "VariableExpression" ||
       value.kind === "FunctionCallExpression" ||
-      value.kind === "MethodCallExpression"
+      value.kind === "MethodCallExpression" ||
+      value.kind === "CallResultAccessExpression"
     ) {
       delete value.boundAs;
       if (
@@ -36393,16 +36511,206 @@ export class TypeChecker {
     });
   }
 
-  /** `f.GetP()^.a`, or `f.GetR().a` of a REFERENCE TO result: a variable, not a temporary. */
+  /**
+   * Whether the selectors of `value` end at a variable, or in a copy: the call's
+   * result or the value a PROPERTY gives, whose name is then in `property`. `^`,
+   * an INTERFACE and a REFERENCE TO member lead out of a copy.
+   */
+  private resultPath(
+    value: CallResultAccessExpression,
+    scope: Scope,
+    /** The path is stored into, or its last step is bound anew. */
+    use: "refer" | "store" | "rebind" = "refer",
+  ): { copy: boolean; property?: string } {
+    const typeAt = (count: number): AccessType | undefined => {
+      const type = this.callResultAccessType(
+        value,
+        steps.slice(0, count),
+        scope,
+        this.memberOrPropertyLookup,
+      );
+      return type === undefined ? undefined : this.expandAccessAlias(type);
+    };
+    const refers = (type: AccessType | undefined): boolean =>
+      type !== undefined && accessLevels(type)[0] === "reference_to";
+    const steps = value.accessChain;
+    let copy =
+      this.callResultReferenceShape(value.call, scope)?.chain[0] !==
+      "reference_to";
+    let property: string | undefined;
+    let owner = typeAt(0);
+    for (const [i, step] of steps.entries()) {
+      const last = i === steps.length - 1;
+      const reached = typeAt(i + 1);
+      if (
+        step.kind === "dereference" ||
+        (owner !== undefined &&
+          (this.isInterfaceDeclType(owner) ||
+            (step.kind === "subscript" &&
+              accessLevels(owner).find((k) => k !== "reference_to") ===
+                "pointer_to")))
+      ) {
+        copy = false;
+      }
+      const given =
+        step.kind === "field" && owner !== undefined
+          ? this.fbPropertyDeclaration(this.aliasBase(owner.name), step.name)
+          : undefined;
+      if (given !== undefined) {
+        // A SET takes what is stored into the PROPERTY itself; a REFERENCE TO
+        // one may refer into the block it is read from, a copy if that is one
+        if (!refers(reached) && (!last || use === "refer")) {
+          copy = true;
+          property = given.name;
+        }
+      } else if (refers(reached) && !(last && use === "rebind")) {
+        copy = false;
+      }
+      owner = reached;
+    }
+    return copy && property !== undefined ? { copy, property } : { copy };
+  }
+
+  /** `f.GetP()^.a`, `f.GetR().a`, `f.GetI().PR`: a variable, not a temporary. */
   private reachesResultTarget(
     value: CallResultAccessExpression,
     scope: Scope,
   ): boolean {
-    return (
-      value.accessChain.some((s) => s.kind === "dereference") ||
-      this.callResultReferenceShape(value.call, scope)?.chain[0] ===
-        "reference_to"
+    return !this.resultPath(value, scope).copy;
+  }
+
+  /** Why no reference binds what `value` ends at, though it is a variable. */
+  private unbindableResult(
+    value: CallResultAccessExpression,
+    scope: Scope,
+  ): "a bit" | "a UNION member" | undefined {
+    const chain = value.accessChain;
+    const last = chain.at(-1);
+    if (
+      value.namedBitIndex === true ||
+      (last?.kind === "field" && /^\d+$/.test(last.name)) ||
+      (
+        this.callResultAccessType(value, chain, scope, this.bitAccessLookup) as
+          | TypeReference
+          | undefined
+      )?.bit === true
+    ) {
+      return "a bit";
+    }
+    const inUnion = chain.some((s, i) => {
+      const owner =
+        s.kind === "field"
+          ? this.callResultAccessType(
+              value,
+              chain.slice(0, i),
+              scope,
+              this.memberOrPropertyLookup,
+            )
+          : undefined;
+      return owner !== undefined && this.isUnionType(owner.name);
+    });
+    return inUnion ? "a UNION member" : undefined;
+  }
+
+  /**
+   * `ADR(f.M().x)`, `REF(...)`, `q REF= ...` and a REFERENCE TO input: the
+   * variable `value` ends at. A copy and what no reference binds are refused:
+   * true when reported here or before.
+   */
+  private refuseResultReference(
+    value: CallResultAccessExpression,
+    what: string,
+    scope: Scope,
+    /** The ADR() or REF_LINK() `value` is the operand of. */
+    address?: FunctionCallExpression,
+  ): boolean {
+    if (!hasFeature(this.features, FEATURES.call_result_access)) return true;
+    if (this.refusedPropertyAddresses.has(value)) return true;
+    const refuse = (message: string, at: Expression = value): true => {
+      this.refusedPropertyAddresses.add(value);
+      value.settledTarget = true;
+      const { startLine, startCol, file } = at.sourceSpan;
+      this.addError(message, startLine, startCol, file);
+      return true;
+    };
+    const { copy, property } = this.resultPath(value, scope);
+    if (copy) {
+      // The walk of a REF= source and of REF()'s operand reports it
+      if (this.referenceSources.has(value)) return true;
+      if (address !== undefined && property === undefined) {
+        return refuse(
+          `${what} requires a variable reference, not an expression`,
+          address,
+        );
+      }
+      return refuse(
+        property === undefined
+          ? `${what} needs a variable to refer to, not an expression`
+          : `${what} needs a variable, not the value PROPERTY '${property}' gives: its getter returns a copy; assign it to a variable first`,
+      );
+    }
+    const unbindable = this.unbindableResult(value, scope);
+    // The address of a UNION member is that of its storage
+    if (
+      unbindable === "a bit" ||
+      (unbindable !== undefined && what !== "ADR()")
+    ) {
+      return refuse(
+        unbindable === "a bit"
+          ? `${what} cannot take a bit of a variable: a bit has no address of its own; copy it to a BOOL variable first`
+          : `${what} cannot take a UNION member reached through a call result: assign the result to a variable first`,
+      );
+    }
+    value.settledTarget = true;
+    this.markBoundResult(value, scope);
+    return false;
+  }
+
+  /** How the variable `value` ends at is held, for the reference bound to it. */
+  private markBoundResult(
+    value: CallResultAccessExpression,
+    scope: Scope,
+  ): void {
+    delete value.boundType;
+    delete value.boundPointee;
+    const type = this.resultTargetReached(value, scope);
+    if (type === undefined) return;
+    value.boundType = type;
+    const chain = value.accessChain;
+    if (chain.at(-1)?.kind !== "dereference") return;
+    const pointer = this.callResultAccessType(
+      value,
+      chain.slice(0, -1),
+      scope,
+      this.memberOrPropertyLookup,
     );
+    if (
+      pointer !== undefined &&
+      accessLevels(this.expandAccessAlias(pointer)).find(
+        (k) => k !== "reference_to",
+      ) === "pointer_to"
+    ) {
+      value.boundPointee = true;
+    }
+  }
+
+  /** The declared type of the variable `value` ends at, past a REFERENCE TO it ends in, which is marked. */
+  private resultTargetReached(
+    value: CallResultAccessExpression,
+    scope: Scope,
+  ): AccessType | undefined {
+    delete value.referredTarget;
+    const type = this.callResultAccessType(
+      value,
+      value.accessChain,
+      scope,
+      this.memberOrPropertyLookup,
+    );
+    if (type === undefined || value.accessChain.length === 0) return type;
+    const expanded = this.expandAccessAlias(type);
+    if (accessLevels(expanded)[0] !== "reference_to") return type;
+    value.referredTarget = true;
+    return dereferenced(expanded);
   }
 
   /** `arg`'s value; a call that returns a REFERENCE TO becomes the variable it refers to. */
@@ -36419,6 +36727,14 @@ export class TypeChecker {
       this.resolveExprType(variable, scope);
     }
     return arg.value;
+  }
+
+  /** `o => f.Ri()`: the output is stored into the variable the returned REFERENCE TO refers to. */
+  private storeThroughReturnedReference(arg: Argument, scope: Scope): void {
+    const value = this.returnedReferenceAsVariable(arg, scope);
+    if (value.kind === "CallResultAccessExpression") {
+      this.writeTargets.add(value);
+    }
   }
 
   /**
@@ -36727,7 +37043,17 @@ export class TypeChecker {
       return;
     }
     if (value.kind !== "VariableExpression") {
-      fail(value.kind === "LiteralExpression" ? "a literal" : "an expression");
+      const property =
+        value.kind === "CallResultAccessExpression"
+          ? this.resultPath(value, scope).property
+          : undefined;
+      fail(
+        property !== undefined
+          ? `the value of PROPERTY '${property}': its getter returns a copy`
+          : value.kind === "LiteralExpression"
+            ? "a literal"
+            : "an expression",
+      );
       return;
     }
     const steps =
@@ -41171,8 +41497,6 @@ export class TypeChecker {
     ) {
       return false;
     }
-    const reached = (steps: AccessStep[]): AccessType | undefined =>
-      this.callResultAccessType(value, steps, scope);
     const text = (t: AccessType): string => {
       const shape = referenceShapeOf(t);
       if (shape !== undefined && shape.chain.length > 0) {
@@ -41191,24 +41515,11 @@ export class TypeChecker {
       return true;
     };
     const last = chain[chain.length - 1];
-    if (
-      value.namedBitIndex === true ||
-      (last?.kind === "field" && /^\d+$/.test(last.name)) ||
-      (
-        this.callResultAccessType(value, chain, scope, this.bitAccessLookup) as
-          | TypeReference
-          | undefined
-      )?.bit === true
-    ) {
-      return refuse("a bit");
-    }
-    const type = reached(chain);
+    const unbindable = this.unbindableResult(value, scope);
+    if (unbindable === "a bit") return refuse(unbindable);
+    const type = this.resultTargetReached(value, scope);
     if (type === undefined) return false;
-    const inUnion = chain.some((s, i) => {
-      const owner = s.kind === "field" ? reached(chain.slice(0, i)) : undefined;
-      return owner !== undefined && this.isUnionType(owner.name);
-    });
-    if (inUnion) return refuse("a UNION member");
+    if (unbindable !== undefined) return refuse(unbindable);
     const mismatch = this.inOutTypeMismatch(param, type, fromLibrary);
     const ofOneBase =
       mismatch !== undefined && this.differOnlyInAliases(param, type);
@@ -41228,7 +41539,11 @@ export class TypeChecker {
     }
     const base = this.aliasBase(type.name).toUpperCase();
     if (
-      (last === undefined || last.kind === "dereference" || ofOneBase) &&
+      (last === undefined ||
+        last.kind === "dereference" ||
+        ofOneBase ||
+        // A REFERENCE TO an alias refers to a raw value
+        (value.referredTarget === true && type.name.toUpperCase() !== base)) &&
       type.arrayDimensions === undefined &&
       (type.referenceKind ?? "none") === "none" &&
       (this.elementaryTypes[base] !== undefined ||
