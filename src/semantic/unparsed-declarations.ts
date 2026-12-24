@@ -10,6 +10,7 @@ import { tokenMatcher, type IToken, type TokenType } from "chevrotain";
 import { KEYWORD_SPECS } from "../dialect/keywords.js";
 import { keywordsAsNames } from "../frontend/keyword-names.js";
 import * as tokens from "../frontend/lexer.js";
+import { isOpenEnded } from "../frontend/lexer.js";
 import type { CompileError } from "../types.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 import { wordsInText } from "./unused-declarations.js";
@@ -59,6 +60,8 @@ interface Part {
   range: TextRange;
   first: IToken;
   last: IToken;
+  /** It stands inside a declaration not ended yet, or after text of none. */
+  inside: boolean;
 }
 
 /** A FUNCTION, FUNCTION_BLOCK (with its ACTIONs), INTERFACE or TYPE block. */
@@ -96,6 +99,7 @@ function fileDeclaration(
   text: string,
   body: readonly IToken[],
   start: number,
+  inside: boolean,
 ): boolean {
   const spelled = (t: IToken): string =>
     text.slice(t.startOffset, t.endOffset! + 1);
@@ -106,6 +110,7 @@ function fileDeclaration(
     range: { start, end: last.endOffset! + 1 },
     first: opener,
     last,
+    inside,
   };
   const words = wordsOf(rest);
   const type = opener.tokenType;
@@ -162,6 +167,8 @@ function scanFile(scan: Scan, file: string, parsed: ParsedText): void {
     for (const w of wordsOf(list.slice(from, to))) scan.roots.add(w);
   };
   let open: number | undefined;
+  /** After the last closed declaration. */
+  let after = 0;
   for (let i = 0; i < list.length; i++) {
     const type = list[i]!.tokenType;
     if (open === undefined) {
@@ -176,11 +183,13 @@ function scanFile(scan: Scan, file: string, parsed: ParsedText): void {
       while (list[end + 1]?.tokenType === tokens.Semicolon) end++;
       const start = open === 0 ? 0 : list[open - 1]!.endOffset! + 1;
       const body = list.slice(open, end + 1);
-      if (!fileDeclaration(scan, file, parsed.text, body, start)) {
+      const inside = open !== after;
+      if (!fileDeclaration(scan, file, parsed.text, body, start, inside)) {
         root(open, end + 1);
       }
       open = undefined;
       i = end;
+      after = end + 1;
     } else if (
       ENDS.has(type) &&
       !NESTED.has(type) &&
@@ -211,6 +220,17 @@ const isIn = (error: CompileError, part: Part): boolean => {
 };
 
 /**
+ * Whether `error`, one in `part`, is not of its declaration alone: one at the
+ * opening keyword is of what the declaration interrupts, and an open comment,
+ * pragma or literal may cover what follows.
+ */
+const reachesOut = (error: CompileError, part: Part): boolean =>
+  isOpenEnded(error.message) ||
+  (part.inside &&
+    error.line === part.first.startLine &&
+    error.column === part.first.startColumn);
+
+/**
  * The declarations of `files` holding syntax errors that neither a PROGRAM,
  * CONFIGURATION or global variable nor `usedNames` name, directly or through
  * others, and the unused ones naming them. As there, any mention is a use.
@@ -239,6 +259,14 @@ export function unusedUnparsed(
   }
   const used = new Set<Declaration>();
   const pending = [...scan.roots];
+  for (const d of all) {
+    const kept = d.parts.some((p) =>
+      files.get(p.file)?.errors.some((e) => isIn(e, p) && reachesOut(e, p)),
+    );
+    if (!kept) continue;
+    used.add(d);
+    pending.push(...d.words);
+  }
   while (pending.length > 0) {
     for (const d of byName.get(pending.pop()!) ?? []) {
       if (used.has(d)) continue;

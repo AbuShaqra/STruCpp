@@ -781,6 +781,74 @@ export function uppercaseSource(source: string): string {
   return out + upperCase(source.slice(from));
 }
 
+const UNTERMINATED_PRAGMA = "Unterminated pragma: '{' has no closing '}'";
+const UNCLOSED_COMMENT = "Unclosed block comment";
+const UNCLOSED_LITERAL = /^No ['"] closes the literal that starts here/;
+const MISSING_QUOTE = "The literal that starts here runs on to line ";
+
+/**
+ * Whether `message` is of a comment, pragma or literal without its closing
+ * mark: how much of the source it covers is not known.
+ */
+export function isOpenEnded(message: string): boolean {
+  return (
+    message === UNTERMINATED_PRAGMA ||
+    message === UNCLOSED_COMMENT ||
+    UNCLOSED_LITERAL.test(message) ||
+    message.startsWith(MISSING_QUOTE)
+  );
+}
+
+const LINE_END = /\r\n|\r|\n/;
+
+/** The string and character literals among `tokens` that hold a line end. */
+export function multilineLiterals(tokens: readonly IToken[]): IToken[] {
+  return tokens.filter(
+    (t) => QUOTED_LITERALS.has(t.tokenType.name) && LINE_END.test(t.image),
+  );
+}
+
+/**
+ * The error of a quote never closed that pairs with a later literal's: the
+ * first error of the source then stands at the literal over a line end it
+ * opens, or right after it. `errors` are the parser's, by their tokens.
+ */
+export function missingQuoteErrors(
+  lexed: ILexingResult,
+  errors: ReadonlyArray<{ token: IToken }>,
+): ILexingError[] {
+  const long = multilineLiterals(lexed.tokens);
+  if (long.length === 0) return [];
+  const at = [
+    ...lexed.errors
+      .filter((e) => UNCLOSED_LITERAL.test(e.message))
+      .map((e) => e.offset),
+    // The end of the source has no offset
+    ...errors.map((e) => e.token.startOffset).filter((o) => o >= 0),
+  ];
+  if (at.length === 0) return [];
+  const first = Math.min(...at);
+  const open = long.find((t) => {
+    const next = lexed.tokens[lexed.tokens.indexOf(t) + 1];
+    return (
+      first === t.startOffset ||
+      first === t.endOffset! + 1 ||
+      first === next?.startOffset
+    );
+  });
+  if (open === undefined) return [];
+  const quote = /['"]/.exec(open.image)?.[0] ?? "'";
+  return [
+    {
+      offset: open.startOffset,
+      line: open.startLine,
+      column: open.startColumn,
+      length: open.image.split(LINE_END)[0]!.length,
+      message: `${MISSING_QUOTE}${open.endLine}, where the source goes wrong: its closing ${quote} seems to be missing`,
+    },
+  ];
+}
+
 /**
  * Pragma diagnostics on a lexer result, in place: a conditional-compilation
  * pragma is an error (ignoring it would compile every branch), and the
@@ -799,7 +867,7 @@ function checkPragmas(
   for (const err of result.errors) {
     const ch = lexed.charAt(err.offset);
     if (ch === "{" && err.message.startsWith("unexpected character")) {
-      err.message = "Unterminated pragma: '{' has no closing '}'";
+      err.message = UNTERMINATED_PRAGMA;
     } else if (ch === "}" && err.message.startsWith("unexpected character")) {
       err.message =
         "Unexpected '}' outside a pragma (pragmas do not nest; the first '}' ends one)";
@@ -1140,7 +1208,7 @@ function lexOnce(
       line: unclosedComment.line,
       column: unclosedComment.column,
       length: 2,
-      message: "Unclosed block comment",
+      message: UNCLOSED_COMMENT,
     });
   }
 

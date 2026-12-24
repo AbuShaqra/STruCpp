@@ -4329,6 +4329,7 @@ export function parse(
   return {
     cst,
     errors: [
+      ...tokens.missingQuoteErrors(lexResult, parser.errors),
       ...lexResult.errors,
       ...withFeatureNames(parser, named, options),
       ...parser.refusals,
@@ -4388,7 +4389,12 @@ export function parseTestSource(
 
   return {
     cst,
-    errors: [...lexResult.errors, ...parserErrors, ...testParser.refusals],
+    errors: [
+      ...tokens.missingQuoteErrors(lexResult, testParser.errors),
+      ...lexResult.errors,
+      ...parserErrors,
+      ...testParser.refusals,
+    ],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
     globalDots: scoped.dots,

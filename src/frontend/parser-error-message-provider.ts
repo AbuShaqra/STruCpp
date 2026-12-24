@@ -135,7 +135,9 @@ const RULE_DESCRIPTIONS: Record<string, string> = {
 function formatToken(token: IToken | undefined): string {
   if (!token) return "end of input";
   const typeName = token.tokenType?.name ?? "<unknown>";
-  const image = token.image;
+  // Of a literal over several lines, the first
+  const [first, ...more] = token.image.split(/\r\n|\r|\n/);
+  const image = more.length > 0 ? `${first} ...` : first;
   // Keyword tokens have image === typeName-ish — favor the image when
   // it differs (covers user-typed identifiers and literals) and the
   // type name when they coincide (covers keywords like `END_VAR`).
