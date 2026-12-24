@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * INTERVAL and PRIORITY of a TASK are constant expressions; a value that is
- * none, of another type or out of range is refused, as are SINGLE and
- * unknown or repeated properties.
+ * none, of another type or out of range is refused, as are unknown or
+ * repeated properties.
  */
 import { describe, it, expect } from "vitest";
 import { compile, compileStlib } from "../../src/index.js";
@@ -62,7 +62,7 @@ describe("TASK properties", () => {
     ["PRIORITY := 2.9", "PRIORITY takes a value of type UINT"],
     ["PRIORITY := r", "PRIORITY takes a value of type UINT"],
     ["PRIORITY := -5", "PRIORITY is -5, outside the range 0..65535 of UINT"],
-    ["SINGLE := s, PRIORITY := 1", "SINGLE is not supported"],
+    ["SINGLE := pr, PRIORITY := 1", "SINGLE takes a constant"],
   ] as const) {
     it(`refuses ${properties}`, () => {
       const { errors } = compile(source(properties));

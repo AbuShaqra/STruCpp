@@ -21,12 +21,14 @@ import type {
   VarDeclaration,
   VariableExpression,
   FunctionCallExpression,
+  ForStatement,
   InterfaceDeclaration,
   ActionDeclaration,
   MethodDeclaration,
   PropertyDeclaration,
 } from "../frontend/ast.js";
 import { getChildren } from "../ast-utils.js";
+import type { SourceSpan } from "../types.js";
 import {
   groupOwnerOf,
   type MergedDeclarations,
@@ -45,6 +47,7 @@ import type {
   LibraryManifest,
   StlibArchive,
 } from "./library-manifest.js";
+import { listQualifiedName } from "../semantic/global-lists.js";
 import { libraryStNamespace } from "../semantic/library-namespaces.js";
 import {
   assignLibraryGroupOwnership,
@@ -67,6 +70,8 @@ interface NamePlan {
   types?: SharedDeclarationRename;
   globals?: SharedDeclarationRename;
   functions?: SharedDeclarationRename;
+  /** The library's global variable list of the name. */
+  lists?: SharedDeclarationRename;
 }
 
 /** Computed shared-name plan for one group compile. */
@@ -99,6 +104,12 @@ const TYPE_KINDS: ReadonlySet<LibraryTopLevelKind> = new Set([
 
 const declaredNameByNode = new WeakMap<ASTNode, string>();
 const declaredNamesByVar = new WeakMap<VarDeclaration, readonly string[]>();
+const declaredListByBlock = new WeakMap<VarBlock, string>();
+
+/** The global variable list of a block as declared, when a group compile renamed it. */
+export function libraryDeclaredListOf(block: VarBlock): string | undefined {
+  return declaredListByBlock.get(block);
+}
 
 /** The declared ST name of a top-level node renamed for a shared group compile. */
 export function libraryDeclaredNameOf(node: ASTNode): string | undefined {
@@ -174,8 +185,19 @@ export function planSharedDeclarationNames(
   }
   const declarationsByUpper = new Map<string, LibraryDeclarationOwner[]>();
   const taken = new Set<string>();
+  /** Upper-cased list name -> the libraries that have one. */
+  const listOwners = new Map<string, Set<string>>();
+  const otherNames = new Set<string>();
   for (const declaration of ownership.declarations) {
     taken.add(declaration.name.toUpperCase());
+    if (declaration.kind === "globalList") {
+      const upper = declaration.name.toUpperCase();
+      const owners = listOwners.get(upper) ?? new Set<string>();
+      owners.add(declaration.library.toUpperCase());
+      listOwners.set(upper, owners);
+    } else {
+      otherNames.add(declaration.name.toUpperCase());
+    }
     if (!EXPORT_KINDS.has(declaration.kind)) continue;
     const upper = declaration.name.toUpperCase();
     const list = declarationsByUpper.get(upper) ?? [];
@@ -277,6 +299,32 @@ export function planSharedDeclarationNames(
         plan.functions = addEntry(kinds, allocate(base));
       }
       names.set(upper, plan);
+    }
+    // Each library has its own list of a name, unless the name is another declaration's
+    for (const { kind, name, library: owner } of ownership.declarations) {
+      if (kind !== "globalList" || owner.toUpperCase() !== libUpper) continue;
+      const upper = name.toUpperCase();
+      if (
+        (listOwners.get(upper)?.size ?? 0) < 2 ||
+        otherNames.has(upper) ||
+        elsewhere(upper, "function")
+      ) {
+        continue;
+      }
+      const emittedName = allocate(`${upper}__${segment}`);
+      const lists: SharedDeclarationRename = {
+        library: library.name,
+        name,
+        emittedName,
+        kinds: new Set<LibraryTopLevelKind>(["globalList"]),
+      };
+      renames.push(lists);
+      byEmitted.set(emittedName, {
+        library: library.name,
+        stNamespace: library.stNamespace ?? library.name,
+        name,
+      });
+      names.set(upper, { lists });
     }
     // A library with a duplicate name not in EXPORT_KINDS keeps no entries.
     if (names.size > 0) byLibrary.set(libUpper, names);
@@ -404,6 +452,41 @@ function mappedGlobalName(
   return entry !== undefined ? entry.emittedName : text;
 }
 
+function mappedListName(
+  map: ReadonlyMap<string, NamePlan>,
+  text: string,
+): string {
+  return map.get(text.toUpperCase())?.lists?.emittedName ?? text;
+}
+
+/** The fields that follow the name of `v`, up to the first other step. */
+function leadingFields(v: VariableExpression): string[] {
+  if (v.accessChain === undefined) return [...v.fieldAccess];
+  const fields: string[] = [];
+  for (const step of v.accessChain) {
+    if (step.kind !== "field") break;
+    fields.push(step.name);
+  }
+  return fields;
+}
+
+/** Write `path` over the name of `v` and its first `count` fields. */
+function setLeadingFields(
+  v: VariableExpression,
+  count: number,
+  path: readonly string[],
+): void {
+  const [name, ...fields] = path;
+  v.name = name!;
+  v.fieldAccess = [...fields, ...v.fieldAccess.slice(count)];
+  if (v.accessChain !== undefined) {
+    v.accessChain = [
+      ...fields.map((field) => ({ kind: "field" as const, name: field })),
+      ...v.accessChain.slice(count),
+    ];
+  }
+}
+
 function varNames(blocks: readonly VarBlock[] | undefined): string[] {
   const names: string[] = [];
   for (const block of blocks ?? []) {
@@ -432,6 +515,13 @@ function programShadowNames(
   return names;
 }
 
+export interface SharedNameOptions {
+  /** The feature library_namespaces: `NS.LIST.x` names a member library's list. */
+  namespaces?: boolean;
+  /** Receives a bare list name of two other libraries. */
+  warn?: (message: string, span: SourceSpan) => void;
+}
+
 /**
  * Apply the shared-name plan to every top-level declaration and reference of
  * its own library. Qualified sibling names are already lowered to the target
@@ -443,6 +533,7 @@ export function applySharedDeclarationNames(
   metadata: LibraryGroupCompileMetadata,
   plan: SharedDeclarationPlan,
   dependencies: readonly StlibArchive[] = [],
+  options: SharedNameOptions = {},
 ): void {
   if (plan.renames.length === 0) return;
   const canonicalLibrary = new Map<string, string>();
@@ -525,6 +616,95 @@ export function applySharedDeclarationNames(
     list.push(fb);
     sourceFbByUpper.set(key, list);
   }
+  /** Upper-cased library and list -> the names its variables have before renaming. */
+  const listVariables = new Map<string, Map<string, Set<string>>>();
+  for (const block of ast.globalVarBlocks) {
+    const list = block.globalListName?.toUpperCase();
+    const library = libraryOf(block)?.toUpperCase();
+    if (list === undefined || library === undefined) continue;
+    const lists = listVariables.get(library) ?? new Map<string, Set<string>>();
+    const variables = lists.get(list) ?? new Set<string>();
+    for (const n of varNames([block])) variables.add(n);
+    lists.set(list, variables);
+    listVariables.set(library, lists);
+  }
+  /** What a list name gives way to, as in GlobalListResolver. */
+  const notLists = new Set(
+    [
+      ...ast.programs,
+      ...ast.functions,
+      ...ast.functionBlocks,
+      ...ast.interfaces,
+      ...ast.types,
+      ...ast.configurations,
+    ].map((d) => d.name.toUpperCase()),
+  );
+  for (const n of varNames(ast.globalVarBlocks)) notLists.add(n);
+  for (const { manifest } of dependencies) {
+    for (const n of manifestNames(manifest)) notLists.add(n);
+  }
+  /**
+   * The path `LIST.x...` or `NS.LIST.x...` with the emitted names of the list
+   * and its variable, the namespace dropped; undefined for any other path.
+   */
+  const listPath = (
+    path: readonly string[],
+    ctx: Pick<VisitContext, "map" | "library">,
+    span: SourceSpan,
+  ): string[] | undefined => {
+    const [first, second, third] = path.map((p) => p.toUpperCase());
+    if (first === undefined || second === undefined || notLists.has(first)) {
+      return undefined;
+    }
+    const resolved = (
+      library: string,
+      list: string,
+      at: number,
+    ): string[] | undefined => {
+      const variables = listVariables.get(library)?.get(list);
+      const member = path[at];
+      if (variables === undefined || member === undefined) return undefined;
+      const names = plan.byLibrary.get(library);
+      const upper = member.toUpperCase();
+      return [
+        names?.get(list)?.lists?.emittedName ?? path[at - 1]!,
+        (variables.has(upper) ? names?.get(upper)?.globals : undefined)
+          ?.emittedName ?? member,
+        ...path.slice(at + 1),
+      ];
+    };
+    const own = ctx.library?.toUpperCase() ?? "";
+    if (listVariables.get(own)?.has(first) === true) {
+      return resolved(own, first, 1);
+    }
+    const holders = [...listVariables].filter(([, l]) => l.has(first));
+    if (holders.length > 0) {
+      const borrowed = ctx.map?.get(first)?.lists;
+      if (holders.length > 1) {
+        if (borrowed === undefined) return undefined;
+        const names = holders.map(([l]) => canonicalLibrary.get(l) ?? l);
+        const list = path[0]!;
+        options.warn?.(
+          `'${list}' is ambiguous: the libraries ${names.map((n) => `'${n}'`).join(" and ")} declare it, and the bare name takes the declaration of '${borrowed.library}', the first loaded. Write ${holders.map(([l], i) => `${stNamespaces.get(l) ?? names[i]}.${list}`).join(" or ")} to choose one`,
+          span,
+        );
+      }
+      return resolved(
+        borrowed?.library.toUpperCase() ?? holders[0]![0],
+        first,
+        1,
+      );
+    }
+    if (options.namespaces !== true || third === undefined) return undefined;
+    const library = [...namespaceOf].find(([, ns]) => ns === first)?.[0];
+    return library === undefined ? undefined : resolved(library, second, 2);
+  };
+  const stNamespaces = new Map(
+    metadata.libraries.map((l) => [
+      l.name.toUpperCase(),
+      l.stNamespace ?? l.name,
+    ]),
+  );
   /** Upper-cased library name → its upper-cased ST namespace. */
   const namespaceOf = new Map(
     metadata.libraries.map((l) => [
@@ -692,6 +872,9 @@ export function applySharedDeclarationNames(
     shadow?: ReadonlySet<string>,
   ): void => {
     if (ref === undefined || map === undefined) return;
+    if (ref.ownList !== undefined) {
+      ref.ownList = mappedListName(map, ref.ownList);
+    }
     ref.name = mappedTypeName(map, ref.name);
     if (ref.elementTypeName !== undefined) {
       ref.elementTypeName = mappedTypeName(map, ref.elementTypeName);
@@ -736,6 +919,13 @@ export function applySharedDeclarationNames(
     if (map === undefined) return;
     let shadow = shadowOverride ?? ctx.shadow;
     switch (node.kind) {
+      case "ForStatement": {
+        const loop = node as ForStatement;
+        if (!shadow.has(loop.controlVariable.toUpperCase())) {
+          loop.controlVariable = mappedGlobalName(map, loop.controlVariable);
+        }
+        break;
+      }
       case "MethodDeclaration": {
         const method = node as MethodDeclaration;
         const own = method.name.toUpperCase();
@@ -843,6 +1033,23 @@ export function applySharedDeclarationNames(
       }
       case "FunctionCallExpression": {
         const call = node as FunctionCallExpression;
+        const parts = call.functionName.split(".");
+        const head = parts[0]!.toUpperCase();
+        if (call.ownList !== undefined) {
+          call.ownList = mappedListName(map, call.ownList);
+        } else if (!shadow.has(head)) {
+          const path = listPath(parts, ctx, call.sourceSpan);
+          const instance = map.get(head);
+          if (path !== undefined) {
+            call.functionName = path.join(".");
+          } else if (
+            instance?.globals !== undefined &&
+            (parts.length > 1 || instance.functions === undefined)
+          ) {
+            parts[0] = instance.globals.emittedName;
+            call.functionName = parts.join(".");
+          }
+        }
         const callUpper = call.functionName.toUpperCase();
         if (!call.functionName.includes(".") && !shadow.has(callUpper)) {
           const entry = map.get(callUpper)?.functions;
@@ -868,6 +1075,18 @@ export function applySharedDeclarationNames(
       case "VariableExpression": {
         const v = node as VariableExpression;
         const upper = v.name.toUpperCase();
+        if (v.ownList !== undefined) {
+          v.ownList = mappedListName(map, v.ownList);
+          break;
+        }
+        if (v.typedLiteral !== true && !shadow.has(upper)) {
+          const fields = leadingFields(v);
+          const path = listPath([v.name, ...fields], ctx, v.sourceSpan);
+          if (path !== undefined) {
+            setLeadingFields(v, fields.length, path);
+            break;
+          }
+        }
         const entry = map.get(upper);
         if (v.typedLiteral === true && entry?.types !== undefined) {
           v.name = entry.types.emittedName;
@@ -1103,10 +1322,30 @@ export function applySharedDeclarationNames(
       });
     }
   }
+  /** A variable reached through its list only: its internal name follows the list's. */
+  const renameInList = (decl: VarDeclaration, list: string): void => {
+    decl.names = decl.names.map((name) => {
+      const own = decl.listRenames?.[name];
+      if (own === undefined) return name;
+      const renamed = listQualifiedName(list, own);
+      const rest = { ...decl.listRenames };
+      delete rest[name];
+      decl.listRenames = { ...rest, [renamed]: own };
+      return renamed;
+    });
+  };
   const rewriteGlobals = (blocks: readonly VarBlock[]): void => {
     for (const block of blocks) {
       const map = mapFor(block);
       if (map === undefined) continue;
+      if (block.globalListName !== undefined) {
+        const list = mappedListName(map, block.globalListName);
+        if (list !== block.globalListName) {
+          declaredListByBlock.set(block, block.globalListName);
+          block.globalListName = list;
+          for (const decl of block.declarations) renameInList(decl, list);
+        }
+      }
       for (const decl of block.declarations) {
         const originals = [...decl.names];
         decl.names = decl.names.map((n) => mappedGlobalName(map, n));

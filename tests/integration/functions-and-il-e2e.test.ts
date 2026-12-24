@@ -701,3 +701,50 @@ END_PROGRAM
     expect(run(OK, ["R"])).toBe("10");
   });
 });
+
+describeIfGpp("a call in IL whose value the next call does not take", () => {
+  it.each([
+    ["straight", ""],
+    ["with a jump", "LD FALSE\nJMPC skip\nskip:\n"],
+  ])("is still made, and in its place (%s)", (_name, jump) => {
+    const src = `VAR_GLOBAL g : DINT; END_VAR
+FUNCTION F : INT
+VAR_INPUT a : INT; END_VAR
+VAR_EXTERNAL g : DINT; END_VAR
+g := g * 10 + a;
+F := a + 1;
+END_FUNCTION
+PROGRAM Main
+VAR r1, r2 : INT; END_VAR
+VAR_EXTERNAL g : DINT; END_VAR
+
+${jump}LD 1
+F
+F(a := 3)
+ST r1
+LD 5
+F
+F
+ST r2
+END_PROGRAM
+`;
+    const result = compile(src, { headerFileName: "generated.hpp" });
+    expect(result.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: `fnil_${count++}`,
+      mainCode: `#include <iostream>
+int main() {
+  strucpp::Program_MAIN p;
+  p.run();
+  std::cout << strucpp::G.get() << ' ' << p.R1.get() << ' ' << p.R2.get();
+}
+`,
+    });
+    // F(1), F(3), F(5), F(F(5)) = F(6), each once
+    expect(out).toBe("1356 4 7");
+  });
+});

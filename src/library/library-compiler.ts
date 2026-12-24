@@ -25,6 +25,7 @@ import type {
   LibraryTopLevelKind,
 } from "./library-ownership.js";
 import {
+  libraryDeclaredListOf,
   libraryDeclaredNameOf,
   libraryDeclaredNamesOf,
 } from "./library-shared-declarations.js";
@@ -1458,7 +1459,11 @@ interface LibraryManifestBuildInput {
   renamed: ReadonlyMap<string, string>;
   result: Pick<
     CompileResult,
-    "pouEffects" | "fbInitBlocks" | "fbInitCodeReads" | "fbInitGlobals"
+    | "pouEffects"
+    | "fbInitBlocks"
+    | "fbInitCodeReads"
+    | "fbInitGlobals"
+    | "fbExitTypes"
   >;
   chunks: readonly LibraryChunk[];
   dependencies: readonly StlibArchive[];
@@ -1679,6 +1684,10 @@ function buildLibraryManifest(
                   ...serializeTemps(fb),
                   ...serializeMethodVariables(fb),
                   ...fbInitFields(input.result.fbInitBlocks, fb.name),
+                  ...(input.result.fbExitTypes?.has(fb.name.toUpperCase()) ===
+                  true
+                    ? { fbExit: true as const }
+                    : {}),
                   ...blockFbInitCodeReads(
                     input.result.fbInitCodeReads,
                     fb.name,
@@ -1727,6 +1736,9 @@ function buildLibraryManifest(
           // What creating one reads of the globals with FB_init work (fbInitReads)
           const block = input.result.fbInitBlocks?.get(t.name.toUpperCase());
           if (block?.struct !== undefined) entry.fbInit = block.struct;
+          if (input.result.fbExitTypes?.has(t.name.toUpperCase()) === true) {
+            entry.fbExit = true;
+          }
           const reads = block?.reads;
           if (reads !== undefined) entry.fbInitReads = [...reads];
           // Export struct (and UNION) member fields so consumers can type
@@ -2109,7 +2121,8 @@ function buildLibraryManifest(
                 ...(block.globalListName !== undefined &&
                 isGlobalListName(block.globalListName)
                   ? {
-                      list: block.globalListName,
+                      list:
+                        libraryDeclaredListOf(block) ?? block.globalListName,
                       ...(listVariable.toUpperCase() !==
                       originalName.toUpperCase()
                         ? { listVariable }

@@ -174,6 +174,8 @@ interface CLIOptions {
   /** Seconds a test run may take; 0 is no limit. */
   testTimeout: number;
   outputMissingOption?: string;
+  /** The first option written without its value. */
+  valueMissingOption?: string;
   defines: Record<string, number>;
   /** `-D` names for conditional pragmas: name → value (`''` for a bare name). */
   pragmaDefines: Record<string, string>;
@@ -274,6 +276,16 @@ function parseArgs(args: string[]): CLIOptions {
   // Usage errors exit 2 in check mode, 1 otherwise.
   const usageExit = args.includes("--check") ? 2 : 1;
   let i = 0;
+  /** The value of option `args[i]`, which it moves to; one that starts with `-` only with `dashes`. */
+  const optionValue = (dashes = false): string | undefined => {
+    const next = args[i + 1];
+    if (next === undefined || (!dashes && next.startsWith("-"))) {
+      options.valueMissingOption ??= args[i]!;
+      return undefined;
+    }
+    i++;
+    return next;
+  };
   while (i < args.length) {
     const arg = args[i];
 
@@ -338,34 +350,34 @@ function parseArgs(args: string[]): CLIOptions {
         options.output = nextArg;
       }
     } else if (arg === "-O" || arg === "--optimize") {
-      i++;
-      const level = parseInt(args[i] ?? "0", 10);
-      if (level >= 0 && level <= 2) {
-        options.optimizationLevel = level as 0 | 1 | 2;
+      const level = optionValue(true);
+      if (level === "0" || level === "1" || level === "2") {
+        options.optimizationLevel = Number(level) as 0 | 1 | 2;
+      } else if (level !== undefined) {
+        console.error(
+          `error: ${arg} takes the level 0, 1 or 2, got '${level}'`,
+        );
+        process.exit(2);
       }
     } else if (arg === "--build") {
       options.build = true;
     } else if (arg === "--gpp") {
-      i++;
-      const nextArg = args[i];
+      const nextArg = optionValue();
       if (nextArg !== undefined) {
         options.gpp = nextArg;
       }
     } else if (arg === "--cc") {
-      i++;
-      const nextArg = args[i];
+      const nextArg = optionValue();
       if (nextArg !== undefined) {
         options.cc = nextArg;
       }
     } else if (arg === "--cxx-flags") {
-      i++;
-      const nextArg = args[i];
+      const nextArg = optionValue(true);
       if (nextArg !== undefined) {
         options.cxxFlags = nextArg;
       }
     } else if (arg === "-L" || arg === "--lib-path") {
-      i++;
-      const nextArg = args[i];
+      const nextArg = optionValue();
       if (nextArg !== undefined) {
         options.libraryPaths.push(nextArg);
       }
@@ -383,29 +395,25 @@ function parseArgs(args: string[]): CLIOptions {
       options.compileLibs = nextArg;
     } else if (arg === "--lib-name") {
       options.libNameSpecified = true;
-      i++;
-      const nextArg = args[i];
+      const nextArg = optionValue();
       if (nextArg !== undefined) {
         options.libName = nextArg;
       }
     } else if (arg === "--lib-version") {
       options.libVersionSpecified = true;
-      i++;
-      const nextArg = args[i];
+      const nextArg = optionValue();
       if (nextArg !== undefined) {
         options.libVersion = nextArg;
       }
     } else if (arg === "--lib-namespace") {
       options.libNamespaceSpecified = true;
-      i++;
-      const nextArg = args[i];
+      const nextArg = optionValue();
       if (nextArg !== undefined) {
         options.libNamespace = nextArg;
       }
     } else if (arg === "--lib-st-namespace") {
       options.libStNamespaceSpecified = true;
-      i++;
-      const nextArg = args[i];
+      const nextArg = optionValue();
       if (nextArg !== undefined) {
         options.libStNamespace = nextArg;
       }
@@ -415,15 +423,13 @@ function parseArgs(args: string[]): CLIOptions {
       options.builtin = true;
     } else if (arg === "--decompile-lib") {
       options.decompileLibSpecified = true;
-      i++;
-      const nextArg = args[i];
+      const nextArg = optionValue();
       if (nextArg !== undefined) {
         options.decompileLib = nextArg;
       }
     } else if (arg === "--import-lib") {
       options.importLibSpecified = true;
-      i++;
-      const nextArg = args[i];
+      const nextArg = optionValue();
       if (nextArg !== undefined) {
         options.importLib = nextArg;
       }
@@ -547,6 +553,12 @@ function parseArgs(args: string[]): CLIOptions {
     }
   }
 
+  const valueMissing =
+    options.valueMissingOption ?? options.outputMissingOption;
+  if (valueMissing !== undefined) {
+    console.error(`error: ${valueMissing} needs a value`);
+    process.exit(2);
+  }
   if (options.testSpecified && options.test.length === 0) {
     console.error("error: --test needs a test file");
     process.exit(2);
@@ -590,6 +602,33 @@ function globalListNameFor(
 ): string | undefined {
   const path = resolve(input);
   return options.globalLists.find((g) => resolve(g.file) === path)?.name;
+}
+
+/**
+ * What messages and the output call each input file: its base name, or the
+ * path as given where another input has the same base name.
+ */
+function sourceNames(inputs: readonly string[]): string[] {
+  const names = inputs.map((input) => basename(resolve(input)));
+  return inputs.map((input, i) =>
+    names.some((name, k) => name === names[i] && k !== i) ? input : names[i]!,
+  );
+}
+
+/** Name the source files of `archive` by their base names, as `--decompile-lib` writes them. */
+function withBaseNames(archive: StlibArchive): void {
+  const { manifest } = archive;
+  for (const source of archive.sources ?? []) {
+    source.fileName = basename(source.fileName);
+  }
+  if (manifest.sourceFiles !== undefined) {
+    manifest.sourceFiles = manifest.sourceFiles.map((name) => basename(name));
+  }
+  for (const pou of [...manifest.functions, ...manifest.functionBlocks]) {
+    if ("sourceFile" in pou && typeof pou.sourceFile === "string") {
+      pou.sourceFile = basename(pou.sourceFile);
+    }
+  }
 }
 
 /** The `--file-define` defines given for input file `input`, in order. */
@@ -981,6 +1020,20 @@ function getEffectiveLibraryPaths(options: CLIOptions): string[] {
   return paths;
 }
 
+/** The libraries of a compile or test run; `fail` ends it when a folder or archive cannot be read. */
+function loadLibraries(
+  options: CLIOptions,
+  fail: (message: string) => never,
+): StlibArchive[] | undefined {
+  const paths = getEffectiveLibraryPaths(options);
+  if (paths.length === 0) return undefined;
+  try {
+    return discoverStlibsFromPaths(paths);
+  } catch (e) {
+    return fail(`Error: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 /**
  * `errors` with each error for a name two libraries declare that lists a
  * library added from the bundled folder told how to leave that library out.
@@ -1104,11 +1157,14 @@ function compileLibraryMode(options: CLIOptions): void {
     fileName: string;
     category?: string;
   }> = [];
-  for (const { path: filePath, rootDir } of filePaths) {
+  const names = sourceNames(
+    filePaths.map(({ path }) => relative(process.cwd(), path)),
+  );
+  for (const [k, { path: filePath, rootDir }] of filePaths.entries()) {
     try {
       const entry: { source: string; fileName: string; category?: string } = {
         source: readFileSync(filePath, "utf-8"),
-        fileName: basename(filePath),
+        fileName: names[k]!,
       };
       if (rootDir) {
         const rel = relative(rootDir, filePath);
@@ -1183,6 +1239,7 @@ function compileLibraryMode(options: CLIOptions): void {
   printDiagnostics(warnings, sources, "warn");
 
   // Write single .stlib archive
+  withBaseNames(result.archive);
   const stlibPath = resolve(outputDir, `${options.libName}.stlib`);
   writeFileSync(stlibPath, JSON.stringify(result.archive, null, 2), "utf-8");
   console.log(`Library archive written to ${stlibPath}`);
@@ -1329,6 +1386,7 @@ interface PreparedTestRun {
   pous: import("../backend/test-main-gen.js").POUInfo[];
   /** Feature fb_init: a SETUP instance's FB_init runs in setup(). */
   fbInit: boolean;
+  fbExit: boolean;
 }
 
 /**
@@ -1344,6 +1402,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   }
 
   // 1. Read and compile all source files
+  const names = sourceNames(options.inputs);
   const primaryInput = options.inputs[0]!;
   const inputPath = resolve(primaryInput);
   let source: string;
@@ -1358,13 +1417,13 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     fileName: string;
     globalListName?: string;
   }> = [];
-  for (const extra of options.inputs.slice(1)) {
+  for (const [k, extra] of options.inputs.slice(1).entries()) {
     const extraPath = resolve(extra);
     try {
       additionalSources.push(
         withGlobalListName(options, extra, {
           source: readFileSync(extraPath, "utf-8"),
-          fileName: basename(extraPath),
+          fileName: names[k + 1]!,
         }),
       );
     } catch {
@@ -1372,10 +1431,12 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     }
   }
 
-  const effectiveLibPaths = getEffectiveLibraryPaths(options);
+  const libraries = loadLibraries(options, (message) =>
+    failTestMode(options, message),
+  );
   const compileOptions: Partial<CompileOptions> = {
     headerFileName: "generated.hpp",
-    fileName: basename(inputPath),
+    fileName: names[0]!,
     isTestBuild: true,
     ...(definesThreaded(options.cxxFlags) ? { threaded: true } : {}),
     strict: options.strict,
@@ -1385,9 +1446,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   if (additionalSources.length > 0) {
     compileOptions.additionalSources = additionalSources;
   }
-  if (effectiveLibPaths.length > 0) {
-    compileOptions.libraries = discoverStlibsFromPaths(effectiveLibPaths);
-  }
+  if (libraries !== undefined) compileOptions.libraries = libraries;
   if (Object.keys(options.defines).length > 0) {
     compileOptions.globalConstants = options.defines;
   }
@@ -1418,22 +1477,13 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   const result = compile(source, compileOptions);
   result.errors = withDefaultLibraryNotes(result.errors, options);
   const sourceDiagSources = [
-    { fileName: basename(inputPath), source },
+    { fileName: names[0]!, source },
     ...additionalSources,
   ];
   // Report source diagnostics by the path the caller gave, as test files already do
-  const sourcePaths = new Map<string, string>([
-    [basename(inputPath), primaryInput],
-    ...options.inputs
-      .slice(1)
-      .map(
-        (given, i) =>
-          [additionalSources[i]?.fileName ?? basename(given), given] as [
-            string,
-            string,
-          ],
-      ),
-  ]);
+  const sourcePaths = new Map(
+    options.inputs.map((given, k) => [names[k]!, given]),
+  );
   const withPaths = (errors: ReadonlyArray<CompileError>): CompileError[] =>
     errors.map((e) => {
       const given = e.file === undefined ? undefined : sourcePaths.get(e.file);
@@ -1526,6 +1576,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     testSources,
     pous,
     fbInit: hasFeature(testDialect.features, FEATURES.fb_init),
+    fbExit: hasFeature(testDialect.features, FEATURES.fb_exit),
   };
 }
 
@@ -1651,7 +1702,7 @@ function runListTestsMode(options: CLIOptions): void {
  */
 function runTestMode(options: CLIOptions): void {
   ensureCompilersAvailable(options, false);
-  const { result, testFiles, testSources, pous, fbInit } =
+  const { result, testFiles, testSources, pous, fbInit, fbExit } =
     prepareTestRun(options);
 
   // 4. Generate test_main.cpp
@@ -1661,6 +1712,7 @@ function runTestMode(options: CLIOptions): void {
       pous,
       isTestBuild: true,
       fbInit,
+      fbExit,
       onWarning: (w): void => printDiagnostics([w], testSources, "warn"),
     };
   if (result.ast) {
@@ -1878,7 +1930,13 @@ async function importLibMode(options: CLIOptions): Promise<void> {
   console.log(`Importing CODESYS library: ${options.importLib!}`);
 
   const libPath = resolve(options.importLib!);
-  const libBytes = readFileSync(libPath);
+  let libBytes: Buffer;
+  try {
+    libBytes = readFileSync(libPath);
+  } catch {
+    console.error(`Error: Cannot read library file: ${libPath}`);
+    process.exit(1);
+  }
   const importResult = await importCodesysLibraryFromBytes(libBytes);
 
   if (!importResult.success) {
@@ -2221,6 +2279,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const names = sourceNames(options.inputs);
   const primaryInput = options.inputs[0]!;
   const inputPath = resolve(primaryInput);
   const outputPath = options.output
@@ -2244,13 +2303,13 @@ async function main(): Promise<void> {
     fileName: string;
     globalListName?: string;
   }> = [];
-  for (const extra of options.inputs.slice(1)) {
+  for (const [k, extra] of options.inputs.slice(1).entries()) {
     const extraPath = resolve(extra);
     try {
       additionalSources.push(
         withGlobalListName(options, extra, {
           source: readFileSync(extraPath, "utf-8"),
-          fileName: basename(extraPath),
+          fileName: names[k + 1]!,
         }),
       );
     } catch {
@@ -2259,7 +2318,10 @@ async function main(): Promise<void> {
     }
   }
 
-  const effectiveLibPaths = getEffectiveLibraryPaths(options);
+  const libraries = loadLibraries(options, (message) => {
+    console.error(message);
+    process.exit(1);
+  });
   const compileOptions: Partial<CompileOptions> = {
     debug: options.debug,
     strict: options.strict,
@@ -2270,7 +2332,7 @@ async function main(): Promise<void> {
     optimizationLevel: options.optimizationLevel,
     headerFileName,
     cppFileName: basename(outputPath),
-    fileName: basename(inputPath),
+    fileName: names[0]!,
     ...(options.build && definesThreaded(options.cxxFlags)
       ? { threaded: true }
       : {}),
@@ -2279,9 +2341,7 @@ async function main(): Promise<void> {
   if (additionalSources.length > 0) {
     compileOptions.additionalSources = additionalSources;
   }
-  if (effectiveLibPaths.length > 0) {
-    compileOptions.libraries = discoverStlibsFromPaths(effectiveLibPaths);
-  }
+  if (libraries !== undefined) compileOptions.libraries = libraries;
   if (Object.keys(options.defines).length > 0) {
     compileOptions.globalConstants = options.defines;
   }
@@ -2296,7 +2356,7 @@ async function main(): Promise<void> {
   result.errors = withDefaultLibraryNotes(result.errors, options);
 
   const diagSources: DiagnosticSource[] = [
-    { fileName: basename(inputPath), source },
+    { fileName: names[0]!, source },
     ...additionalSources,
   ];
 

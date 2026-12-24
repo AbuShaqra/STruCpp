@@ -109,6 +109,8 @@ export interface TypeCodeGenOptions {
   beforeStruct?: (def: StructDefinition) => string[];
   /** Lines to put after STRUCT `typeName`. */
   afterStruct?: (typeName: string, def: StructDefinition) => string[];
+  /** Member functions of STRUCT `typeName`, after its fields. */
+  structMembers?: (typeName: string, def: StructDefinition) => string[];
   /** Member names that hide a user type of their scope (member-mangling.ts). */
   shadowingNames?: ReadonlySet<string> | undefined;
   /** A STRUCT's fields written as another field's renamed name (member-mangling.ts). */
@@ -893,6 +895,9 @@ export class TypeCodeGenerator {
       }
     }
 
+    for (const line of this.options.structMembers?.(name, def) ?? []) {
+      this.emit(`${this.options.indent}${line}`);
+    }
     this.emit("};");
     this.emit("");
   }

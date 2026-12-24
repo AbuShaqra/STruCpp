@@ -2864,6 +2864,7 @@ export class ASTBuilder {
         target,
         value: read,
         chained: true,
+        ...(stored !== undefined ? { readsTarget: true as const } : {}),
       });
       stored = target;
     }
