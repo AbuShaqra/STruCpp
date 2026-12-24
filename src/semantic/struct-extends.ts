@@ -202,7 +202,7 @@ export function flattenStructExtends(
       for (const field of def.fields) {
         for (const n of field.names) {
           const from = inherited.get(n.toUpperCase());
-          if (from !== undefined) {
+          if (from === libraryName) {
             report(
               `Field '${n}' of STRUCT '${decl.name}' is already inherited from '${from}'`,
               field.sourceSpan,

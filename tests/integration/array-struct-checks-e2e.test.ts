@@ -180,3 +180,34 @@ PROGRAM Main VAR s, t : S; b : BOOL; END_VAR b := s = t; END_PROGRAM
     ]);
   });
 });
+
+describe("a STRUCT with two members of one name", () => {
+  const main = "PROGRAM Main VAR s : S; END_VAR END_PROGRAM\n";
+  it.each([
+    ["x : INT; X : REAL;", "X"],
+    ["a, a : INT;", "a"],
+  ])("is refused: %s", (members, name) => {
+    const type = `TYPE S : STRUCT ${members} END_STRUCT; END_TYPE\n`;
+    const message = `Duplicate member '${name}' in STRUCT 'S'`;
+    expect(refused(type + main)).toEqual([message]);
+    // One nothing uses, where every declaration is compiled
+    expect(errorsOf(`${type}PROGRAM Main END_PROGRAM\n`)).toEqual([message]);
+    expect(compileLibrary(type).errors.map((e) => e.message)).toEqual([
+      message,
+    ]);
+  });
+
+  it("is refused beside inherited members, one error for each", () => {
+    const base = "TYPE B : STRUCT x : INT; END_STRUCT; END_TYPE\n";
+    const derived =
+      "TYPE S EXTENDS B : STRUCT x : INT; b, b : INT; END_STRUCT; END_TYPE\n";
+    const messages = (st: string, libraries: StlibArchive[]): string[] =>
+      compile(st, { ...SETS.twincat3, libraries }).errors.map((e) => e.message);
+    const expected = [
+      "Field 'x' of STRUCT 'S' is already inherited from 'B'",
+      "Duplicate member 'b' in STRUCT 'S'",
+    ];
+    expect(messages(base + derived + main, [])).toEqual(expected);
+    expect(messages(derived + main, [library(base)])).toEqual(expected);
+  });
+});

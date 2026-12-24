@@ -874,6 +874,7 @@ export class SemanticAnalyzer {
     refuseCircularExtends(ast, (message, span) =>
       this.addError(message, span.startLine, span.startCol, span.file),
     );
+    this.validateStructMembers(ast);
     this.validateUnions(ast);
     this.applyFbInitFeature(ast);
 
@@ -2095,6 +2096,34 @@ export class SemanticAnalyzer {
         "EXTENDS on a STRUCT",
         typeDecl.extendsKeywordSpan ?? typeDecl.sourceSpan,
       );
+    }
+  }
+
+  /** A STRUCT declares each member once (a UNION: validateUnionTypes; an inherited one: flattenStructTypes). */
+  private validateStructMembers(ast: CompilationUnit): void {
+    for (const { name: struct, definition } of ast.types) {
+      if (
+        definition.kind !== "StructDefinition" ||
+        isUnionDefinition(definition)
+      ) {
+        continue;
+      }
+      const names = new Set<string>();
+      for (const field of ownFields(definition)) {
+        for (const name of field.names) {
+          const upper = name.toUpperCase();
+          if (names.has(upper)) {
+            const span = field.sourceSpan;
+            this.addError(
+              `Duplicate member '${name}' in STRUCT '${struct}'`,
+              span.startLine,
+              span.startCol,
+              span.file,
+            );
+          }
+          names.add(upper);
+        }
+      }
     }
   }
 
