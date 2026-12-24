@@ -6091,8 +6091,8 @@ export class TypeChecker {
   private listedCalls = new WeakSet<FunctionCallExpression>();
 
   /**
-   * Type the elements of a list that hold a call (`[f().m, g(1)]`): its
-   * arguments are checked, and their code depends on what it returns.
+   * Type the elements of a list that hold a call or a REF (`[f().m, g(1)]`,
+   * `[REF(s.x)]`): its arguments are checked, and their code depends on what it returns.
    */
   private resolveListedCalls(
     value: Expression,
@@ -6118,7 +6118,9 @@ export class TypeChecker {
       calls ||=
         node.kind === "CallResultAccessExpression" ||
         node.kind === "MethodCallExpression" ||
-        (listed && node.kind === "FunctionCallExpression");
+        (listed &&
+          (node.kind === "FunctionCallExpression" ||
+            node.kind === "RefExpression"));
       return calls ? false : undefined;
     });
     if (calls) this.resolveExprType(value, scope);
@@ -21711,6 +21713,45 @@ export class TypeChecker {
     );
   }
 
+  /** `p : REF_TO T := REF(x)` or `ADR(x)` of a global: x exists and is a T. */
+  private checkGlobalRefToValue(
+    decl: VarDeclaration,
+    value: Expression,
+    shape: ReferenceShape,
+    scope: Scope,
+  ): void {
+    const operand =
+      value.kind === "RefExpression"
+        ? value.operand
+        : isAddressOf(value)
+          ? value.arguments[0]?.value
+          : undefined;
+    if (operand === undefined) return;
+    if (
+      scope !== this.symbolTables.globalScope &&
+      operand.kind === "VariableExpression" &&
+      scope.lookup(operand.name) === undefined &&
+      !this.isEnumValueName(operand.name)
+    ) {
+      const { startLine, startCol, file } = operand.sourceSpan;
+      this.addError(
+        `Undeclared variable '${operand.name}'`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
+    if (value.resolvedType === undefined) this.resolveExprType(value, scope);
+    if (
+      operand.kind === "VariableExpression" &&
+      this.refuseReferenceToBit(operand, `REF_TO '${decl.names[0] ?? ""}'`)
+    ) {
+      return;
+    }
+    this.validateReferenceValue(shape, value, scope);
+  }
+
   /** Top-level and CONFIGURATION globals: a REFERENCE TO bound by a non-REF value. */
   private refuseGlobalReferenceToValues(ast: CompilationUnit): void {
     const lists: Array<{ blocks: readonly VarBlock[]; scope: Scope }> = [
@@ -21792,6 +21833,9 @@ export class TypeChecker {
             decl.initialValue.sourceSpan.startCol,
             decl.initialValue.sourceSpan.file,
           );
+        }
+        if (shape.chain[0] === "ref_to" && decl.initialValue !== undefined) {
+          this.checkGlobalRefToValue(decl, decl.initialValue, shape, scope);
         }
         if (
           shape.chain[0] === "pointer_to" &&

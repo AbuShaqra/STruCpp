@@ -323,3 +323,100 @@ FUNCTION F : S F.t := 'abc'; F.t[1] := 'x'; F.a[1] := 'de'; F.a[1][2] := 'z'; EN
     }
   });
 });
+
+describe("the initial value of a global REF_TO", () => {
+  const TYPES = `TYPE S : STRUCT x : INT := 4; END_STRUCT END_TYPE
+TYPE RI : REF_TO INT; END_TYPE
+FUNCTION_BLOCK B VAR_INPUT i : INT := 4; END_VAR END_FUNCTION_BLOCK`;
+  const globals = (list: string, body = ""): string =>
+    program(
+      "",
+      body,
+      `${TYPES}
+VAR_GLOBAL ${list} END_VAR`,
+    );
+  const MISMATCH =
+    "Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type";
+  it.each([
+    [
+      "b1 : B; p : REF_TO INT := REF(b1.nope);",
+      "Function block 'B' has no member 'nope'",
+    ],
+    [
+      "s1 : S; p : REF_TO INT := REF(s1.nope);",
+      "STRUCT 'S' has no member 'nope'",
+    ],
+    ["s1 : S; p : RI := REF(s1.nope);", "STRUCT 'S' has no member 'nope'"],
+    [
+      "s1 : ARRAY[0..1] OF S; p : REF_TO INT := REF(s1[1].nope);",
+      "STRUCT 'S' has no member 'nope'",
+    ],
+    [
+      "s1 : S; p : ARRAY[0..1] OF REF_TO INT := [REF(s1.x), REF(s1.nope)];",
+      "STRUCT 'S' has no member 'nope'",
+    ],
+    ["s1 : S; p : REF_TO DINT := REF(s1.x);", MISMATCH],
+    [
+      "w : WORD; p : REF_TO BOOL := REF(w.1);",
+      "REF_TO 'p' cannot be bound to a bit of a variable: a bit has no address of its own",
+    ],
+  ])("is checked: %s", (list, message) => {
+    for (const set of ["default", "iec-3", "twincat"] as const) {
+      expect(errorsOf(globals(list), set)).toBe(message);
+    }
+  });
+
+  it("is checked with ADR, in a CONFIGURATION and in a library", () => {
+    expect(errorsOf(globals("s1 : S; p : REF_TO DINT := ADR(s1.x);"))).toBe(
+      MISMATCH,
+    );
+    const configuration = (operand: string): string => `${TYPES}
+${program("", "")}
+CONFIGURATION C
+VAR_GLOBAL s1 : S; p : REF_TO INT := REF(${operand}); END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM P1 WITH T : MAIN;
+END_RESOURCE
+END_CONFIGURATION`;
+    expect(errorsOf(configuration("s1.nope"))).toBe(
+      "STRUCT 'S' has no member 'nope'",
+    );
+    expect(errorsOf(configuration("nope"))).toBe("Undeclared variable 'nope'");
+    expect(errorsOf(configuration("s1.x"))).toBe("");
+    const lib = compileStlib(
+      [
+        {
+          source: `${TYPES}
+VAR_GLOBAL lg : S; p : REF_TO INT := REF(lg.nope); END_VAR`,
+          fileName: "l.st",
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "L" },
+    );
+    expect(lib.errors.map((e) => e.message)).toEqual([
+      "STRUCT 'S' has no member 'nope'",
+    ]);
+  });
+
+  it("is checked in a list of a local ARRAY OF REF_TO", () => {
+    expect(
+      errorsOf(
+        program(
+          "s1 : S; p : ARRAY[0..1] OF REF_TO INT := [REF(s1.x), REF(s1.nope)];",
+          "",
+          TYPES,
+        ),
+      ),
+    ).toBe("STRUCT 'S' has no member 'nope'");
+  });
+
+  it.skipIf(!hasGpp)("binds members, elements and bases", () => {
+    const source = globals(
+      `b1 : B; s1 : ARRAY[0..1] OF S; p : REF_TO INT := REF(b1.i);
+q : RI := REF(s1[1].x); n : REF_TO INT := NULL; b2 : REF_TO B := ADR(b1);`,
+      "r := p^ + q^ + b2^.i; IF n = NULL THEN r := r + 100; END_IF;",
+    );
+    expect(run(source)).toBe("112");
+  });
+});
