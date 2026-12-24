@@ -28964,11 +28964,24 @@ export class CodeGenerator {
         if (arg.name && arg.isOutput) {
           const member = `${instanceName}.${this.fbParamMemberName(arg.name, fbTypeName)}`;
           let source = kindOf(arg.name) === "ref" ? `(*${member})` : member;
-          // An LTIME output captured into a TIME: converted, as by LTIME_TO_TIME
           const out =
             fbTypeName === undefined
               ? undefined
               : this.accessLookup.field(fbTypeName, arg.name)?.type;
+          // A conversion takes the value a REFERENCE TO output refers to
+          if (
+            out?.referenceKind === "reference_to" &&
+            out.referenceChain === undefined &&
+            (arg.value.enumCapture !== undefined ||
+              this.subrangeStore(arg.value, source) !== undefined)
+          ) {
+            source = this.refTarget(
+              source,
+              `${call.functionName}.${arg.name}`,
+              arg,
+            );
+          }
+          // An LTIME output captured into a TIME: converted, as by LTIME_TO_TIME
           if (
             out !== undefined &&
             (out.referenceKind ?? "none") === "none" &&
