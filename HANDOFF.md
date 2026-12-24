@@ -659,6 +659,12 @@ This file is the summary; that file is the detail.
   - **Docs these packages owe** (the jobs left `docs/` alone): `IEC_COMPLIANCE.md` (UPPER and LOWER do not exist, FUNCTION without a result, `/* */`, edge inputs),
     `RUNTIME.md` (UPPER, LOWER), `CLI.md` (unknown options), `TESTING.md` (mocked elements, allowed sections), `DIALECTS.md` (a library FUNCTION named like a
     standard one, `chained_assignments` with a PROPERTY).
+- **Measured and left as it is (TwinCAT 4026.22, 2026-12-24):**
+  Generic inputs (Probe134, 15 cases): ANY_BIT takes BOOL and BYTE to LWORD, ANY_DATE takes TIME and TOD, ANY_INT and ANY_NUM take WORD, `THIS` for an ANY input is refused and `THIS^` taken, a member
+  of an ANY input can be written from outside: the same here in every case.
+  Names (Probe126): TwinCAT refuses ABSTRACT, FINAL, ACTION, CONTINUE, PROPERTY and PERSISTENT as names of variables and fields; the TwinCAT set takes them on purpose, since declarations made from
+  compiled libraries hold such names. PUBLIC, PRIVATE, PROTECTED and INTERNAL are refused in both; a field `Protected` in a generated STRUCT is therefore a syntax error (fix it in the generator).
+  A METHOD over an inherited PROPERTY (Probe127): TwinCAT declares it without a message but the name stays the PROPERTY's, so the METHOD cannot be called; an error here in every set.
 - **`__NEW` needs its attribute in TwinCAT mode (2026-12-24, the user's decision, branch `fix/cloud-packages`, not merged):** feature `dynamic_creation_attribute`, on in
   `dialects/twincat3.json` only, a refusing switch: `__NEW` of a FUNCTION_BLOCK, STRUCT or UNION of the sources without `{attribute 'enable_dynamic_creation'}` on that
   very declaration is an error (TwinCAT C0263, measured: a derived type does not inherit it, an alias counts as its target, an ARRAY type and elementary types need none).
