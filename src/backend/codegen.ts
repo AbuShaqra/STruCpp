@@ -89,6 +89,7 @@ import type {
   ProjectModel,
   ConfigurationDecl,
   ProgramDecl,
+  ProgramInstanceDecl,
   ProjectVarDeclaration,
 } from "../project-model.js";
 import type {
@@ -100,6 +101,7 @@ import type {
 import {
   collectFileScopeGlobals,
   getProjectNamespace,
+  instanceMemberName,
 } from "../project-model.js";
 import { isElementaryType, TypeRegistry } from "../semantic/type-registry.js";
 import { programsReachedByName } from "../semantic/program-access.js";
@@ -9243,7 +9245,7 @@ export class CodeGenerator {
           ? "&"
           : "";
         this.emitHeader(
-          `    Program_${inst.programType}${ref} ${inst.instanceName};`,
+          `    Program_${inst.programType}${ref} ${instanceMemberName(inst)};`,
         );
       }
       this.emitHeader("");
@@ -9308,7 +9310,7 @@ export class CodeGenerator {
       );
       if (prog && this.reachedPrograms.has(prog.name.toUpperCase())) {
         inits.push(
-          `${inst.instanceName}(${this.sharedProgramInstance(prog.name)})`,
+          `${instanceMemberName(inst)}(${this.sharedProgramInstance(prog.name)})`,
         );
       } else if (prog && prog.varExternal.length > 0) {
         // Pass a pointer to each canonical GlobalVar<V> member.
@@ -9317,7 +9319,7 @@ export class CodeGenerator {
           .join(", ");
         inits.push(`${inst.instanceName}(${args})`);
       } else {
-        inits.push(`${inst.instanceName}()`);
+        inits.push(`${instanceMemberName(inst)}()`);
       }
     }
 
@@ -9344,7 +9346,7 @@ export class CodeGenerator {
         // Store program pointers for this task
         for (const inst of task.programInstances) {
           this.emit(
-            `    task_programs_storage[${programIndex}] = &${inst.instanceName};`,
+            `    task_programs_storage[${programIndex}] = &${instanceMemberName(inst)};`,
           );
           programIndex++;
         }
@@ -9362,7 +9364,7 @@ export class CodeGenerator {
       // Initialize resource
       const taskCount = resource.tasks.length;
       this.emit(
-        `    resources_storage[${resourceIndex}] = ResourceInstance("${resource.name}", "${resource.processor}", &tasks_storage[${resourceTaskStart}], ${taskCount});`,
+        `    resources_storage[${resourceIndex}] = ResourceInstance("${resource.name}", "${resource.processor}", ${taskCount > 0 ? `&tasks_storage[${resourceTaskStart}]` : "nullptr"}, ${taskCount});`,
       );
       resourceIndex++;
     }
@@ -9386,7 +9388,9 @@ export class CodeGenerator {
     this.emit(
       `ResourceInstance* Configuration_${config.name}::get_resources() {`,
     );
-    this.emit("    return resources_storage;");
+    this.emit(
+      `    return ${config.resources.length > 0 ? "resources_storage" : "nullptr"};`,
+    );
     this.emit("}");
     this.emit("");
 
@@ -28641,12 +28645,8 @@ export class CodeGenerator {
    */
   private collectProgramInstances(
     config: ConfigurationDecl,
-  ): Array<{ instanceName: string; programType: string; taskName?: string }> {
-    const instances: Array<{
-      instanceName: string;
-      programType: string;
-      taskName?: string;
-    }> = [];
+  ): ProgramInstanceDecl[] {
+    const instances: ProgramInstanceDecl[] = [];
     for (const resource of config.resources) {
       for (const task of resource.tasks) {
         for (const inst of task.programInstances) {

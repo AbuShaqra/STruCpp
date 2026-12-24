@@ -164,7 +164,27 @@ export interface ProgramInstanceDecl {
   instanceName: string;
   programType: string;
   taskName?: string;
+  /** Set when another RESOURCE of the CONFIGURATION has an instance of this name. */
+  qualified?: {
+    /** The name of its C++ member. */
+    member: string;
+    /** `RESOURCE.INSTANCE`, its path in the debug table. */
+    path: string;
+  };
 }
+
+/** The C++ member of the configuration class that holds a program instance. */
+export function instanceMemberName(instance: ProgramInstanceDecl): string {
+  return instance.qualified?.member ?? instance.instanceName;
+}
+
+/** The path of a program instance in the debug table. */
+export function instancePathName(instance: ProgramInstanceDecl): string {
+  return instance.qualified?.path ?? instance.instanceName;
+}
+
+/** The task of a RESOURCE that declares none; 65535 is the lowest PRIORITY. */
+const DEFAULT_TASK = { name: "DEFAULT", priority: 65535 } as const;
 
 /**
  * Task declaration in the project model.
@@ -971,6 +991,28 @@ export class ProjectModelBuilder {
    * Process a configuration declaration.
    */
   private processConfiguration(config: ConfigurationDeclaration): void {
+    const { startLine, startCol, file } = config.sourceSpan;
+    const first = this.configurations[0];
+    if (
+      config.name !== "" &&
+      this.configurations.some(
+        (c) => c.name.toUpperCase() === config.name.toUpperCase(),
+      )
+    ) {
+      this.addError(
+        `Duplicate CONFIGURATION '${config.name}'`,
+        startLine,
+        startCol,
+        file,
+      );
+    } else if (first !== undefined) {
+      this.addWarning(
+        `CONFIGURATION '${config.name}' is compiled, but its program instances are not in the debug table nor in the program --build makes: these take the first CONFIGURATION, '${first.name}'`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
     const globalVars: ProjectVarDeclaration[] = [];
 
     // Collect VAR_GLOBAL declarations
@@ -990,12 +1032,36 @@ export class ProjectModelBuilder {
       resources.push(this.processResource(resource, config.name));
     }
     this.checkResourceGlobals(config);
+    this.qualifyInstances(resources);
 
     this.configurations.push({
       name: config.name,
       globalVars,
       resources,
     });
+  }
+
+  /** Give the program instances that share a name across RESOURCEs their own C++ members. */
+  private qualifyInstances(resources: readonly ResourceDecl[]): void {
+    const instances = resources.flatMap((resource) =>
+      resource.tasks.flatMap((task) =>
+        task.programInstances.map((instance) => ({ resource, instance })),
+      ),
+    );
+    const count = new Map<string, number>();
+    for (const { instance } of instances) {
+      const key = instance.instanceName.toUpperCase();
+      count.set(key, (count.get(key) ?? 0) + 1);
+    }
+    const members = new Set(count.keys());
+    for (const { resource, instance } of instances) {
+      const name = instance.instanceName;
+      if ((count.get(name.toUpperCase()) ?? 0) < 2) continue;
+      let member = `${resource.name}__${name}`;
+      while (members.has(member.toUpperCase())) member += "_";
+      members.add(member.toUpperCase());
+      instance.qualified = { member, path: `${resource.name}.${name}` };
+    }
   }
 
   /** The unit being built, for the function blocks an instance reaches. */
@@ -1210,7 +1276,19 @@ export class ProjectModelBuilder {
     }
 
     // Then, assign program instances to tasks
+    const instanceNames = new Set<string>();
     for (const instance of resource.programInstances) {
+      const key = instance.instanceName.toUpperCase();
+      if (key !== "" && instanceNames.has(key)) {
+        this.addError(
+          `Duplicate program instance '${instance.instanceName}' in RESOURCE '${resource.name}'`,
+          instance.sourceSpan.startLine,
+          instance.sourceSpan.startCol,
+          instance.sourceSpan.file,
+        );
+        continue;
+      }
+      instanceNames.add(key);
       const instanceDecl = this.processProgramInstance(instance, configName);
 
       // Validate program type exists (a name the parser could not read is refused already)
@@ -1240,11 +1318,13 @@ export class ProjectModelBuilder {
           );
         }
       } else {
-        // Program instance without task - add to first task or create warning
+        // Program instance without task: the first task runs it, or a default one
         const firstTask = tasks[0];
-        if (firstTask !== undefined) {
+        if (firstTask === undefined) {
+          tasks.push({ ...DEFAULT_TASK, programInstances: [instanceDecl] });
+        } else {
           firstTask.programInstances.push(instanceDecl);
-          if (instance.instanceName !== "") {
+          if (resource.tasks.length > 0 && instance.instanceName !== "") {
             this.addWarning(
               `Program instance '${instance.instanceName}' has no task assignment, assigned to '${firstTask.name}'`,
               instance.sourceSpan.startLine,
@@ -1751,12 +1831,18 @@ export class ProjectModelBuilder {
   /**
    * Add a warning message.
    */
-  private addWarning(message: string, line: number, column: number): void {
+  private addWarning(
+    message: string,
+    line: number,
+    column: number,
+    file?: string,
+  ): void {
     this.warnings.push({
       message,
       line,
       column,
       severity: "warning",
+      ...(file !== undefined ? { file } : {}),
     });
   }
 }
