@@ -442,3 +442,62 @@ TYPE D : LREAL := K; DM : LREAL := KM; DB : LREAL := KB; DS : LREAL := KS; DH : 
     expect(run(TYPES + SOURCE)).toBe(EXPECTED);
   });
 });
+
+describe("the debug table of a program with large ARRAYs", () => {
+  const configuration = (
+    globals: string,
+    externals: string,
+    vars = "x : INT;",
+  ): string =>
+    `CONFIGURATION C ${globals}
+RESOURCE R1 ON PLC TASK t(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM P1 WITH t : Main; END_RESOURCE END_CONFIGURATION
+TYPE Pair : STRUCT a : INT; b : BOOL; END_STRUCT; Row : ARRAY[0..999] OF Pair; Ptr : STRUCT p : REF_TO INT; END_STRUCT; END_TYPE
+PROGRAM Main ${externals} VAR ${vars} END_VAR ; END_PROGRAM`;
+  const paths = (result: ReturnType<typeof compile>): string[] =>
+    (result.debugMap?.leaves ?? []).map((l) => l.path);
+  const messages = (result: ReturnType<typeof compile>): string[] =>
+    result.warnings.map((w) => w.message);
+
+  it("leaves out an ARRAY of more than 250000 values, with a warning", () => {
+    const result = compile(
+      configuration(
+        "VAR_GLOBAL big : ARRAY[1..100000000] OF BYTE; ok : INT; END_VAR",
+        "",
+        "rows : ARRAY[1..200, 1..2] OF Row; few : ARRAY[1..2, 0..1] OF Pair; refs : ARRAY[1..100000000] OF Ptr;",
+      ),
+    );
+    expect(result.errors).toEqual([]);
+    expect(paths(result)).toEqual([
+      "OK",
+      ...["[1][0]", "[1][1]", "[2][0]", "[2][1]"].flatMap((i) => [
+        `P1.FEW${i}.A`,
+        `P1.FEW${i}.B`,
+      ]),
+    ]);
+    const limit = "an ARRAY lists for the debugger.";
+    const told = messages(result);
+    expect(told).toHaveLength(3);
+    expect(told[0]).toMatch(/^big is not debuggable: /i);
+    expect(told[0]).toContain(
+      `its 100000000 values are more than the 250000 ${limit}`,
+    );
+    expect(told[1]).toContain(
+      `its 800000 values are more than the 250000 ${limit}`,
+    );
+    expect(told[2]).toMatch(/refs\[\*\]\.p is not debuggable: a REF_TO/i);
+  }, 30_000);
+
+  it("says that a RETAIN ARRAY past the table is not kept", () => {
+    const result = compile(
+      configuration(
+        "VAR_GLOBAL RETAIN big : ARRAY[1..3000000] OF BYTE; kept : INT; END_VAR",
+        "",
+      ),
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.debugMap?.retainVars?.map((v) => v.path)).toEqual(["KEPT"]);
+    expect(messages(result).join("\n")).toContain(
+      "its 3000000 values do not fit the debug table, which holds 2040000. RETAIN does not keep it.",
+    );
+  }, 30_000);
+});
