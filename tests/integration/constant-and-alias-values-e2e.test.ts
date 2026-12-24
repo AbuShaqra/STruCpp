@@ -226,4 +226,47 @@ END_PROGRAM`;
     ]);
     expect(check(source, IEC3).messages).toContain("Cannot assign INT to CO");
   });
+
+  it("warns that a constant past LINT wraps beside a signed operand, and takes it beside an unsigned one", () => {
+    const wraps = (value: string, options: Options = {}) =>
+      check(
+        `PROGRAM Main VAR l : LINT; i : INT; u : UINT; ul : ULINT; r : LREAL; b : BOOL; END_VAR b := ${value} > 0; END_PROGRAM`,
+        options,
+      ).warned;
+    const K = "9223372036854775808";
+    const warning = `The constant expression is ${K}, outside LINT (-9223372036854775808..9223372036854775807): it wraps`;
+    for (const value of [
+      `MAX(l, ${K})`,
+      `MIN(${K}, l)`,
+      `LIMIT(0, l, ${K})`,
+      `MAX(i, ${K})`,
+      `ADD(l, ${K})`,
+      `SUB(l, ${K})`,
+      `MUL(l, (9223372036854775807 + 1))`,
+      `(l + ${K})`,
+      `(l - ${K})`,
+      `(l * ${K})`,
+    ]) {
+      for (const options of [{}, IEC3, STRICT]) {
+        expect(wraps(value, options), value).toEqual([warning]);
+      }
+    }
+    for (const value of [
+      "MAX(l, 9223372036854775807)",
+      "MAX(l, 16#8000000000000000)",
+      `MAX(u, ${K})`,
+      `MAX(ul, ${K})`,
+      `MAX(r, ${K})`,
+      `(ul + ${K})`,
+    ]) {
+      expect(wraps(value), value).toEqual([]);
+    }
+    expect(
+      run(
+        `PROGRAM Main VAR u : UINT := 5; i : INT := 5; a : ULINT; b : ULINT; c : LINT; END_VAR
+a := MIN(u, ${K}); b := MAX(u, ${K}); c := MIN(i, ${K}); END_PROGRAM`,
+        ["a", "b", "c"],
+      ),
+    ).toEqual(["5", K, `-${K}`]);
+  });
 });

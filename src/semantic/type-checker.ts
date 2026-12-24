@@ -9812,6 +9812,9 @@ export class TypeChecker {
         );
       }
     }
+    if (["+", "-", "*"].includes(expr.operator)) {
+      this.warnConstantWrapsInLint([expr.left, expr.right]);
+    }
     delete expr.addressArithmetic;
     delete expr.xwordNumberBalance;
     if (
@@ -17013,6 +17016,7 @@ export class TypeChecker {
     this.checkMixedSignSelection(expr);
     this.markUnsignedAbs(expr);
     this.checkMixedSignCompareCall(expr);
+    this.checkLintConstantCall(expr);
 
     // SEL / MUX of values of one enumeration yield that enumeration.
     const selected = this.selectionEnumResult(expr);
@@ -45535,6 +45539,40 @@ export class TypeChecker {
         this.addWarning(message, at.startLine, at.startCol, at.file);
       }
       return;
+    }
+  }
+
+  /** MAX, MIN, LIMIT, ADD, SUB, MUL, DIV or MOD with a signed input: a constant no LINT holds wraps. */
+  private checkLintConstantCall(expr: FunctionCallExpression): void {
+    const upper = expr.functionName.toUpperCase();
+    if (
+      !["MAX", "MIN", "LIMIT", "ADD", "SUB", "MUL", "DIV", "MOD"].includes(
+        upper,
+      ) ||
+      expr.instance ||
+      this.findUserFunction(upper) ||
+      this.ownMethod(upper)
+    ) {
+      return;
+    }
+    this.warnConstantWrapsInLint(
+      stripEnEno([...expr.arguments])
+        .filter((a) => !a.isOutput)
+        .map((a) => a.value),
+    );
+  }
+
+  /** The wrap warning for each constant of `operands` past LINT beside a signed one, which it is computed with as a LINT. */
+  private warnConstantWrapsInLint(operands: readonly Expression[]): void {
+    for (const at of operands) {
+      if (this.wrapWarned.has(at)) continue;
+      const found = operands
+        .filter((other) => other !== at)
+        .map((other) => this.constantPastLint(at, other))
+        .find((f) => f?.at === at);
+      if (found !== undefined && this.warnOverflowAt(at, found.value, "LINT")) {
+        this.wrapWarned.add(at);
+      }
     }
   }
 

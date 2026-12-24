@@ -23062,7 +23062,11 @@ export class CodeGenerator {
       const [tMin, tMax] = INTEGER_RANGES[t]!;
       return tMin <= min && tMax >= max && value >= tMin && value <= tMax;
     };
-    return ["DINT", "LINT"].find(holds) ?? dominant;
+    // A constant past LINT beside a signed type wraps as a LINT
+    return (
+      ["DINT", "LINT", "ULINT"].find(holds) ??
+      (SIGNED_INTEGER_NAMES.has(dominant) ? "LINT" : dominant)
+    );
   }
 
   /** Returns true if expr is a bare literal (no typePrefix), possibly negated */
