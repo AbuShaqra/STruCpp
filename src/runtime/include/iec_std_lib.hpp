@@ -1819,6 +1819,23 @@ inline IECWString<254> TO_WSTRING(const IEC_WCHAR& c) noexcept { return TO_WSTRI
 // a STRING's first character the WCHAR and a WSTRING's first unit the CHAR.
 inline IECWString<254> TO_WSTRING(CHAR_t c) noexcept { return TO_WSTRING(TO_WCHAR(c).get()); }
 inline IECWString<254> TO_WSTRING(const IEC_CHAR& c) noexcept { return TO_WSTRING(c.get()); }
+
+// A number, bit string or BOOL is the wide form of its STRING text.
+template<typename T,
+    std::enable_if_t<std::is_arithmetic<decltype(iec_unwrap(std::declval<T>()))>::value
+                  && !std::is_same<decltype(iec_unwrap(std::declval<T>())), CHAR_t>::value
+                  && !std::is_same<decltype(iec_unwrap(std::declval<T>())), WCHAR_t>::value, int> = 0>
+inline IECWString<254> TO_WSTRING(T v) noexcept { return STRING_TO_WSTRING(TO_STRING(v)); }
+
+// WSTRING to WSTRING keeps the text, however long the source is declared.
+template<size_t N>
+inline IECWString<(N > 254 ? N : 254)> TO_WSTRING(const IECWString<N>& s) noexcept {
+    return IECWString<(N > 254 ? N : 254)>(s);
+}
+template<size_t N>
+inline IECWString<(N > 254 ? N : 254)> TO_WSTRING(const IECWStringVar<N>& s) noexcept {
+    return TO_WSTRING(s.get());
+}
 inline IECString<254> TO_STRING(WCHAR_t c) noexcept { return TO_STRING(TO_CHAR(c).get()); }
 inline IECString<254> TO_STRING(const IEC_WCHAR& c) noexcept { return TO_STRING(c.get()); }
 template<size_t N> inline IEC_WCHAR TO_WCHAR(const IECString<N>& s) noexcept {
@@ -1834,6 +1851,32 @@ inline IEC_CHAR TO_CHAR(const char* s) noexcept { return IEC_CHAR(s[0]); }
 inline IEC_CHAR TO_CHAR(const char16_t* s) noexcept { return TO_CHAR(static_cast<WCHAR_t>(s[0])); }
 inline IEC_WCHAR TO_WCHAR(const char* s) noexcept { return TO_WCHAR(static_cast<CHAR_t>(s[0])); }
 inline IEC_WCHAR TO_WCHAR(const char16_t* s) noexcept { return IEC_WCHAR(static_cast<WCHAR_t>(s[0])); }
+
+// A WSTRING to a duration, date or time parses as its STRING text does.
+template<size_t N> inline IEC_TIME TO_TIME(const IECWString<N>& s) noexcept { return TO_TIME(WSTRING_TO_STRING(s)); }
+template<size_t N> inline IEC_TIME TO_TIME(const IECWStringVar<N>& s) noexcept { return TO_TIME(s.get()); }
+inline IEC_TIME TO_TIME(const char16_t* s) noexcept { return TO_TIME(WSTRING_TO_STRING(IECWString<254>(s))); }
+template<size_t N> inline IEC_LTIME TO_LTIME(const IECWString<N>& s) noexcept { return TO_LTIME(WSTRING_TO_STRING(s)); }
+template<size_t N> inline IEC_LTIME TO_LTIME(const IECWStringVar<N>& s) noexcept { return TO_LTIME(s.get()); }
+inline IEC_LTIME TO_LTIME(const char16_t* s) noexcept { return TO_LTIME(WSTRING_TO_STRING(IECWString<254>(s))); }
+template<size_t N> inline IEC_DATE TO_DATE(const IECWString<N>& s) noexcept { return TO_DATE(WSTRING_TO_STRING(s)); }
+template<size_t N> inline IEC_DATE TO_DATE(const IECWStringVar<N>& s) noexcept { return TO_DATE(s.get()); }
+inline IEC_DATE TO_DATE(const char16_t* s) noexcept { return TO_DATE(WSTRING_TO_STRING(IECWString<254>(s))); }
+template<size_t N> inline IEC_LDATE TO_LDATE(const IECWString<N>& s) noexcept { return TO_LDATE(WSTRING_TO_STRING(s)); }
+template<size_t N> inline IEC_LDATE TO_LDATE(const IECWStringVar<N>& s) noexcept { return TO_LDATE(s.get()); }
+inline IEC_LDATE TO_LDATE(const char16_t* s) noexcept { return TO_LDATE(WSTRING_TO_STRING(IECWString<254>(s))); }
+template<size_t N> inline IEC_TOD TO_TOD(const IECWString<N>& s) noexcept { return TO_TOD(WSTRING_TO_STRING(s)); }
+template<size_t N> inline IEC_TOD TO_TOD(const IECWStringVar<N>& s) noexcept { return TO_TOD(s.get()); }
+inline IEC_TOD TO_TOD(const char16_t* s) noexcept { return TO_TOD(WSTRING_TO_STRING(IECWString<254>(s))); }
+template<size_t N> inline IEC_LTOD TO_LTOD(const IECWString<N>& s) noexcept { return TO_LTOD(WSTRING_TO_STRING(s)); }
+template<size_t N> inline IEC_LTOD TO_LTOD(const IECWStringVar<N>& s) noexcept { return TO_LTOD(s.get()); }
+inline IEC_LTOD TO_LTOD(const char16_t* s) noexcept { return TO_LTOD(WSTRING_TO_STRING(IECWString<254>(s))); }
+template<size_t N> inline IEC_DT TO_DT(const IECWString<N>& s) noexcept { return TO_DT(WSTRING_TO_STRING(s)); }
+template<size_t N> inline IEC_DT TO_DT(const IECWStringVar<N>& s) noexcept { return TO_DT(s.get()); }
+inline IEC_DT TO_DT(const char16_t* s) noexcept { return TO_DT(WSTRING_TO_STRING(IECWString<254>(s))); }
+template<size_t N> inline IEC_LDT TO_LDT(const IECWString<N>& s) noexcept { return TO_LDT(WSTRING_TO_STRING(s)); }
+template<size_t N> inline IEC_LDT TO_LDT(const IECWStringVar<N>& s) noexcept { return TO_LDT(s.get()); }
+inline IEC_LDT TO_LDT(const char16_t* s) noexcept { return TO_LDT(WSTRING_TO_STRING(IECWString<254>(s))); }
 
 // =============================================================================
 // WSTRING → Numeric Conversions
