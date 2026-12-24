@@ -17615,6 +17615,14 @@ export class TypeChecker {
   ): IECType | undefined {
     delete expr.argumentsAsReal;
     if (args.length !== 2 || args.some((a) => a.isOutput)) return undefined;
+    // A library's ATAN2 is an overload that may take them
+    if (
+      this.symbolTables
+        .libraryFunctionsNamed("ATAN2")
+        .some((fn) => fn.libraryName !== STD_FUNCTIONS_LIBRARY)
+    ) {
+      return undefined;
+    }
     let real: "REAL" | "LREAL" | undefined;
     let integers = 0;
     for (const { value } of args) {
@@ -50399,11 +50407,22 @@ export class TypeChecker {
     const from = conv ? this.elementaryTypes[conv.fromType] : undefined;
     const arg = stripEnEno(expr.arguments)[0];
     if (from === undefined || arg === undefined) return;
-    // A pointer is an address, whatever it points to: checkAddressConversion
+    // A pointer is an address, whatever it points to, and refused as ADR(x) is
+    const input = canonicalElementaryName(conv!.fromType);
+    const pointee = arg.value.resolvedType;
     if (
-      INTEGER_STORAGE[canonicalElementaryName(conv!.fromType)] !== undefined &&
+      INTEGER_STORAGE[input] !== undefined &&
+      pointee?.typeKind === "elementary" &&
+      (pointee as ElementaryType).name !== "__XWORD" &&
       this.yieldsAddress(arg.value, scope)
     ) {
+      const own = this.aliasBase((pointee as ElementaryType).name);
+      if (canonicalElementaryName(own) !== input && !truncatesAddress(input)) {
+        this.addStrictError(
+          strictConversionMessage("__XWORD", input),
+          arg.value,
+        );
+      }
       return;
     }
     if (this.checkStrictConversion(from, arg.value)) return;

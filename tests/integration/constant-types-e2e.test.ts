@@ -242,7 +242,13 @@ END_PROGRAM`;
 
   it.skipIf(!hasGpp)("take the address, whatever it points to", () => {
     expect(run(SOURCE, names)).toBe("1 1 1 1 1 1");
-    expect(run(SOURCE, names, { strict: true })).toBe("1 1 1 1 1 1");
+    // As ADR(x) is under --strict; TO_ULINT takes an address
+    expect(check(SOURCE, { strict: true }).errors).toEqual(
+      ["LWORD", "LWORD", "ULINT", "LWORD", "LWORD"].map(
+        (t) =>
+          `Implicit conversion from __XWORD to ${t} is not allowed; use TO_${t}`,
+      ),
+    );
   });
 
   it("still refuse the value it points to", () => {
