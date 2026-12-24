@@ -51,6 +51,8 @@ export interface TypedNode extends ASTNode {
   realIntoInteger?: true;
   /** Set by the type checker on a REAL stored in an alias or subrange of this integer type, which C++ holds without a wrapper. */
   realStoredAs?: string;
+  /** Set by the type checker on a TIME, DATE, TOD or DT stored in an alias of its long form, which C++ holds without a wrapper. */
+  storedInLongForm?: true;
   /** Resolved type after type checking */
   resolvedType?: IECType;
   /** Set by the analyzer on an initial value that is a constant inside its variable's subrange. */

@@ -6043,7 +6043,7 @@ export class TypeChecker {
       return;
     }
     this.elementExpressions.add(value);
-    this.markRealStore(targetName, type, value, false);
+    this.markUnwrappedStore(targetName, type, value, false);
     this.ltimeStores.add(value);
     this.validateAssignment(
       target,
@@ -6152,7 +6152,7 @@ export class TypeChecker {
     if (vName === undefined) return;
     const v = canonicalElementaryName(this.elementaryAliasName(vName));
     if (v === t || this.elementaryTypes[v] === undefined) return;
-    this.markRealStore(targetName, this.elementaryTypes[v], value, false);
+    this.markUnwrappedStore(targetName, this.elementaryTypes[v], value, false);
     if (this.refuseSignedElement(t, v, value)) return;
     const tKind = strictKind(t);
     const vKind = strictKind(v);
@@ -25405,6 +25405,15 @@ export class TypeChecker {
       : undefined;
   }
 
+  /** The type of the PROPERTY whose GET or SET body stores to its own name, else undefined. */
+  private ownPropertyType(target: Expression): TypeReference | undefined {
+    return this.currentPropertyName !== undefined &&
+      this.isBareName(target) &&
+      target.name.toUpperCase() === this.currentPropertyName
+      ? this.currentPropertyType
+      : undefined;
+  }
+
   /**
    * `ADR(x)` for an integer narrower than an address anywhere in an initial
    * value: the value itself, an array literal element, a structure
@@ -30146,9 +30155,10 @@ export class TypeChecker {
   /**
    * A REAL into an alias or subrange of an integer or bit string: C++ holds
    * it without the wrapper that truncates and saturates, so the value itself
-   * is converted. A store checked against a subrange does it there.
+   * is converted. A store checked against a subrange does it there. So is a
+   * TIME, DATE, TOD or DT into an alias of its long form.
    */
-  private markRealStore(
+  private markUnwrappedStore(
     name: string | undefined,
     valueType: IECType | undefined,
     value: Expression,
@@ -30159,6 +30169,14 @@ export class TypeChecker {
       valueType?.typeKind !== "elementary" ||
       this.elementaryTypes[name.toUpperCase()] !== undefined
     ) {
+      return;
+    }
+    const short = canonicalElementaryName(
+      this.aliasBase((valueType as ElementaryType).name),
+    );
+    const long = canonicalElementaryName(this.aliasBase(name));
+    if (LONG_TEMPORAL_OF[short] === long) {
+      value.storedInLongForm = true;
       return;
     }
     if (
@@ -30201,8 +30219,9 @@ export class TypeChecker {
       valueType = value.resolvedType;
     }
     if (argument === undefined) {
-      this.markRealStore(
+      this.markUnwrappedStore(
         this.resultTargetType(target)?.name ??
+          this.ownPropertyType(target)?.name ??
           (targetType?.typeKind === "elementary"
             ? (targetType as ElementaryType).name
             : undefined),
@@ -30288,6 +30307,16 @@ export class TypeChecker {
     if (!targetType || !valueType) return;
     targetType = this.referencedObjectType(targetType);
     valueType = this.referencedObjectType(valueType);
+    // Its integer constants adapt to the target; each is checked above
+    if (
+      this.selectedInputs(value).length > 0 &&
+      this.untypedConstantKind(value) === "INT" &&
+      (["ANY_NUM", "ANY_BIT"] as const).some((group) =>
+        _isTypeInCategory(this.elementaryAliasBase(targetType!), group),
+      )
+    ) {
+      return;
+    }
     // A POINTER TO takes any other, whatever they point to
     const pointerScope = this.lastResolvedScope;
     if (
@@ -44843,10 +44872,14 @@ export class TypeChecker {
     ) {
       return this.elementaryTypes.BOOL;
     }
-    // Other constants only: left generic, they take their type from the use.
+    // Constants only: a number's type, which adapts to its use as MAX(1, 2) does
+    if (typed.length === 0) {
+      const kinds = values.map((a) => this.untypedConstantKind(a.value));
+      if (kinds.length === 0 || kinds.includes("BOOL")) return undefined;
+      return this.elementaryTypes[kinds.includes("REAL") ? "REAL" : "INT"];
+    }
     const candidates = typed;
-    const first = candidates[0];
-    if (first === undefined) return undefined;
+    const first = candidates[0]!;
     const name = typeNameUtil(first).toUpperCase();
     if (candidates.every((t) => typeNameUtil(t).toUpperCase() === name)) {
       return first;
@@ -48408,7 +48441,7 @@ export class TypeChecker {
         break;
       }
       case "FunctionCallExpression": {
-        const args = this.strictGenericArgs(expr);
+        const args = this.selectionInputs(expr) ?? this.strictGenericArgs(expr);
         if (!args || args.length === 0) {
           result = undefined;
           break;
@@ -48423,6 +48456,22 @@ export class TypeChecker {
     }
     this.untypedKindCache.set(expr, result ?? null);
     return result;
+  }
+
+  /** The inputs a standard SEL, MUX or LIMIT may return; undefined for any other call. */
+  private selectionInputs(
+    expr: FunctionCallExpression,
+  ): Expression[] | undefined {
+    const name = expr.functionName.toUpperCase();
+    if (
+      !["SEL", "MUX", "LIMIT"].includes(name) ||
+      this.findUserFunction(expr.functionName) ||
+      this.ownMethod(expr.functionName)
+    ) {
+      return undefined;
+    }
+    const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    return (name === "LIMIT" ? args : selectedInputs(args)).map((a) => a.value);
   }
 
   /**
@@ -49714,7 +49763,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (this.refuseSubrangeTemporalArgument(typeName, value)) return;
-    this.markRealStore(typeName, value.resolvedType, value, true);
+    this.markUnwrappedStore(typeName, value.resolvedType, value, true);
     const base = canonicalElementaryName(this.aliasBase(typeName));
     const target = this.elementaryTypes[base];
     if (target === undefined || this.isUserTypeOfEd3Name(base)) return;

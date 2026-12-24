@@ -2178,6 +2178,13 @@ inline T MOD(T a, T b) noexcept {
 template<typename T, typename V>
 constexpr T iec_real_store(const V& value) noexcept { return detail::iec_store_as<T>(iec_unwrap(value)); }
 
+/** A TIME, DATE, TOD or DT stored in a long form C++ holds without its wrapper (a TYPE alias). */
+template<typename V>
+constexpr int64_t iec_long_store(const V& value) noexcept {
+    if constexpr (is_temporal32<iec_underlying_type_t<V>>::value) return iec_long_value(iec_unwrap(value));
+    else return static_cast<int64_t>(iec_unwrap(value));
+}
+
 /**
  * A store into a subrange variable: the value, or a run-time fault naming the
  * variable, the value and the range when it is outside `lo..hi`.
