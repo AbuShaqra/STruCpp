@@ -664,6 +664,7 @@ export type AccessType = Pick<TypeReference, "name" | "referenceKind"> &
       | "maxLength"
       | "elementMaxLength"
       | "anyConstraint"
+      | "resultRefersTo"
     >
   >;
 

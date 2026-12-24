@@ -73,6 +73,7 @@ import type {
   CompilationUnit,
   EnumType,
   TestFile,
+  CallResultAccessExpression,
   FunctionCallExpression,
   FunctionBlockDeclaration,
   InterfaceDeclaration,
@@ -210,7 +211,7 @@ import {
   libraryGlobalsFbInitName,
   symbolTableFbInitLookup,
 } from "./semantic/fb-init.js";
-import { walkAST } from "./ast-utils.js";
+import { namedBitConstant, walkAST } from "./ast-utils.js";
 import {
   buildLibraryTypeDefinition,
   dedupeStlibArchives,
@@ -783,6 +784,13 @@ function shakeLibraryChunks(
     }
     return names;
   };
+  const addNamedBit = (
+    access: VariableExpression | CallResultAccessExpression,
+    localVars: ReadonlySet<string>,
+  ): void => {
+    const upper = namedBitConstant(access)?.toUpperCase();
+    if (upper !== undefined && !localVars.has(upper)) variableNames.add(upper);
+  };
   const visit = (node: ASTNode, localVars: ReadonlySet<string>): void => {
     switch (node.kind) {
       case "FunctionCallExpression": {
@@ -850,8 +858,12 @@ function shakeLibraryChunks(
         }
         // `SIZEOF(T)` of a library type needs its class
         if (ve.namesType === true) typeNames.add(ve.name.toUpperCase());
+        addNamedBit(ve, localVars);
         break;
       }
+      case "CallResultAccessExpression":
+        addNamedBit(node as CallResultAccessExpression, localVars);
+        break;
       case "TypeReference": {
         const tr = node as TypeReference;
         typeNames.add(tr.name.toUpperCase());

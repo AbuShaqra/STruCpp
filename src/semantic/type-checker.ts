@@ -45,6 +45,7 @@ import {
   arrayTypeDefaults,
   completeStoredList,
 } from "../frontend/type-defaults.js";
+import { markReturnedInstances, OWN_INSTANCE } from "./returned-instances.js";
 import {
   isRuntimeCallable,
   RUNTIME_TEXT_HELPERS,
@@ -669,6 +670,16 @@ function bareName(e: Expression): string | undefined {
     (e.accessChain?.length ?? 0) === 0
     ? e.name.toUpperCase()
     : undefined;
+}
+
+/** Whether the access path selects an element. */
+function hasElementStep(
+  e: VariableExpression | CallResultAccessExpression,
+): boolean {
+  return (
+    (e.kind === "VariableExpression" && e.subscripts.length > 0) ||
+    e.accessChain?.some((step) => step.kind === "subscript") === true
+  );
 }
 
 /** `body` assigns (or captures an output into) `name` or a part of it, not through a dereference. */
@@ -1990,6 +2001,9 @@ export class TypeChecker {
     }
     for (const block of varBlocks) this.collectInitialValues(block);
     this.checkTestDeclarations(varBlocks, scope);
+    for (const { declarations } of varBlocks) {
+      for (const decl of declarations) this.classifyInitializer(decl, scope);
+    }
     this.checkStatements(body as Statement[], scope);
     const reported = new Set<string>();
     for (const root of nodes) {
@@ -2829,6 +2843,7 @@ export class TypeChecker {
     this.addressStoresReported.clear();
     this.misalignedReported.clear();
     this.ast = ast;
+    this.markReturnedInstances(ast);
     this.collectWriteTargets([ast]);
     this.warnEnumNameClashes(ast);
     this.walkScopes(ast, (node, scope) => this.settleStorageNames(node, scope));
@@ -3921,7 +3936,8 @@ export class TypeChecker {
    * A block's PROPERTY `member` without the accessor `expr` runs: SET for
    * `P REF= x`, GET for a read, a step to a member, and a value stored in a
    * REFERENCE TO property. A value stored in another one is checked elsewhere,
-   * except one of a returned block (`f.Me().V := 4`), which runs SET too.
+   * except one of a returned block (`f.Me().V := 4`) or of an element
+   * (`arr[0].V := 4`), which runs SET too.
    */
   private refuseMissingAccessor(
     typeName: string,
@@ -3940,11 +3956,24 @@ export class TypeChecker {
       written &&
       !reference &&
       expr.kind === "VariableExpression" &&
-      !this.testBody
+      !this.testBody &&
+      !hasElementStep(expr)
     ) {
       return;
     }
     if (isLast && !reference && this.setResetReads.has(expr)) return;
+    // `fb.P.4 := b` reads the value, sets the bit and stores the value
+    if (
+      !isLast &&
+      !reference &&
+      (this.testBody || hasElementStep(expr)) &&
+      this.writeTargets.has(expr) &&
+      this.selectsBitOf(expr, member) &&
+      !this.hasAccessor(typeName, member, "setter")
+    ) {
+      this.reportMissingAccessor(typeName, prop.name, expr, "SET");
+      return;
+    }
     const rebinds = written && (!reference || this.rebindTargets.has(expr));
     if (this.hasAccessor(typeName, member, rebinds ? "setter" : "getter")) {
       if (rebinds && expr.kind === "CallResultAccessExpression") {
@@ -3953,16 +3982,48 @@ export class TypeChecker {
       }
       return;
     }
+    this.reportMissingAccessor(
+      typeName,
+      prop.name,
+      expr,
+      rebinds ? "SET" : "GET",
+    );
+  }
+
+  /** Whether the last step of `expr` is a bit of `member`, the step before it. */
+  private selectsBitOf(
+    expr: VariableExpression | CallResultAccessExpression,
+    member: string,
+  ): boolean {
+    const steps: readonly AccessStep[] =
+      expr.accessChain ??
+      (expr.kind === "VariableExpression"
+        ? expr.fieldAccess.map((name) => ({ kind: "field", name }))
+        : []);
+    const [before, last] = steps.slice(-2);
+    return (
+      last?.kind === "field" &&
+      (/^\d+$/.test(last.name) || expr.namedBitIndex === true) &&
+      before?.kind === "field" &&
+      before.name.toUpperCase() === member.toUpperCase()
+    );
+  }
+
+  private reportMissingAccessor(
+    typeName: string,
+    member: string,
+    expr: Expression,
+    accessor: "GET" | "SET",
+  ): void {
     const span = expr.sourceSpan;
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:accessor:${member.toUpperCase()}`;
     if (this.unknownMemberReported.has(key)) return;
     this.unknownMemberReported.add(key);
     const itf = this.interfaceNamed(typeName);
-    const accessor = rebinds ? "SET accessor" : "GET accessor";
     this.addError(
       itf !== undefined
-        ? `Property '${prop.name}' of INTERFACE '${itf.name}' has no ${accessor}; it cannot be ${rebinds ? "written" : "read"} through the interface.`
-        : `Property '${prop.name}' of '${typeName.toUpperCase()}' has no ${accessor}`,
+        ? `Property '${member}' of INTERFACE '${itf.name}' has no ${accessor} accessor; it cannot be ${accessor === "SET" ? "written" : "read"} through the interface.`
+        : `Property '${member}' of '${typeName.toUpperCase()}' has no ${accessor} accessor`,
       span.startLine,
       span.startCol,
       span.file,
@@ -5530,7 +5591,7 @@ export class TypeChecker {
   private libraryInOutLengthWarned = new WeakSet<Expression>();
 
   /** The array levels of each value an ARRAY initializer gives for an element; absent when not known. */
-  readonly initializerLevels = new WeakMap<Expression, number>();
+  initializerLevels = new WeakMap<Expression, number>();
 
   /** The unit whose types initializedMemberType and classifyInitializers read, before check(). */
   useUnit(ast: CompilationUnit): void {
@@ -5865,8 +5926,7 @@ export class TypeChecker {
         this.findUserFunction(name) !== undefined ||
         this.symbolTables.lookupFunction(name) !== undefined ||
         this.stdRegistry?.isStandardFunction(name) === true ||
-        // The list also holds template parameters of the headers (R, T), no functions
-        (name.length > 2 && isRuntimeCallable(name.toUpperCase())) ||
+        isRuntimeCallable(name.toUpperCase()) ||
         TABLE35_FUNCTIONS.has(name.toUpperCase()) ||
         // A system operator's name has its own message
         vendorOperatorNamed(name.toUpperCase()) !== undefined)
@@ -16971,6 +17031,7 @@ export class TypeChecker {
     this.validateReferenceArguments(expr, scope);
     this.checkOutputBindings(expr, scope);
     this.refuseConstantProgramInputs(expr, scope);
+    this.refuseMissingProgramCallee(expr, scope);
     this.checkDottedMethodCall(expr, scope);
     this.checkMethodCallArgumentNames(expr, scope);
     this.checkFunctionCallArgumentNames(expr, scope);
@@ -16999,6 +17060,7 @@ export class TypeChecker {
       expr.arguments,
       binding,
     );
+    this.refuseEndedArguments(expr, binding, scope);
     this.validateInterfaceArguments(
       inputs ?? this.argumentInputs(expr, scope),
       expr.arguments,
@@ -17548,6 +17610,7 @@ export class TypeChecker {
         scope,
       );
       this.adaptCharArguments(chainInputs, expr.arguments, chainBinding);
+      this.refuseEndedArguments(expr, chainBinding, scope);
       this.validateInterfaceArguments(
         chainInputs,
         expr.arguments,
@@ -17656,6 +17719,7 @@ export class TypeChecker {
       expr.arguments,
       methodBinding,
     );
+    this.refuseEndedArguments(expr, methodBinding, scope);
     this.validateInterfaceArguments(
       methodInputs,
       expr.arguments,
@@ -31205,6 +31269,13 @@ export class TypeChecker {
       this.checkInterfaceZero(target, value);
       return;
     }
+    if (
+      this.lastResolvedScope !== undefined &&
+      this.refersToEndedInstance(value, this.lastResolvedScope)
+    ) {
+      this.refuseEndedInstance(value);
+      return;
+    }
     // `i := c.P`: binding a CONSTANT instance's interface property
     if (value.kind === "VariableExpression" && this.lastResolvedScope) {
       this.refuseConstantInterfaceProperty(value, this.lastResolvedScope);
@@ -31981,10 +32052,10 @@ export class TypeChecker {
     }
     if (leftName === undefined || rightName === undefined) return;
     const isUnion = this.isUnionStorageType(leftName);
+    // Two types have no comparison in any dialect
     if (
-      hasFeature(this.features, FEATURES.struct_compare) &&
       this.aliasTarget(leftName).toUpperCase() !==
-        this.aliasTarget(rightName).toUpperCase()
+      this.aliasTarget(rightName).toUpperCase()
     ) {
       this.addError(
         `${expr.operator} cannot compare ${leftName.toUpperCase()} with ${rightName.toUpperCase()}: they are different STRUCT types; compare their members`,
@@ -38590,6 +38661,139 @@ export class TypeChecker {
     });
   }
 
+  /** Records what the interface results of the unit's FUNCTIONs and METHODs may refer to. */
+  private markReturnedInstances(ast: CompilationUnit): void {
+    markReturnedInstances(ast, {
+      isInterface: (type) => this.isInterfaceDeclType(type),
+      isBlock: (type) =>
+        (type.referenceKind ?? "none") === "none" &&
+        type.arrayDimensions === undefined &&
+        this.isFbTypeName(this.aliasBase(type.name)),
+      libraryFunction: (name) => {
+        const fn = this.symbolTables.lookupFunction(name);
+        return fn?.libraryName === undefined
+          ? undefined
+          : {
+              result: fn.declaration.returnType,
+              parameters: fn.parameters.map((p) => p.name),
+            };
+      },
+      implementsInterface: (block, itf) =>
+        this.interfaceMismatch(itf, block) === undefined,
+    });
+  }
+
+  /** `FF().Me()`: an interface to an instance returned by value, or a member of it, which the call returns as THIS. */
+  private refersToEndedInstance(value: Expression, scope: Scope): boolean {
+    const v = unparenthesized(value);
+    if (v.kind === "CallResultAccessExpression") {
+      return this.givesEndedProperty(v, scope);
+    }
+    if (v.kind !== "MethodCallExpression") return false;
+    if (
+      this.declaredCallResult(v, scope)?.resultRefersTo?.includes(
+        OWN_INSTANCE,
+      ) !== true
+    ) {
+      return false;
+    }
+    const object = unparenthesized(v.object);
+    return (
+      this.refersToEndedInstance(object, scope) ||
+      (this.isInstanceValue(object) && this.givesInstanceCopy(object, scope))
+    );
+  }
+
+  /** `F().P`: an interface to the instance the call returns, or a member of it, which the PROPERTY gives. */
+  private givesEndedProperty(
+    value: CallResultAccessExpression,
+    scope: Scope,
+  ): boolean {
+    const steps = value.accessChain;
+    const last = steps.at(-1);
+    if (last?.kind !== "field") return false;
+    const before = steps.slice(0, -1);
+    const owner =
+      before.length === 0
+        ? this.declaredCallResult(value.call, scope)
+        : this.callResultAccessType(
+            value,
+            before,
+            scope,
+            this.memberOrPropertyLookup,
+          );
+    if (
+      owner === undefined ||
+      this.fbPropertyType(
+        this.aliasBase(owner.name),
+        last.name,
+      )?.resultRefersTo?.includes(OWN_INSTANCE) !== true
+    ) {
+      return false;
+    }
+    const holder: Expression =
+      before.length === 0 ? value.call : { ...value, accessChain: before };
+    return (
+      this.refersToEndedInstance(holder, scope) ||
+      (this.isFbTypeName(this.aliasBase(owner.name)) &&
+        this.givesInstanceCopy(holder, scope))
+    );
+  }
+
+  /** Expressions refused as an interface to an ended instance. */
+  private endedInstances = new WeakSet<Expression>();
+
+  private refuseEndedInstance(value: Expression, result?: string): void {
+    if (this.endedInstances.has(value)) return;
+    this.endedInstances.add(value);
+    const { startLine, startCol, file } = value.sourceSpan;
+    this.addError(
+      result === undefined
+        ? "The interface refers to an instance returned by value, which ends with the call; store the instance in a variable first"
+        : `The result of '${result}' may refer to the instance given to it, a copy that ends with the call; store the instance in a variable first`,
+      startLine,
+      startCol,
+      file,
+    );
+  }
+
+  /**
+   * Refuses an argument that refers to an ended instance, and an instance
+   * returned by value for an input the result may refer to, but where a
+   * statement of the call alone leaves the result unused.
+   */
+  private refuseEndedArguments(
+    call: FunctionCallExpression | MethodCallExpression,
+    binding: Map<Argument, CallParameter> | undefined,
+    scope: Scope,
+  ): void {
+    const args = call.arguments.filter((a) => a.isOutput !== true);
+    if (args.length === 0) return;
+    const names = this.statementCalls.has(call)
+      ? undefined
+      : this.declaredCallResult(call, scope)?.resultRefersTo;
+    for (const arg of args) {
+      if (this.refersToEndedInstance(arg.value, scope)) {
+        this.refuseEndedInstance(arg.value);
+        continue;
+      }
+      const input = binding?.get(arg)?.name ?? arg.name;
+      if (
+        input !== undefined &&
+        names?.includes(input.toUpperCase()) === true &&
+        this.isInstanceValue(arg.value) &&
+        this.givesInstanceCopy(arg.value, scope)
+      ) {
+        this.refuseEndedInstance(
+          arg.value,
+          call.kind === "MethodCallExpression"
+            ? call.methodName
+            : call.functionName,
+        );
+      }
+    }
+  }
+
   /** Whether `value` is a FUNCTION_BLOCK instance, not an interface. */
   private isInstanceValue(value: Expression): boolean {
     const type = value.resolvedType;
@@ -43769,12 +43973,49 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    const program = this.calledProgramType(expr, scope);
+    // A test calls a PROGRAM by its name; the analyzer checks such a call of a POU
+    const program =
+      this.calledProgramType(expr, scope) ??
+      (this.testBody &&
+      expr.instance === undefined &&
+      scope.lookup(expr.functionName)?.kind === "program"
+        ? declarationNamed(this.ast?.programs, expr.functionName.toUpperCase())
+        : undefined);
     if (program === undefined) return;
     this.refuseConstantProgramInputsFor(
       program,
       expr,
       this.callReceiverText(expr),
+    );
+  }
+
+  /** `MAIN.x()` in a test: a method or action of the PROGRAM, or an instance it declares. */
+  private refuseMissingProgramCallee(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (!this.testBody || expr.instance !== undefined) return;
+    const [own = "", name] = expr.functionName.split(".");
+    const sym = scope.lookup(own);
+    if (name === undefined || sym?.kind !== "program") return;
+    const { methods, varBlocks } = sym.declaration;
+    const upper = name.toUpperCase();
+    if (
+      declarationNamed(methods, upper) !== undefined ||
+      varBlocks.some((b) =>
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        ),
+      )
+    ) {
+      return;
+    }
+    const span = expr.sourceSpan;
+    this.addError(
+      `PROGRAM ${sym.declaration.name} has no method or action '${name}'`,
+      span.startLine,
+      span.startCol,
+      span.file,
     );
   }
 

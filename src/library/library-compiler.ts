@@ -1215,6 +1215,7 @@ function serializeProperty(prop: PropertyDeclaration): LibraryPropertyEntry {
   return {
     name: prop.name,
     type: serializeVarType(prop.name, prop.type),
+    ...resultReferences(prop.type),
     ...(prop.getter !== undefined ? { get: true as const } : {}),
     ...(prop.setter !== undefined ? { set: true as const } : {}),
     ...manifestVisibility(prop),
@@ -1235,6 +1236,12 @@ function serializeTemps(fb: FunctionBlockDeclaration): {
       ),
     );
   return temps.length > 0 ? { temps } : {};
+}
+
+/** What an interface result may refer to, when anything. */
+function resultReferences(type: TypeReference): { resultRefersTo?: string[] } {
+  const names = type.resultRefersTo ?? [];
+  return names.length > 0 ? { resultRefersTo: [...names] } : {};
 }
 
 /** The VAR_INST variables of `fb`'s methods, which each instance holds. */
@@ -1282,7 +1289,10 @@ function serializeMethod(
     name: method.name,
     ...(cppName !== undefined && cppName !== method.name ? { cppName } : {}),
     ...(method.returnType
-      ? { returnType: serializeVarType(method.name, method.returnType) }
+      ? {
+          returnType: serializeVarType(method.name, method.returnType),
+          ...resultReferences(method.returnType),
+        }
       : {}),
     parameters,
     ...manifestVisibility(method),
@@ -1620,6 +1630,7 @@ function buildLibraryManifest(
                   ? {
                       returnType: fn.returnType.name,
                       ...returnShape(fn.returnType),
+                      ...resultReferences(fn.returnType),
                     }
                   : {}),
                 ...recordedEffects(

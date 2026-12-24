@@ -91,7 +91,6 @@ import type {
   FunctionBlockSymbol,
   SymbolTables,
 } from "../semantic/symbol-table.js";
-import { RUNTIME_TEXT_HELPERS } from "../semantic/runtime-functions.js";
 import { RUNTIME_HELPERS } from "../semantic/runtime-helpers.js";
 import type { LineMapEntry, SourceSpan } from "../types.js";
 import {
@@ -273,7 +272,10 @@ import {
   type ArrayInitTypeInfo,
   type StructInitEmitter,
 } from "./struct-init-codegen.js";
-import { RUNTIME_CALLABLE_NAMES } from "../semantic/runtime-functions.js";
+import {
+  RUNTIME_CALLABLE_NAMES,
+  RUNTIME_TEXT_HELPERS,
+} from "../semantic/runtime-functions.js";
 import { vendorOperatorCpp } from "../semantic/vendor-operators.js";
 import { isQueryInterfaceBase } from "../semantic/query-interface.js";
 import {
@@ -466,6 +468,8 @@ interface InOutCopyArg {
   narrowOut?: string;
   /** A long temporal variable bound to its 32-bit form (LTIME to TIME): the narrowing applied on copy-in. */
   narrowIn?: string;
+  /** A 32-bit temporal variable bound to an alias of its long form: its canonical type, widened on copy-in. */
+  widenIn?: string;
   /** A 32-bit output bound to its long form (TIME to LTIME): the widening applied on copy-out. */
   widenOut?: string;
   /** A TIME bound to an LTIME output: copied in with TO_LTIME, out with LTIME_TO_TIME_VALUE. */
@@ -1366,6 +1370,11 @@ const LONG_TEMPORAL_OF: Readonly<Record<string, string>> = {
 /** Whether a canonical type name is an LTIME, LDATE, LTOD or LDT. */
 function isLongTemporal(name: string | undefined): boolean {
   return name !== undefined && Object.values(LONG_TEMPORAL_OF).includes(name);
+}
+
+/** `code` of the 32-bit date or time type `from`, or already long, as a value of the long form. */
+function longFormOf(from: string, code: string): string {
+  return `static_cast<IEC_${LONG_TEMPORAL_OF[from]}>(${code})`;
 }
 
 /** The short spelling of a date or time type name. */
@@ -10648,7 +10657,11 @@ export class CodeGenerator {
         );
         return;
       }
-      const value = this.generateExpression(stmt.value);
+      const value = this.shortIntoLong(
+        stmt.target,
+        this.temporalBase(stmt.value),
+        this.generateExpression(stmt.value),
+      );
       this.emit(`${indent}${this.propertySetterCall(propWrite, value)};`);
       return;
     }
@@ -10732,7 +10745,11 @@ export class CodeGenerator {
       !this.indexesExternalScalar(stmt.target) &&
       this.programExternals.has(stmt.target.name.toUpperCase())
     ) {
-      const value = this.generateExpression(stmt.value);
+      const value = this.shortIntoLong(
+        stmt.target,
+        this.temporalBase(stmt.value),
+        this.generateExpression(stmt.value),
+      );
       const checked = this.subrangeStore(stmt.target, value, stmt.value);
       this.emit(
         `${indent}${this.externalScalarStore(stmt.target, checked ?? value)}`,
@@ -10741,7 +10758,7 @@ export class CodeGenerator {
     }
 
     const target = this.generateLvalue(stmt.target);
-    const value = this.shortIntoLongPointee(
+    const value = this.shortIntoLong(
       stmt.target,
       this.temporalBase(stmt.value),
       this.ltimeIntoTime(
@@ -11407,7 +11424,11 @@ export class CodeGenerator {
     indent: string,
   ): void {
     const tmp = `__gwv_${this.tempVarCounter++}`;
-    const generated = this.generateExpression(valueExpr);
+    const generated = this.shortIntoLong(
+      target,
+      this.temporalBase(valueExpr),
+      this.generateExpression(valueExpr),
+    );
     const value = this.subrangeStore(target, generated, valueExpr) ?? generated;
     // In a block of its own: a declaration directly under a CASE label would
     // be jumped over by the next label (C++ "jump to case label").
@@ -11833,13 +11854,15 @@ export class CodeGenerator {
       fn === undefined ? v : `${fn}(static_cast<int64_t>(${v}))`;
     return {
       copyIn:
-        own.type === undefined || narrowing.narrowIn !== undefined
-          ? narrow(narrowing.narrowIn, copyIn)
-          : this.subrangeCopyIn(
-              { name: own.name, type: own.type },
-              value,
-              copyIn,
-            ),
+        narrowing.widenIn !== undefined
+          ? longFormOf(narrowing.widenIn, copyIn)
+          : own.type === undefined || narrowing.narrowIn !== undefined
+            ? narrow(narrowing.narrowIn, copyIn)
+            : this.subrangeCopyIn(
+                { name: own.name, type: own.type },
+                value,
+                copyIn,
+              ),
       copyBack: (from) =>
         this.inOutEnumCast(value, narrow(narrowing.narrowOut, from), false),
     };
@@ -12080,9 +12103,11 @@ export class CodeGenerator {
     const narrowed = (v: string): string =>
       copyArg.narrowIn !== undefined
         ? `${copyArg.narrowIn}(static_cast<int64_t>(${v}))`
-        : copyArg.param !== undefined
-          ? this.subrangeCopyIn(copyArg.param, arg, v)
-          : v;
+        : copyArg.widenIn !== undefined
+          ? longFormOf(copyArg.widenIn, v)
+          : copyArg.param !== undefined
+            ? this.subrangeCopyIn(copyArg.param, arg, v)
+            : v;
     // A temporary of the parameter's type when the argument's type differs.
     const declaration =
       capture && cppType !== undefined
@@ -12121,7 +12146,12 @@ export class CodeGenerator {
   private temporalInOutNarrowing(
     param: TypeShape,
     value: Expression,
-  ): { narrowOut?: string; narrowIn?: string; widenOut?: string } {
+  ): {
+    narrowOut?: string;
+    narrowIn?: string;
+    widenIn?: string;
+    widenOut?: string;
+  } {
     if (
       (param.referenceKind ?? "none") !== "none" ||
       param.arrayDimensions !== undefined
@@ -12139,7 +12169,11 @@ export class CodeGenerator {
       ["DT", "LDT", "dt"],
     ] as const) {
       const { narrow, widen } = TEMPORAL_CPP[kind];
-      if (p === long && a === short) return { narrowOut: narrow };
+      if (p === long && a === short) {
+        return isLongTemporal(canonicalElementaryName(param.name))
+          ? { narrowOut: narrow }
+          : { narrowOut: narrow, widenIn: short };
+      }
       if (p === short && a === long) {
         return { narrowIn: narrow, widenOut: widen };
       }
@@ -21551,32 +21585,60 @@ export class CodeGenerator {
   }
 
   /**
-   * An LTIME stored in a TIME (a timer's PT takes an LTIME preset): the
-   * value truncated to ms and wrapped to 32 bits. Otherwise `code` unchanged.
-   */
-  /**
    * TIME, DATE, TOD or DT stored through a pointer to its long form (`p^ :=
-   * t`, `fb(t => p^)`): the raw 64-bit value in the long form's unit.
+   * t`, `fb(t => p^)`) or in a variable of an alias of it, which is held raw:
+   * the value in the long form's unit.
    */
-  private shortIntoLongPointee(
+  private shortIntoLong(
     target: Expression,
     from: string | undefined,
     code: string,
   ): string {
+    if (from === undefined || LONG_TEMPORAL_OF[from] === undefined) return code;
+    if (target.kind !== "VariableExpression") return code;
+    if (this.endsWithDereference(target)) {
+      return this.temporalBase(target) === LONG_TEMPORAL_OF[from]
+        ? `strucpp::iec_long_value(static_cast<strucpp::IecTemporal32<strucpp::IEC_KIND_${from}>>(${code}))`
+        : code;
+    }
+    // Else a PROPERTY of the block being generated, by its bare name
+    const type =
+      this.declaredStoreType(target) ??
+      (this.currentFBName === undefined
+        ? undefined
+        : this.propertyDeclType(this.currentFBName, target.name));
+    return type === undefined
+      ? code
+      : this.shortIntoLongAlias(type, from, code);
+  }
+
+  /** `code` of the 32-bit type `from` for a value of `type`, where that is an alias of the long form. */
+  private shortIntoLongAlias(
+    type: {
+      readonly name: string;
+      readonly referenceKind?: string | undefined;
+      readonly arrayDimensions?: unknown;
+    },
+    from: string | undefined,
+    code: string,
+  ): string {
     if (
-      target.kind !== "VariableExpression" ||
-      !this.endsWithDereference(target)
+      from === undefined ||
+      LONG_TEMPORAL_OF[from] === undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      type.arrayDimensions !== undefined ||
+      isLongTemporal(canonicalElementaryName(type.name)) ||
+      this.elementaryThroughAliases(type.name) !== LONG_TEMPORAL_OF[from]
     ) {
       return code;
     }
-    const to = this.temporalBase(target);
-    return from !== undefined &&
-      ["TIME", "DATE", "TOD", "DT"].includes(from) &&
-      to === `L${from}`
-      ? `strucpp::iec_long_value(static_cast<strucpp::IecTemporal32<strucpp::IEC_KIND_${from}>>(${code}))`
-      : code;
+    return longFormOf(from, code);
   }
 
+  /**
+   * An LTIME stored in a TIME (a timer's PT takes an LTIME preset): the
+   * value truncated to ms and wrapped to 32 bits. Otherwise `code` unchanged.
+   */
   private ltimeIntoTime(
     targetType: string | undefined,
     value: Expression,
@@ -21673,10 +21735,14 @@ export class CodeGenerator {
     for (let i = 0; i < 32; i++) {
       const upper = name;
       const def = typeNamed(this.ast, upper)?.definition;
-      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
-        break;
-      }
-      name = def.name.toUpperCase();
+      const base =
+        def === undefined
+          ? this.libraryAliasBases.get(upper)
+          : def.kind === "TypeReference" && def.arrayDimensions === undefined
+            ? def.name.toUpperCase()
+            : undefined;
+      if (base === undefined || base === name) break;
+      name = base;
     }
     return canonicalElementaryName(name);
   }
@@ -25078,7 +25144,7 @@ export class CodeGenerator {
 
     // Positional arguments bound to REFERENCE TO inputs.
     if (calleeBlocks) {
-      this.ltimeIntoTimeInputs(args, expr.arguments, calleeBlocks);
+      this.temporalInputs(args, expr.arguments, calleeBlocks);
       const supplied = args.slice(0, suppliedArgs);
       this.bindPositionalReferenceInputs(
         supplied,
@@ -25636,7 +25702,7 @@ export class CodeGenerator {
       return this.generateExpression(a.value);
     });
     if (method) {
-      this.ltimeIntoTimeInputs(args, callArgs, method.varBlocks);
+      this.temporalInputs(args, callArgs, method.varBlocks);
       this.bindPositionalReferenceInputs(args, method.varBlocks, callArgs);
       this.padOmittedArguments(args, method.varBlocks, callArgs, defaultCall);
     }
@@ -25724,10 +25790,11 @@ export class CodeGenerator {
   }
 
   /**
-   * Positional arguments: an LTIME bound to a TIME VAR_INPUT is converted as
-   * an LTIME stored in a TIME is. Only when every argument is positional.
+   * Positional arguments: an LTIME bound to a TIME VAR_INPUT, and a 32-bit
+   * date or time bound to one of an alias of its long form, are converted as
+   * in a store. Only when every argument is positional.
    */
-  private ltimeIntoTimeInputs(
+  private temporalInputs(
     args: string[],
     callArgs: Argument[],
     varBlocks: VarBlock[],
@@ -25747,7 +25814,7 @@ export class CodeGenerator {
           if (index >= callArgs.length || block.blockType !== "VAR_INPUT") {
             continue;
           }
-          args[index] = this.ltimeIntoTimeInput(
+          args[index] = this.temporalInput(
             decl.type,
             callArgs[index]!.value,
             args[index]!,
@@ -25757,8 +25824,8 @@ export class CodeGenerator {
     }
   }
 
-  /** `code` for a value input of type `type`, an LTIME into a TIME converted. */
-  private ltimeIntoTimeInput(
+  /** `code` for a value of type `type`: an LTIME into a TIME, or a short date or time into an alias of its long form, converted. */
+  private temporalInput(
     type: {
       readonly name: string;
       readonly referenceKind?: string | undefined;
@@ -25773,11 +25840,12 @@ export class CodeGenerator {
     ) {
       return code;
     }
-    return this.ltimeIntoTime(
-      this.elementaryThroughAliases(type.name),
-      value,
-      code,
-    );
+    const canonical = this.elementaryThroughAliases(type.name);
+    return canonical === "TIME"
+      ? this.ltimeIntoTime(canonical, value, code)
+      : isLongTemporal(canonical)
+        ? this.shortIntoLongAlias(type, this.temporalBase(value), code)
+        : code;
   }
 
   /**
@@ -25897,7 +25965,7 @@ export class CodeGenerator {
         namedArgs.set(upperName, {
           expr:
             param?.blockType === "VAR_INPUT" && !arg.isOutput
-              ? this.ltimeIntoTimeInput(param.type, arg.value, adapted)
+              ? this.temporalInput(param.type, arg.value, adapted)
               : adapted,
           isOutput: arg.isOutput,
           value: arg.value,
@@ -28656,7 +28724,7 @@ export class CodeGenerator {
           }
           // A TIME (or date and time kind) output into a long form's `p^`
           if (out !== undefined && (out.referenceKind ?? "none") === "none") {
-            source = this.shortIntoLongPointee(
+            source = this.shortIntoLong(
               arg.value,
               canonicalElementaryName(this.elementaryThroughAliases(out.name)),
               source,
@@ -29173,7 +29241,7 @@ export class CodeGenerator {
     if (inout?.has(paramName.toUpperCase()) === true) return generated;
     const field = this.accessLookup.field(fbTypeName, paramName);
     if (field !== undefined) {
-      generated = this.ltimeIntoTimeInput(field.type, value, generated);
+      generated = this.temporalInput(field.type, value, generated);
     }
     if (
       field?.type.referenceKind === "reference_to" ||
@@ -30584,7 +30652,14 @@ export class CodeGenerator {
       !interfaceArrayValue &&
       !(cppType !== "" && needsTypedArrayInit(value))
     ) {
-      return this.generateExpression(value);
+      const code = this.generateExpression(value);
+      return stTypeName === undefined || declaredType === undefined
+        ? code
+        : this.shortIntoLongAlias(
+            { ...declaredType, name: stTypeName },
+            this.temporalBase(value),
+            code,
+          );
     }
     if (
       this.externalPointerSuffix !== "" ||
@@ -30915,10 +30990,8 @@ export class CodeGenerator {
       emitListElement: (value: Expression, code: string): string =>
         this.readThroughCall(value, code),
       emitValue: (value: Expression, stTypeName?: string): string =>
-        this.ltimeIntoTime(
-          stTypeName === undefined
-            ? undefined
-            : this.elementaryThroughAliases(stTypeName),
+        this.temporalInput(
+          { name: stTypeName ?? "" },
           value,
           this.withOwnOutputTemps(() => this.generateExpression(value)),
         ),

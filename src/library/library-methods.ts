@@ -92,6 +92,16 @@ function withCppName(
   }
 }
 
+/** What the interface result of `entry` may refer to, onto `method`. */
+function withResultReferences(
+  method: MethodDeclaration,
+  entry: LibraryMethodEntry | undefined,
+): void {
+  if (Array.isArray(entry?.resultRefersTo) && method.returnType !== undefined) {
+    method.returnType.resultRefersTo = entry.resultRefersTo;
+  }
+}
+
 /** Set each parsed parameter name to the spelling its manifest entry records (the first match). */
 function respellParameters(
   pou: Pick<MethodDeclaration, "varBlocks">,
@@ -192,6 +202,7 @@ export function libraryInterfaceDeclaration(
       respellParameters(method, itf.methods[i]?.parameters ?? []);
       lowerAnyParameters(method, itf.methods[i]?.parameters ?? []);
       withCppName(method, itf.methods[i]);
+      withResultReferences(method, itf.methods[i]);
     });
     if (stringDefaultLength !== undefined) {
       lowerDefaultStringLength(declared.methods, stringDefaultLength);
@@ -225,6 +236,7 @@ export function libraryMethodDeclarations(
       respellParameters(method, fb.methods?.[i]?.parameters ?? []);
       lowerAnyParameters(method, fb.methods?.[i]?.parameters ?? []);
       withCppName(method, fb.methods?.[i]);
+      withResultReferences(method, fb.methods?.[i]);
       if (fb.methods?.[i]?.fromAction === true) method.fromAction = true;
       if (fb.methods?.[i]?.isFinal === true) method.isFinal = true;
       if (fb.methods?.[i]?.isAbstract === true) method.isAbstract = true;

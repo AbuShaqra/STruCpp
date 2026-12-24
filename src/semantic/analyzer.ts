@@ -13187,7 +13187,6 @@ export class SemanticAnalyzer {
   /** Whether `upper` is also a function: `TIME()` beside the type TIME. */
   private namesFunction(upper: string): boolean {
     return (
-      isElementaryType(upper) ||
       this.stdRegistry.isStandardFunction(upper) ||
       this.symbolTables.lookupFunction(upper) !== undefined ||
       // A FUNCTION_BLOCK of the same name hides the FUNCTION's symbol
@@ -14702,6 +14701,7 @@ export class SemanticAnalyzer {
       );
       checker.profileSelected = this.profileSelected();
       checker.listShapeCheck = this.listShapeCheck(ast);
+      checker.initializerLevels = this.typeChecker.initializerLevels;
       const found = checker.checkTestBody(
         varBlocks,
         body,

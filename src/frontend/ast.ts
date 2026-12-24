@@ -792,6 +792,8 @@ export interface TypeReference extends ASTNode {
   };
   /** A FUNCTION, FUNCTION_BLOCK or METHOD input declared `ANY` or `ANY_<type>`, lowered to `__SYSTEM_ANYTYPE`: the generic name (any-inputs.ts). */
   anyConstraint?: string;
+  /** Set on an interface result: what it may refer to, inputs in upper case and `THIS` (returned-instances.ts). */
+  resultRefersTo?: string[];
   /** A generic type (`ANY`, `ANY_<type>`) refused where it is written: not reported again as undefined. */
   anyRefused?: true;
   /** Set by library namespace lowering: the library a bare qualified type name came from. */

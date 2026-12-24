@@ -15,10 +15,11 @@
  */
 
 import { externalCodeLines, inlineCMacros } from "../backend/c-macros.js";
-import { walkAST } from "../ast-utils.js";
+import { namedBitConstant, walkAST } from "../ast-utils.js";
 import { libraryGlobalsFbInitName } from "../semantic/fb-init.js";
 import type {
   ASTNode,
+  CallResultAccessExpression,
   VariableExpression,
   CompilationUnit,
   FunctionBlockDeclaration,
@@ -337,6 +338,15 @@ function collectReferencedNames(
   /** Upper-cased names of library or unit enum members -> their enum type's name. */
   enumMembers: EnumIndex = NO_ENUMS,
 ): void {
+  /** `w.C_BIT` reads the constant. */
+  const addNamedBit = (
+    access: VariableExpression | CallResultAccessExpression,
+  ): void => {
+    const upper = namedBitConstant(access)?.toUpperCase();
+    if (upper !== undefined && !locals.reads.has(upper)) {
+      out.variables.add(upper);
+    }
+  };
   walkAST(node, (n) => {
     // A METHOD, accessor or ACTION adds its own locals to its block's members
     if (n !== node) {
@@ -435,8 +445,12 @@ function collectReferencedNames(
             out.types.add(upper);
           }
         }
+        addNamedBit(ve);
         break;
       }
+      case "CallResultAccessExpression":
+        addNamedBit(n as CallResultAccessExpression);
+        break;
       case "TypeReference": {
         const tr = n as unknown as { name: string; elementTypeName?: string };
         out.types.add(tr.name.toUpperCase());
