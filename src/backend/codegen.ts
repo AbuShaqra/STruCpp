@@ -10110,7 +10110,11 @@ export class CodeGenerator {
     }
     let name = type.name.toUpperCase();
     const view = VLA_TYPE_NAME.exec(name);
-    if (view !== null) return { name: view[2]! };
+    if (view !== null) {
+      return type.elementReferenceChain === undefined
+        ? { name: view[2]! }
+        : undefined;
+    }
     for (let i = 0; i < 32; i++) {
       const current = name;
       const decl = typeNamed(this.ast, current);

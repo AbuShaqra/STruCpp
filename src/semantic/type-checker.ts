@@ -4824,7 +4824,12 @@ export class TypeChecker {
     const view = VLA_PARAM_NAME.exec(upper);
     if (view !== null) {
       const element = { name: view[2]!, referenceKind: "none" as const };
-      return Number(view[1]) + this.arrayLevels(element, depth + 1);
+      return (
+        Number(view[1]) +
+        (type.elementReferenceChain === undefined
+          ? this.arrayLevels(element, depth + 1)
+          : 0)
+      );
     }
     const def =
       typeNamed(this.ast, upper)?.definition ??
