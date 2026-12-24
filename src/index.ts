@@ -545,6 +545,15 @@ interface ShadowConflict {
   directEnum?: true;
 }
 
+/** What a reachable chunk needs of a library that is not loaded. */
+interface MissingDependency {
+  name: string;
+  /** The library that needs it. */
+  needer: string;
+  /** The sources declare the name too: that declaration is another one. */
+  declaredHere?: true;
+}
+
 /**
  * The upper-cased names a test file calls and uses as types; not a call of one
  * of its own variables.
@@ -620,9 +629,9 @@ function shakeLibraryChunks(
     cppName?: string;
   }>;
   /** What reachable chunks need of libraries that are not loaded, by library. */
-  missing: Map<string, { name: string; needer: string }>;
+  missing: Map<string, MissingDependency>;
 } {
-  const missing = new Map<string, { name: string; needer: string }>();
+  const missing = new Map<string, MissingDependency>();
   const loaded = new Set(archives.map((a) => a.manifest.name));
   const conflicts: ShadowConflict[] = [];
   const overrideConflicts: Array<{
@@ -1022,15 +1031,17 @@ function shakeLibraryChunks(
         }
         const targets = chunkByKey.get(depKey);
         if (!targets || targets.length === 0) {
+          const declaredHere = shadowed.has(dep.name.toUpperCase());
           if (
             !loaded.has(dep.library) &&
-            !missing.has(dep.library) &&
-            // The sources declare it themselves
-            !shadowed.has(dep.name.toUpperCase())
+            // A name the sources declare too is the one to report
+            (!missing.has(dep.library) ||
+              (declaredHere && missing.get(dep.library)?.declaredHere !== true))
           ) {
             missing.set(dep.library, {
               name: dep.name,
               needer: cur.library,
+              ...(declaredHere ? { declaredHere } : {}),
             });
           }
           continue;
@@ -1466,9 +1477,12 @@ function libraryShadowErrors(
     }));
   const missingErrors = compilingLibrary
     ? []
-    : [...shake.missing].map(([library, { name, needer: by }]) =>
+    : [...shake.missing].map(([library, { name, needer: by, declaredHere }]) =>
         libraryError(
-          `Library '${by}', which this program uses, needs '${declaredBeside(name, library)}' of library '${library}', which is not loaded: load '${library}' too`,
+          `Library '${by}', which this program uses, needs '${declaredBeside(name, library)}' of library '${library}', which is not loaded: load '${library}' too` +
+            (declaredHere === true
+              ? `, and rename the '${declaredBeside(name, library)}' declared here, which is not the library's`
+              : ""),
         ),
       );
   return [
