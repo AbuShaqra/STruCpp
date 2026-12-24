@@ -56,11 +56,18 @@ export function recordSourceTokens(
   tokensOf.set(ast, tokensByFile);
 }
 
+/** The tokens of each file `ast` was built from. */
+export function sourceTokens(
+  ast: CompilationUnit,
+): ReadonlyMap<string, readonly IToken[]> {
+  return tokensOf.get(ast) ?? new Map();
+}
+
 /** The names in the sources of `ast`, in order; none for a tree built without them. */
 export function sourceNames(ast: CompilationUnit): readonly SourceName[] {
   const known = namesByUnit.get(ast);
   if (known !== undefined) return known;
-  const names = [...(tokensOf.get(ast) ?? [])].flatMap(([file, tokens]) =>
+  const names = [...sourceTokens(ast)].flatMap(([file, tokens]) =>
     namesInTokens(file, tokens),
   );
   namesByUnit.set(ast, names);

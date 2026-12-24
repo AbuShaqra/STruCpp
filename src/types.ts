@@ -250,8 +250,15 @@ export interface CompileError {
   /** Containing POU kind. */
   pouKind?: "PROGRAM" | "FUNCTION" | "FUNCTION_BLOCK";
 
+  /** The METHOD, ACTION or PROPERTY of the POU that holds the error (uppercased). */
+  memberName?: string;
+
+  /** Kind of `memberName`; an accessor of a PROPERTY is its GET or SET. */
+  memberKind?: "METHOD" | "ACTION" | "GET" | "SET";
+
   /**
-   * Which structural section of the POU the error sits in:
+   * Which structural section of the POU the error sits in, or of its member
+   * when `memberName` is set:
    *   - 'var-block': inside any VAR…END_VAR block
    *   - 'body': in the executable body
    *   - 'interface': in the POU header / between sections (rare)
@@ -259,9 +266,11 @@ export interface CompileError {
   section?: "var-block" | "body" | "interface";
 
   /**
-   * 1-indexed line within the POU body (only set when section === 'body').
-   * The OpenPLC Editor's Monaco body view starts at line 1 with the first
-   * body statement, so this matches what the user sees.  For 'var-block'
+   * 1-indexed line within the body of the POU, or of its member when
+   * `memberName` is set (only set when section === 'body').  The body starts
+   * behind the header and the VAR blocks at its first line that is not blank,
+   * be it a comment, a directive, an IL instruction or a statement, so this
+   * matches the OpenPLC Editor's Monaco body view.  For 'var-block'
    * the editor uses `line` directly because the var block is at the top of
    * the per-POU file and lines align.
    */

@@ -1764,7 +1764,6 @@ function prepareFile(
   stopsOnError: boolean;
   /** Every error is one of an IL body. */
   onlyIlErrors: boolean;
-  blankedLines: number[];
   /** The text before IL→ST, when the file has IL: positions moved to IL read it. */
   ilText?: string;
   /** IL operands in the generated ST and the IL positions naming them. */
@@ -1777,7 +1776,6 @@ function prepareFile(
   const labelErrors: CompileError[] = [];
   let out = text;
   let stopsOnError = false;
-  let blankedLines: number[] = [];
   let operandOrigins: NonNullable<
     ReturnType<typeof transpileILSource>["operandOrigins"]
   > = [];
@@ -1789,7 +1787,6 @@ function prepareFile(
       new Map(Object.entries(fileDefines ?? {})),
     );
     out = pragmaResult.text;
-    blankedLines = pragmaResult.blankedLines;
     if (pragmaResult.errors.length > 0) {
       errors.push(...toCompileErrors(pragmaResult.errors, fileName));
       stopsOnError = true;
@@ -1850,7 +1847,6 @@ function prepareFile(
     labelErrors,
     stopsOnError,
     onlyIlErrors: pragmaErrors === 0,
-    blankedLines,
     operandOrigins,
     ...(ilResult.hasIL ? { ilText: loneCrAsLf(beforeIl) } : {}),
   };
@@ -2225,6 +2221,20 @@ function dropUncalledStatements(
 // Shared pipeline
 // ---------------------------------------------------------------------------
 
+/** The text of each source as the caller gave it, by file name. */
+function givenSources(
+  source: string,
+  options: Partial<CompileOptions>,
+): Map<string, string> {
+  return new Map([
+    ...(options.additionalSources ?? []).map((s): [string, string] => [
+      s.fileName,
+      s.source,
+    ]),
+    [options.fileName ?? "main.st", source],
+  ]);
+}
+
 interface PipelineResult {
   ast: CompilationUnit | undefined;
   projectModel: import("./project-model.js").ProjectModel | undefined;
@@ -2241,8 +2251,6 @@ interface PipelineResult {
   stringByteIndex?: boolean;
   /** The length of a STRING or WSTRING declared without one. */
   stringDefaultLength: number;
-  /** File name → lines the conditional-pragma pass blanked (set once analysis ran). */
-  blankedByFile?: ReadonlyMap<string, ReadonlySet<number>>;
   /** IL operand origins by file, for diagnostics found after analysis (set once analysis ran). */
   ilOrigins?: OperandOrigins;
   /** Bundled declarations a user library replaces incompatibly (see override-library.ts). */
@@ -2388,8 +2396,6 @@ function runPipeline(
 
   // Phase 0: conditional pragmas, then IL→ST transpilation
   let effectiveSource = source;
-  /** File name → lines the conditional-pragma pass blanked. */
-  const blankedByFile = new Map<string, ReadonlySet<number>>();
   /** File name → its IL operands in the generated ST. */
   const ilOrigins: OperandOrigins = new Map();
   /** File name → its text as written where it differs from the parsed one (IL bodies). */
@@ -2443,12 +2449,6 @@ function runPipeline(
       writtenByFile.set(mergedOptions.fileName ?? "main.st", prepared.ilText);
     }
     warnings.push(...prepared.warnings);
-    if (prepared.blankedLines.length > 0) {
-      blankedByFile.set(
-        mergedOptions.fileName ?? "main.st",
-        new Set(prepared.blankedLines),
-      );
-    }
     const own = syntaxErrorsOf(prepared, mergedOptions.fileName ?? "main.st");
     errors.push(...own);
     if (
@@ -2702,12 +2702,6 @@ function runPipeline(
           writtenByFile.set(addlSource.fileName, prepared.ilText);
         }
         warnings.push(...prepared.warnings);
-        if (prepared.blankedLines.length > 0) {
-          blankedByFile.set(
-            addlSource.fileName,
-            new Set(prepared.blankedLines),
-          );
-        }
         const own = syntaxErrorsOf(prepared, addlSource.fileName);
         errors.push(...own);
         if (prepared.stopsOnError && own.length > 0) {
@@ -4080,8 +4074,9 @@ function runPipeline(
   moveToIlOperands(errors, ilOrigins, primaryFile);
   moveToIlOperands(warnings, ilOrigins, primaryFile);
   if (ast) {
-    annotateErrorsWithPouContext(errors, ast, blankedByFile);
-    annotateErrorsWithPouContext(warnings, ast, blankedByFile);
+    const given = givenSources(source, mergedOptions);
+    annotateErrorsWithPouContext(errors, ast, given, primaryFile);
+    annotateErrorsWithPouContext(warnings, ast, given, primaryFile);
     const written = new Map([...sourcesByFile, ...writtenByFile]);
     respellDiagnostics(errors, spellingsOf(ast), written, primaryFile);
     respellDiagnostics(warnings, spellingsOf(ast), written, primaryFile);
@@ -4108,7 +4103,6 @@ function runPipeline(
     fbExit: hasFeature(dialect.features, FEATURES.fb_exit),
     stringByteIndex,
     stringDefaultLength,
-    blankedByFile,
     ilOrigins,
     blockedOverrides: overridden.blocked,
     ...(groupOwnership !== undefined
@@ -5030,7 +5024,8 @@ function analyzeOnce(
     annotateErrorsWithPouContext(
       racy,
       pipeline.ast,
-      pipeline.blankedByFile ?? new Map(),
+      givenSources(source, pipeline.mergedOptions),
+      pipeline.mergedOptions.fileName ?? "main.st",
     );
     respellDiagnostics(racy, spellingsOf(pipeline.ast));
     attributeLibraryGroupDiagnostics(racy, pipeline.libraryOwnership);
