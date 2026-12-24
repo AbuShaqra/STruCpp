@@ -288,3 +288,60 @@ int main() {
     90_000,
   );
 });
+
+describe("a bit or an element of a field in a STRUCT default", () => {
+  const CONSTANTS =
+    "VAR_GLOBAL CONSTANT KB : INT := 1; KV : INT := 2; K20 : INT := 20; KA : ARRAY[0..1] OF INT := [1, 2]; END_VAR\n";
+  const TYPES = `TYPE E : (ea, eb); T : STRUCT x : INT; n : ARRAY[0..1] OF WORD := [5, 6]; END_STRUCT;
+S : STRUCT n : INT := 2; a : BOOL := n.KB; b : BOOL := KV.KB; t : T; c : BOOL := t.n[KB].KB; d : WORD := t.n[KB - 1];
+e : E := eb; m : ARRAY[0..1, 1..2] OF INT := [1, 2, 3, 4]; f : INT := m[KB, 2]; g : INT := m[eb, 1]; h : INT := m[e, 1];
+i : T := (x := m[KB, 1]); j : ARRAY[0..1] OF T := [(x := n)]; END_STRUCT; END_TYPE\n`;
+  const SOURCE = main(
+    "v : S; r : ARRAY[0..8] OF INT;",
+    `r[0] := BOOL_TO_INT(v.a); r[1] := BOOL_TO_INT(v.b); r[2] := BOOL_TO_INT(v.c); r[3] := WORD_TO_INT(v.d);
+r[4] := v.f; r[5] := v.g; r[6] := v.h; r[7] := v.i.x; r[8] := v.j[0].x;`,
+  );
+
+  it.skipIf(!hasGpp).each(VENDOR)(
+    "takes constants and enumeration values (%s)",
+    (_s, o) => {
+      expect(run(CONSTANTS + TYPES + SOURCE, o)).toBe("1 1 1 5 4 3 3 3 2");
+    },
+  );
+
+  it.skipIf(!hasGpp)("also in a library", () => {
+    expect(run(SOURCE, { libraries: [library(CONSTANTS + TYPES)] })).toBe(
+      "1 1 1 5 4 3 3 3 2",
+    );
+  });
+
+  const refused = (field: string, options: Options): string[] =>
+    errorsOf(
+      `${CONSTANTS}TYPE A2 : ARRAY[0..1] OF INT; T : STRUCT n : A2; END_STRUCT;
+S : STRUCT n : INT; q : REAL; a : A2; m : ARRAY[0..1, 1..2] OF INT; t : ARRAY[0..1] OF T; z : ${field}; END_STRUCT; END_TYPE\n` +
+        main("v : S;", ""),
+      options,
+    );
+
+  it.each(VENDOR)("is refused past the bounds (%s)", (_s, o) => {
+    const at = (path: string, index: number, bounds: string): string[] => [
+      `The default of STRUCT field 'S.z' reads '${path}' at index ${index}, outside ${bounds}`,
+    ];
+    expect(refused("INT := a[7]", o)).toEqual(at("a", 7, "0..1"));
+    expect(refused("INT := a[-1] + 1", o)).toEqual(at("a", -1, "0..1"));
+    expect(refused("INT := a[K20]", o)).toEqual(at("a", 20, "0..1"));
+    expect(refused("INT := m[1, 0]", o)).toEqual(at("m", 0, "1..2"));
+    expect(refused("INT := t[1].n[2]", o)).toEqual(at("t[...].n", 2, "0..1"));
+    expect(refused("ARRAY[0..1] OF INT := [a[1], a[2]]", o)).toEqual(
+      at("a", 2, "0..1"),
+    );
+    expect(refused("INT := KA[2]", o)).toEqual(at("KA", 2, "0..1"));
+    const bit = "Bit index 20 is out of range for type INT (0..15)";
+    for (const path of ["n.20", "n.K20", "a[1].K20", "KV.20", "KV.K20"]) {
+      expect([path, refused(`BOOL := ${path}`, o)]).toEqual([path, [bit]]);
+    }
+    expect(refused("INT := a[q]", o)).toEqual([
+      "Array index must be an integer, got REAL",
+    ]);
+  });
+});

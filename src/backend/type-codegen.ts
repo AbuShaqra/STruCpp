@@ -30,7 +30,7 @@ import {
   exactIntegerValue,
   type UntypedIntegerCache,
 } from "../literal-utils.js";
-import { leftChain } from "../ast-utils.js";
+import { accessIndices, leftChain, walkAST } from "../ast-utils.js";
 import { TypeRegistry, isElementaryType } from "../semantic/type-registry.js";
 import {
   temporalArithmeticCpp,
@@ -295,6 +295,17 @@ interface OperandTypes {
   typed: boolean;
   integers: boolean;
   wide: boolean;
+}
+
+/** Whether `value` names a variable: not an enumeration's value settled by its target. */
+function readsVariable(value: Expression): boolean {
+  let reads = false;
+  walkAST(value, (node) => {
+    reads ||=
+      node.kind === "VariableExpression" &&
+      (node as VariableExpression).enumType === undefined;
+  });
+  return reads;
 }
 
 /**
@@ -905,10 +916,17 @@ export class TypeCodeGenerator {
           ) {
             value = value.expression;
           }
-          const initVal =
+          let initVal =
             value.integerAddress === true
               ? `strucpp::selected_address(${lowered})`
               : lowered;
+          // `(x := i)`: the initializer reads a field of this STRUCT
+          if (readsVariable(field.initialValue)) {
+            initVal = initVal.replace(
+              /\[\]\(auto& v(\d+)\)/g,
+              "[&](auto& v$1)",
+            );
+          }
           // Array types can't be initialized with = 0; use {} instead
           const isArrayType = /^Array[123]D</.test(cppType);
           if (isArrayType && initVal === "0") {
@@ -1302,9 +1320,10 @@ export class TypeCodeGenerator {
         value.kind === "UnaryExpression" ||
         value.kind === "ParenthesizedExpression" ||
         value.kind === "FunctionCallExpression" ||
-        // `n.1`: a bit of a field
+        // `n.1`: a bit of a field; `n[i]`: an element, its index checked
         (value.kind === "VariableExpression" &&
           (value.namedBitIndex === true ||
+            accessIndices(value).length > 0 ||
             /^\d+$/.test(value.fieldAccess.at(-1) ?? ""))))
       ? this.options.valueToCpp(value)
       : this.expressionToCpp(value);

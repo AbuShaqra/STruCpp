@@ -5034,10 +5034,12 @@ export class TypeChecker {
         }
       });
     } else if (
-      value.resolvedType === undefined &&
-      (value.kind === "UnaryExpression" ||
-        value.kind === "BinaryExpression" ||
-        value.kind === "ParenthesizedExpression")
+      (value.resolvedType === undefined &&
+        (value.kind === "UnaryExpression" ||
+          value.kind === "BinaryExpression" ||
+          value.kind === "ParenthesizedExpression")) ||
+      // `n[eb]`: its indices are typed with it
+      (value.kind === "VariableExpression" && accessIndices(value).length > 0)
     ) {
       this.typingInitializer = true;
       this.resolveExprType(
@@ -8779,6 +8781,14 @@ export class TypeChecker {
         if (!currentTypeName) {
           if (pointee !== undefined) continue;
           this.refuseElementaryPointeeMember(expr, index, symbol, scope);
+          // The indices are integers whatever they reach
+          for (const rest of expr.accessChain.slice(index)) {
+            if (rest.kind !== "subscript") continue;
+            for (const idx of rest.indices) {
+              this.resolveExprType(idx, scope);
+              this.refuseEnumIndex(idx, scope);
+            }
+          }
           break;
         }
 
@@ -20175,7 +20185,8 @@ export class TypeChecker {
               single ||
               this.isStructType(alias) ||
               this.isLibraryStructType(alias) ||
-              this.isUnionType(alias)
+              this.isUnionType(alias) ||
+              (!global && this.isEnumerationTypeName(alias.toUpperCase()))
                 ? this.accessTypeToIECType(decl.type)
                 : undefined;
             const typed = type !== undefined ? { type } : {};
