@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * E2E: a library whose dependency is not loaded while the sources declare the
- * missing name, and SEL and MUX of references to ARRAYs.
+ * missing name, SEL and MUX of references to ARRAYs, and writes through a
+ * PROPERTY of a constant instance whose pointer a FUNCTION returns.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
@@ -138,6 +139,70 @@ describe("SEL and MUX of references to ARRAYs", () => {
   });
 });
 
+describe("a write through a PROPERTY of a constant instance", () => {
+  /** The property's GET, the FUNCTIONs it calls beside it. */
+  const source = (
+    getter: string,
+    type = "POINTER TO S",
+  ): string => `TYPE S : STRUCT v : INT; END_STRUCT; END_TYPE
+VAR_GLOBAL gs : S; gt : S; g : BOOL; END_VAR
+FUNCTION Gp : POINTER TO S Gp := ADR(gs); END_FUNCTION
+FUNCTION Rf : REF_TO S Rf := REF(gs); END_FUNCTION
+FUNCTION Pass : POINTER TO S VAR_INPUT p : POINTER TO S; END_VAR Pass := p; END_FUNCTION
+FUNCTION Two : POINTER TO S VAR_INPUT p : POINTER TO S; END_VAR IF g THEN Two := p; ELSE Two := Gp(); END_IF END_FUNCTION
+FUNCTION AdrOf : POINTER TO S VAR_IN_OUT s : S; END_VAR AdrOf := ADR(s); END_FUNCTION
+FUNCTION Again : POINTER TO S VAR_INPUT p : POINTER TO S; n : INT; END_VAR
+IF n > 0 THEN Again := Again(p, n - 1); ELSE Again := p; END_IF END_FUNCTION
+FUNCTION SetP : INT VAR_IN_OUT p : POINTER TO S; END_VAR END_FUNCTION
+FUNCTION Handed : POINTER TO S VAR i : INT; END_VAR Handed := ADR(gs); i := SetP(Handed); END_FUNCTION
+FUNCTION_BLOCK H
+VAR own : S; END_VAR
+METHOD Outer : POINTER TO S Outer := ADR(gs); END_METHOD
+METHOD Inner : POINTER TO S Inner := ADR(own); END_METHOD
+PROPERTY PUBLIC PF : ${type} GET ${getter} END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main VAR CONSTANT kh : H; END_VAR VAR o1 : INT; o2 : INT; END_VAR
+kh.PF^.v := 5; o1 := gs.v; o2 := gt.v;
+END_PROGRAM`;
+
+  it.each([
+    ["a FUNCTION's address of a global", "PF := Gp();"],
+    ["a pointer passed through", "PF := Pass(ADR(gs));"],
+    ["a pointer passed by name", "PF := Pass(p := Pass(Gp()));"],
+    ["one of two globals", "PF := Two(ADR(gt));"],
+    ["the address of an in-out", "PF := AdrOf(gs);"],
+    ["a METHOD of the block", "PF := Outer();"],
+    [
+      "a local of the GET",
+      "VAR t : POINTER TO S; END_VAR t := Gp(); PF := Pass(t);",
+    ],
+  ])("reaches %s", (_name, getter) => {
+    expect(messages(source(getter))).toEqual([]);
+  });
+
+  it("reaches a global through a REF_TO", () => {
+    expect(messages(source("PF := Rf();", "REF_TO S"))).toEqual([]);
+  });
+
+  it.each([
+    ["a member passed through", "PF := Pass(ADR(own));"],
+    ["a member passed by name", "PF := Pass(p := ADR(own));"],
+    ["a member on one path", "PF := Two(ADR(own));"],
+    ["the address of an in-out bound to a member", "PF := AdrOf(own);"],
+    ["a member through a recursive call", "PF := Again(ADR(own), 3);"],
+    ["a METHOD's address of a member", "PF := Inner();"],
+    ["a result the FUNCTION hands to another", "PF := Handed();"],
+    [
+      "a local of the GET that holds a member",
+      "VAR t : POINTER TO S; END_VAR t := ADR(own); PF := Pass(t);",
+    ],
+  ])("is refused for %s", (_name, getter) => {
+    expect(messages(source(getter))).toEqual([
+      "Cannot assign to CONSTANT variable 'kh'",
+    ]);
+  });
+});
+
 describe.skipIf(!hasGpp)("the built programs", () => {
   let tempDir = "";
   let pchPath = "";
@@ -216,5 +281,20 @@ r := MUX(1, r, SEL(g, r, REF(b)), REF(a)); o2 := r^;
 r := SEL(g, REF(b), SEL(g, REF(b), ADR(a))); o3 := r^;
 END_PROGRAM`;
     expect(run(source, printed(3), "nested")).toEqual(["4", "5", "4"]);
+  }, 60000);
+
+  it("write through a PROPERTY what a FUNCTION's pointer reaches", () => {
+    const source = `TYPE S : STRUCT v : INT; END_STRUCT; END_TYPE
+VAR_GLOBAL gs : S; gt : S; END_VAR
+FUNCTION Gp : POINTER TO S Gp := ADR(gs); END_FUNCTION
+FUNCTION Pass : POINTER TO S VAR_INPUT p : POINTER TO S; END_VAR Pass := p; END_FUNCTION
+FUNCTION_BLOCK H
+PROPERTY PUBLIC PF : POINTER TO S GET PF := Gp(); END_GET END_PROPERTY
+PROPERTY PUBLIC PG : POINTER TO S GET PG := Pass(ADR(gt)); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main VAR CONSTANT kh : H; END_VAR VAR o1 : INT; o2 : INT; END_VAR
+kh.PF^.v := 5; kh.PG^.v := 6; o1 := gs.v; o2 := gt.v;
+END_PROGRAM`;
+    expect(run(source, printed(2), "property")).toEqual(["5", "6"]);
   }, 60000);
 });

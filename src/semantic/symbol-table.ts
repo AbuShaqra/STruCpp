@@ -9,16 +9,20 @@
 
 import type {
   AccessStep,
+  Argument,
   CompilationUnit,
   ElementaryType,
   EnumType,
   Expression,
+  FunctionCallExpression,
   FunctionDeclaration,
   FunctionBlockDeclaration,
   InterfaceDeclaration,
+  MethodCallExpression,
   MethodDeclaration,
   ProgramDeclaration,
   PropertyDeclaration,
+  RefExpression,
   ReferenceKind,
   Statement,
   TestFile,
@@ -1065,6 +1069,8 @@ interface GetterPointsData {
   members: Map<string, PendingTarget[]>;
   paths: Map<string, PendingTarget[]>;
   locals: Map<string, PendingTarget[]>;
+  /** The bodies that pass their own result variable on, by scope key: a call may set it. */
+  passedResults: Set<string>;
 }
 
 const getterPointsCache = new WeakMap<CompilationUnit, GetterPointsData>();
@@ -1072,6 +1078,57 @@ const testGetterPointsCache = new WeakMap<
   CompilationUnit,
   WeakMap<TestFile, GetterPointsData>
 >();
+
+/** The names a body declares with their types, a FUNCTION's or METHOD's result included. */
+function localsOfCallable(
+  blocks: readonly VarBlock[],
+  callable: FunctionDeclaration | MethodDeclaration | undefined,
+): Map<string, TypeReference> {
+  const locals = new Map<string, TypeReference>();
+  if (callable?.returnType !== undefined) {
+    locals.set(callable.name.toUpperCase(), callable.returnType);
+  }
+  for (const block of blocks) {
+    // A constant global keeps its own storage, which is no local's
+    if (
+      callable !== undefined &&
+      block.blockType === "VAR_EXTERNAL" &&
+      block.isConstant
+    ) {
+      continue;
+    }
+    for (const decl of block.declarations) {
+      for (const name of decl.names) locals.set(name.toUpperCase(), decl.type);
+    }
+  }
+  return locals;
+}
+
+/** Whether `callable`'s body gives its result variable to a call, which may set it. */
+function passesResult(
+  callable: FunctionDeclaration | MethodDeclaration,
+): boolean {
+  const upper = callable.name.toUpperCase();
+  let passed = false;
+  for (const stmt of callable.body) {
+    walkAST(stmt, (node) => {
+      const operand =
+        node.kind === "RefExpression"
+          ? (node as RefExpression).operand
+          : node.kind === "Argument"
+            ? (node as Argument).value
+            : undefined;
+      const value = withoutParens(operand);
+      if (
+        value?.kind === "VariableExpression" &&
+        value.name.toUpperCase() === upper
+      ) {
+        passed = true;
+      }
+    });
+  }
+  return passed;
+}
 
 /** Pointer/reference initializers and assignments across `ast`, for getter values. */
 function getterPointsData(
@@ -1090,6 +1147,7 @@ function getterPointsData(
     members: new Map(),
     paths: new Map(),
     locals: new Map(),
+    passedResults: new Set(),
   };
   const add = (
     map: Map<string, PendingTarget[]>,
@@ -1274,8 +1332,13 @@ function getterPointsData(
     ownerName: string | undefined,
     members: ReadonlySet<string>,
     scopeKey: string,
+    /** The FUNCTION or METHOD the body is of: its name is its result variable. */
+    callable?: FunctionDeclaration | MethodDeclaration,
   ): void => {
-    const locals = namesAndTypes(blocks);
+    const locals = localsOfCallable(blocks, callable);
+    if (callable !== undefined && passesResult(callable)) {
+      data.passedResults.add(scopeKey);
+    }
     const ctx: CollectContext = {
       ...(ownerName !== undefined ? { ownerName } : {}),
       scopeKey,
@@ -1322,6 +1385,7 @@ function getterPointsData(
         fb.name,
         members,
         `METHOD:${fb.name.toUpperCase()}:${method.name.toUpperCase()}`,
+        method,
       );
     }
     for (const prop of fb.properties) {
@@ -1405,6 +1469,7 @@ function getterPointsData(
       undefined,
       new Set(),
       `FN:${fn.name.toUpperCase()}`,
+      fn,
     );
   }
   if (testFile !== undefined) {
@@ -1963,6 +2028,8 @@ function walkConstantPath(
     receiverInit?: ObjectInit;
     thisIsReceiver: boolean;
     seen: Set<string>;
+    /** What the parameters of the FUNCTION or METHOD being read were given. */
+    given?: ReadonlyMap<string, InsideResult>;
   }
   type TargetState =
     | {
@@ -2182,6 +2249,7 @@ function walkConstantPath(
   const pendingContext = (
     pending: PendingTarget,
     seen: Set<string>,
+    given: ReadonlyMap<string, InsideResult> | undefined,
   ): ResolveContext => {
     const owner =
       pending.ownerName === undefined
@@ -2194,6 +2262,7 @@ function walkConstantPath(
       ...(pending.scopeKey !== undefined ? { scopeKey: pending.scopeKey } : {}),
       thisIsReceiver: false,
       seen,
+      ...(given !== undefined ? { given } : {}),
     };
   };
   const initContext = (init: InitValue, seen: Set<string>): ResolveContext => ({
@@ -2221,13 +2290,109 @@ function walkConstantPath(
       ) {
         return classifyPlace(e.arguments[0]!.value, ctx);
       }
-      return "unknown";
+      return classifyCall(e, ctx);
     }
+    if (e.kind === "MethodCallExpression") return classifyCall(e, ctx);
     if (e.kind === "VariableExpression") {
       return classifyVariable(e, ctx, false);
     }
     if (e.kind === "LiteralExpression") return "outside";
     return "unknown";
+  };
+  /** The METHOD `name` a call on `fb`'s own instance runs, and the block declaring it. */
+  const methodInChain = (
+    fb: FunctionBlockSymbol,
+    name: string,
+  ): { owner: FunctionBlockSymbol; method: MethodDeclaration } | undefined => {
+    const seen = new Set<FunctionBlockSymbol>();
+    let current: FunctionBlockSymbol | undefined = fb;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const method = declarationNamed(current.declaration.methods, name);
+      if (method !== undefined) return { owner: current, method };
+      current = tables.lookupFunctionBlockBase(current);
+    }
+    return undefined;
+  };
+  /** Where the result of a source FUNCTION, or of a METHOD of the own instance, points. */
+  const classifyCall = (
+    call: FunctionCallExpression | MethodCallExpression,
+    ctx: ResolveContext,
+  ): InsideResult => {
+    if (points === undefined || context.ast === undefined) return "unknown";
+    let name: string;
+    let onSelf = false;
+    if (call.kind === "MethodCallExpression") {
+      const object = withoutParens(call.object);
+      if (
+        object?.kind !== "VariableExpression" ||
+        object.name.toUpperCase() !== "THIS" ||
+        expressionSteps(object).some((step) => step.kind !== "dereference")
+      ) {
+        return "unknown";
+      }
+      name = call.methodName.toUpperCase();
+      onSelf = true;
+    } else {
+      if (call.instance !== undefined) return "unknown";
+      name = call.functionName.toUpperCase();
+      if (name.startsWith("THIS.")) {
+        name = name.slice("THIS.".length);
+        onSelf = true;
+      }
+    }
+    const own =
+      ctx.owner === undefined ? undefined : methodInChain(ctx.owner, name);
+    if (!onSelf && (ctx.locals.has(name) || ctx.members.has(name))) {
+      return "unknown";
+    }
+    const callable =
+      own?.method ??
+      (onSelf ? undefined : declarationNamed(context.ast.functions, name));
+    if (callable === undefined) return "unknown";
+    const scopeKey =
+      own === undefined
+        ? `FN:${name}`
+        : `METHOD:${own.owner.name.toUpperCase()}:${name}`;
+    if (points.passedResults.has(scopeKey)) return "unknown";
+    // Each parameter's value, or the variable an in-out is bound to
+    const given = new Map<string, InsideResult>();
+    const inputs = call.arguments.filter((a) => !a.isOutput);
+    let position = 0;
+    for (const block of callable.varBlocks) {
+      const inOut = block.blockType === "VAR_IN_OUT";
+      if (block.blockType !== "VAR_INPUT" && !inOut) continue;
+      for (const decl of block.declarations) {
+        const reference = referenceKindOf(decl.type, tables) !== "none";
+        for (const n of decl.names) {
+          const upperName = n.toUpperCase();
+          const arg =
+            inputs.find((a) => a.name?.toUpperCase() === upperName) ??
+            (inputs[position]?.name === undefined
+              ? inputs[position]
+              : undefined);
+          position++;
+          if (!inOut && !reference) continue;
+          given.set(
+            upperName,
+            arg === undefined
+              ? "unknown"
+              : inOut && reference
+                ? "unknown"
+                : inOut || referenceKindOf(decl.type, tables) === "reference_to"
+                  ? classifyPlace(arg.value, ctx)
+                  : classifyValue(arg.value, ctx),
+          );
+        }
+      }
+    }
+    return classifyPending(
+      points.locals,
+      `${scopeKey}:${name}`,
+      ctx.seen,
+      "L",
+      given,
+    );
   };
   const classifyPlace = (
     value: Expression,
@@ -2246,6 +2411,7 @@ function walkConstantPath(
     key: string,
     seen: Set<string>,
     kind: "G" | "M" | "P" | "L",
+    given?: ReadonlyMap<string, InsideResult>,
   ): InsideResult => {
     const entries = map.get(key);
     if (entries === undefined || entries.length === 0) return "unknown";
@@ -2255,7 +2421,7 @@ function walkConstantPath(
     try {
       return mergeResults(
         entries.map((pending) => {
-          const ctx = pendingContext(pending, seen);
+          const ctx = pendingContext(pending, seen, given);
           if (pending.asAddress === true) {
             return pointerOperandOf(pending.value) !== undefined
               ? classifyValue(pending.value, ctx)
@@ -2365,6 +2531,17 @@ function walkConstantPath(
       const type = ctx.locals.get(root);
       const refKind =
         type === undefined ? "none" : referenceKindOf(type, tables);
+      const given = ctx.given?.get(root);
+      if (given !== undefined) {
+        // An assignment in the body may replace what the call gave
+        const key = `${ctx.scopeKey ?? ""}:${root}`;
+        return points.locals.has(key)
+          ? mergeResults([
+              given,
+              classifyPending(points.locals, key, ctx.seen, "L", ctx.given),
+            ])
+          : given;
+      }
       if (placeMode) {
         if (refKind === "reference_to" && ctx.scopeKey !== undefined) {
           return classifyPending(
@@ -2372,6 +2549,7 @@ function walkConstantPath(
             `${ctx.scopeKey}:${root}`,
             ctx.seen,
             "L",
+            ctx.given,
           );
         }
         return "outside";
@@ -2382,6 +2560,7 @@ function walkConstantPath(
           `${ctx.scopeKey}:${root}`,
           ctx.seen,
           "L",
+          ctx.given,
         );
         if (local !== "unknown") return local;
       }
