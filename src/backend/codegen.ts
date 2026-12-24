@@ -29614,6 +29614,7 @@ export class CodeGenerator {
       value.unionMember !== true &&
       value.inOutInterfaceHold === undefined &&
       (!this.compositeExternals.has(value.name.toUpperCase()) ||
+        this.endsWithDereference(value) ||
         this.accessEndsInReference(value)) &&
       !this.indexesExternalString(value) &&
       this.lastFieldBitIndex(value) === undefined

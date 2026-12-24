@@ -35286,8 +35286,11 @@ export class TypeChecker {
       ) ?? this.pointerInOutCopy(input.type, argType);
     if (differs === undefined) {
       this.markInOutPointee(value, argType);
-      if (boundType !== argType && this.isValueAlias(input.type.name)) {
-        // The in-out is the alias's plain value, the reference holds its variable
+      if (
+        (boundType !== argType || this.endsWithDereference(value)) &&
+        this.isValueAlias(input.type.name)
+      ) {
+        // The in-out is the alias's plain value, a reference or REF_TO gives its variable
         arg.inOutCopy = true;
         arg.inOutAliasBase = true;
       }

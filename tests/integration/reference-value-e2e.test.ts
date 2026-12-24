@@ -227,6 +227,56 @@ END_PROGRAM
 `,
     expected: "6 6 8 6 1 0 0 0",
   },
+  {
+    name: "q^ of a REF_TO an alias as an in-out of that alias",
+    sets: ALL,
+    source: `TYPE A : INT; END_TYPE
+TYPE AW : WSTRING(8); END_TYPE
+TYPE AC : CHAR; END_TYPE
+TYPE AD : LDATE; END_TYPE
+TYPE S : STRUCT q : REF_TO A; v : A; END_STRUCT; END_TYPE
+VAR_GLOBAL ga : A; END_VAR
+FUNCTION F VAR_IN_OUT p : A; END_VAR ga := 5; p := p + 1; END_FUNCTION
+FUNCTION FW VAR_IN_OUT p : AW; END_VAR p := "abc"; END_FUNCTION
+FUNCTION FC VAR_IN_OUT p : AC; END_VAR p := 'x'; END_FUNCTION
+FUNCTION FD VAR_IN_OUT p : AD; END_VAR p := LDATE#2020-01-02; END_FUNCTION
+FUNCTION_BLOCK K VAR_IN_OUT p : A; END_VAR p := p + 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK G VAR q : REF_TO A; v : A; END_VAR
+METHOD PUBLIC M VAR_IN_OUT p : A; END_VAR p := p + 1; END_METHOD
+METHOD PUBLIC N : INT q := REF(v); M(p := q^); M(p := THIS.q^); N := v; END_METHOD
+END_FUNCTION_BLOCK
+${program(
+  "q : REF_TO A := REF(ga); x : A; w : AW; qw : REF_TO AW := REF(w); c : AC; qc : REF_TO AC := REF(c); d : AD; qd : REF_TO AD := REF(d); k : K; g : G; s : S; aq : ARRAY[0..1] OF REF_TO A;",
+  `F(p := q^); r[0] := ga; q := REF(x); k(p := q^); g.M(p := q^); r[1] := x;
+FW(p := qw^); r[2] := LEN(w); FC(p := qc^); r[3] := BOOL_TO_INT(c = 'x');
+FD(p := qd^); r[4] := BOOL_TO_INT(d = LDATE#2020-01-02); r[5] := g.N();
+s.q := REF(s.v); F(p := s.q^); aq[1] := REF(s.v); F(p := aq[1]^); r[6] := s.v;`,
+)}`,
+    expected: "6 2 3 1 1 2 2 0",
+    warnings: [],
+  },
+  {
+    name: "q^ of a shared REF_TO an alias as an in-out",
+    sets: ALL,
+    source: `TYPE A : INT; END_TYPE
+TYPE S : STRUCT q : REF_TO A; END_STRUCT; END_TYPE
+CONFIGURATION C
+VAR_GLOBAL gq : REF_TO A; ga : A; gs : S; END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM I WITH T : Main;
+END_RESOURCE
+END_CONFIGURATION
+FUNCTION F : INT VAR_IN_OUT p : A; END_VAR VAR_EXTERNAL ga : A; END_VAR ga := 5; p := p + 1; END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL gq : REF_TO A; ga : A; gs : S; END_VAR
+VAR r : ARRAY[0..7] OF INT; END_VAR
+gq := REF(ga); gs.q := REF(ga);
+F(p := gq^); r[0] := ga; F(p := gs.q^); r[1] := ga;
+END_PROGRAM
+`,
+    expected: "6 6 0 0 0 0 0 0",
+  },
 ];
 
 describe.skipIf(!hasGpp)("values reached through references", () => {
