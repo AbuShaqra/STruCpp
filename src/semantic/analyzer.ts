@@ -12974,6 +12974,18 @@ export class SemanticAnalyzer {
       (sym.kind === "type" || sym.kind === "functionBlock") &&
       this.inheritsMember(expr.name.toUpperCase(), ctx)
     ) {
+      const type = sym.kind === "type" ? sym.resolvedType : undefined;
+      const names = expr.fieldAccess[0]?.toUpperCase();
+      if (
+        type?.typeKind !== "enum" ||
+        !(type as EnumType).values.some((v) => v.toUpperCase() === names)
+      ) {
+        this.refuseInheritedPrivate(
+          expr.name.toUpperCase(),
+          ctx,
+          expr.sourceSpan,
+        );
+      }
       return;
     }
 
@@ -13791,6 +13803,15 @@ export class SemanticAnalyzer {
   ): void {
     const upper = name.toUpperCase();
     const hit = scope.lookup(upper);
+    // The scope of a derived block does not hold its base's members
+    if (
+      (hit?.kind === "type" || hit?.kind === "functionBlock") &&
+      hit === this.symbolTables.globalScope.lookup(upper) &&
+      this.inheritedPrivate(upper, ctx)?.kind === "variable"
+    ) {
+      this.refuseInheritedPrivate(upper, ctx, span);
+      return;
+    }
     if (
       this.hasExternalCode ||
       hit === undefined ||

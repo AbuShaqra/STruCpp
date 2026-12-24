@@ -1908,7 +1908,18 @@ export function lowerLibraryNamespaces(
   for (const t of ast.types) lowerNode(t, none);
   for (const b of ast.globalVarBlocks) lowerNode(b, none);
   for (const c of ast.configurations) lowerNode(c, none);
-  return errors;
+  return reportedOnce(errors);
+}
+
+/** `errors` without repeats: each variable of a TYPE holds a copy of its default, at one place in the source. */
+function reportedOnce(errors: readonly CompileError[]): CompileError[] {
+  const seen = new Set<string>();
+  return errors.filter((e) => {
+    const key = `${e.file ?? ""}:${e.line}:${e.column}:${e.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /**
@@ -2134,7 +2145,7 @@ export function lowerTestFileLibraryNamespaces(
       : {}),
   });
   testFile.libraryNamespacesLowered = true;
-  return errors;
+  return reportedOnce(errors);
 }
 
 /**

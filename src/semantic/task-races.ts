@@ -5,9 +5,10 @@
  * Only a CONFIGURATION global has a lock. Reported is what is certain: a
  * value of several words (STRING, STRUCT, ARRAY) one task stores and another
  * reads or stores, each by a path known here, and a function block instance
- * both tasks run with a body that stores into it, as a library block's body is
- * taken to do. A VAR_STAT counts as such a global, and two tasks storing into
- * one are reported for any type.
+ * both tasks run with a body that stores into it, also handed over as a
+ * VAR_IN_OUT. A library block's body is taken to do so, a METHOD of one where
+ * its archive records it. A VAR_STAT counts as such a global, and two tasks
+ * storing into one are reported for any type.
  */
 
 import type {
@@ -18,7 +19,11 @@ import type {
 } from "../frontend/ast.js";
 import { declarationNamed } from "../frontend/declaration-index.js";
 import type { ProjectModel } from "../project-model.js";
-import { CallReadTracer, type ProgramRun } from "./call-reads.js";
+import {
+  CallReadTracer,
+  type LibraryBlocks,
+  type ProgramRun,
+} from "./call-reads.js";
 import type { GlobalAccess } from "./fb-init-stores.js";
 import { samePlace } from "./index-ranges.js";
 
@@ -99,7 +104,7 @@ function meet(a: readonly string[], b: readonly string[]): boolean {
 export function unlockedTaskRaces(
   ast: CompilationUnit,
   model: ProjectModel,
-  isLibraryBlock: (upper: string) => boolean,
+  libraryBlocks: LibraryBlocks,
 ): TaskRace[] {
   const globals = new Map<string, { name: string; decl: VarDeclaration }>();
   const owner = new Map<string, string>();
@@ -128,7 +133,7 @@ export function unlockedTaskRaces(
     new Map([...globals].map(([k, { decl }]) => [k, decl])),
     false,
     undefined,
-    isLibraryBlock,
+    libraryBlocks,
   );
   const found = new Map<string, TaskRace>();
   for (const ofConfiguration of tasks) {
