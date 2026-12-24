@@ -4830,6 +4830,14 @@ export class TypeChecker {
           true,
         );
       }
+      if (
+        t.defaultValue &&
+        t.definition.kind === "SubrangeDefinition" &&
+        !this.elementExpressions.has(t.defaultValue)
+      ) {
+        this.typeInitializerCalls(t.defaultValue);
+        this.refuseElementOfOtherKind(t.name, t.defaultValue, true);
+      }
       if (t.defaultValue && t.definition.kind === "TypeReference") {
         this.checkCharInitialValue(t.name, t.defaultValue);
         if (t.definition.arrayDimensions === undefined) {
@@ -6327,9 +6335,7 @@ export class TypeChecker {
    * FUNCTION's value is graded by checkElementExpression.
    */
   private gradeInitializerElement(targetName: string, value: Expression): void {
-    const t = canonicalElementaryName(
-      this.subrangeBase(this.elementaryAliasName(targetName)),
-    );
+    const t = this.storedElementaryName(targetName);
     if (this.elementaryTypes[t] === undefined) return;
     const strictOrIec = this.strict || this.inOutErrors;
     const constant = untypedIntegerConstant(value);
@@ -6524,9 +6530,7 @@ export class TypeChecker {
       if (short === "DT" || short === "LDT") return "dt";
       return "number";
     };
-    const target = canonicalElementaryName(
-      this.elementaryAliasName(targetName),
-    );
+    const target = this.storedElementaryName(targetName);
     const targetKind = kindOf(target);
     if (targetKind === undefined || this.reportedCharValues.has(value)) return;
     // Typed without resolving the expression (that would retype it for
@@ -6572,7 +6576,7 @@ export class TypeChecker {
       }
     }
     if (valueName === undefined) return;
-    const source = canonicalElementaryName(this.elementaryAliasName(valueName));
+    const source = this.storedElementaryName(valueName);
     const valueType = this.elementaryTypes[source];
     const valueKind = kindOf(source);
     if (valueType === undefined || valueKind === undefined) return;
@@ -39674,6 +39678,14 @@ export class TypeChecker {
   /** The elementary type an alias stands for (upper-cased), else the name upper-cased. */
   private elementaryAliasName(name: string): string {
     const base = canonicalElementaryName(this.aliasBase(name));
+    return this.elementaryTypes[base] !== undefined ? base : name.toUpperCase();
+  }
+
+  /** The canonical elementary type an alias or subrange named `name` holds; `name` for any other type. */
+  private storedElementaryName(name: string): string {
+    const base = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(name)),
+    );
     return this.elementaryTypes[base] !== undefined ? base : name.toUpperCase();
   }
 

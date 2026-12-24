@@ -349,4 +349,77 @@ FUNCTION N : INT VAR_INPUT x : BOOL; END_VAR IF x THEN N := 1; END_IF; END_FUNCT
       ),
     ).toEqual([bool, bool]);
   });
+
+  const TIMES = `VAR_GLOBAL CONSTANT KT : TIME := T#9ms; KS : STRING := 'abc'; N : S1 := 5; END_VAR
+TYPE D : INT(-100..100) := T#7ms; A : S1; AD : S1 := T#8ms; U : UDINT(0..100); END_TYPE
+TYPE T : STRUCT f : S1 := T#5ms; g : A := KT; h : AD; d1 : D; END_STRUCT END_TYPE
+TYPE TU : STRUCT f : U := DT#1970-01-01-00:00:09; g : U := TOD#00:00:00.050; h : U := D#1970-01-01; END_STRUCT END_TYPE
+TYPE TT : STRUCT f : TIME; END_STRUCT END_TYPE
+`;
+
+  it("converts a TIME, date or CHAR stored in a subrange, and a subrange stored in a TIME", () => {
+    expect(
+      runCases(
+        `${TYPES}${POUS}${TIMES}VAR_GLOBAL ga : ARRAY[0..1] OF S1 := [T#4ms]; END_VAR
+`,
+        `v : T; w : T := (f := T#6ms); u : TU; a : ARRAY[0..1] OF S1 := [T#3ms, KT]; b : FB := (x := T#2ms); d1 : D; ad1 : AD; c : ARRAY[0..1] OF S1 := [CHAR#'A']; t1 : TT := (f := N); q : INT;`,
+        [
+          "r := v.f * 1000 + v.g * 100 + v.h * 10 + v.d1;",
+          "r := w.f;",
+          "r := u.f + u.g + u.h;",
+          "r := a[0] * 10 + a[1];",
+          "r := b.x;",
+          "r := d1 * 10 + ad1;",
+          "r := c[0];",
+          "r := TIME_TO_LINT(t1.f);",
+          "r := ga[0];",
+        ],
+      ),
+    ).toEqual(["5987", "6", "59", "39", "2", "78", "65", "5", "4"]);
+    expect(
+      warningsOf(
+        `${TYPES}TYPE T : STRUCT f : S1 := T#5ms; END_STRUCT END_TYPE
+PROGRAM Main VAR v : T; END_VAR ; END_PROGRAM`,
+      ),
+    ).toEqual([
+      "Cannot assign TIME to S1 without a conversion; use TIME_TO_INT",
+    ]);
+  });
+
+  it("checks a converted TIME against the subrange", () => {
+    expect(
+      runCases(TYPES, "a : ARRAY[0..1] OF S1 := [T#500ms];", ["r := a[0];"]),
+    ).toEqual(["Value 500 outside -100..100 stored in A"]);
+  });
+
+  it("refuses a STRING in a subrange, and under iec-3 a TIME", () => {
+    const program = (decls: string, vars = ""): string =>
+      `${TYPES}${POUS}VAR_GLOBAL CONSTANT KS : STRING := 'abc'; END_VAR
+TYPE T : STRUCT f : S1; END_STRUCT END_TYPE
+${decls}PROGRAM Main VAR ${vars} END_VAR ; END_PROGRAM`;
+    for (const source of [
+      program("", "v : T := (f := KS);"),
+      program("", "v : ARRAY[0..1] OF S1 := ['abc'];"),
+      program("", "v : FB := (x := KS);"),
+      program(
+        "TYPE V : STRUCT f : S1 := 'abc'; END_STRUCT END_TYPE\n",
+        "v : V;",
+      ),
+    ]) {
+      expect(errorsOf(source), source).toEqual(["Cannot assign STRING to S1"]);
+    }
+    expect(
+      errorsOf(program("TYPE V : INT(1..5) := 'abc'; END_TYPE\n", "v : V;")),
+    ).toEqual(["Cannot assign STRING to V"]);
+    for (const options of [{ dialect: "iec-3" }, { strict: true }]) {
+      expect(
+        errorsOf(
+          `${TYPES}PROGRAM Main VAR v : ARRAY[0..1] OF S1 := [T#5ms]; END_VAR ; END_PROGRAM`,
+          options,
+        ),
+      ).toEqual([
+        "Cannot assign TIME to S1 without a conversion; use TIME_TO_INT",
+      ]);
+    }
+  });
 });
