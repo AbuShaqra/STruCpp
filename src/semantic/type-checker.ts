@@ -3975,7 +3975,8 @@ export class TypeChecker {
       !array &&
       !block &&
       (this.isStructType(base) || this.isLibraryStructType(base));
-    if (!array && !block && !struct) return false;
+    const union = !array && !struct && this.isLibraryUnion(base);
+    if (!array && !block && !struct && !union) return false;
     const inner = unparenthesized(value);
     let message: string | undefined;
     if (
@@ -3999,7 +4000,7 @@ export class TypeChecker {
       }
       if (
         single !== undefined &&
-        (array || block || all || this.isEnumerationTypeName(single))
+        (array || block || union || all || this.isEnumerationTypeName(single))
       ) {
         message = array
           ? "Cannot assign a single value to an array"
@@ -6622,7 +6623,11 @@ export class TypeChecker {
         symbol.kind === "functionBlock" ||
         symbol.kind === "function") &&
       expr.fieldAccess.length === 0 &&
-      this.symbolTables.globalScope.definedByLibrary(expr.name);
+      (this.symbolTables.globalScope.definedByLibrary(expr.name) ||
+        // `TYPE E1 : (e0, e1)`: its value of the same name
+        enumNamed(expr.name)?.values.some(
+          (v) => v.toUpperCase() === expr.name.toUpperCase(),
+        ) === true);
     if (symbol.kind === "type" && !valueNamedAsType) {
       const type = enumNamed(symbol.name);
       return type !== undefined &&
@@ -6862,6 +6867,21 @@ export class TypeChecker {
     // Reached through a PROPERTY: its value's members are not internal checks
     let propertyChain = false;
     let annotatedSelfAccess = false;
+
+    // `z.a`, `z` of an alias of REFERENCE TO: a member of what it refers to
+    const through =
+      currentTypeName !== undefined &&
+      (expr.accessChain?.[0]?.kind === "field" ||
+        (expr.accessChain === undefined && expr.fieldAccess.length > 0))
+        ? this.referenceAliasTarget(currentTypeName)
+        : undefined;
+    if (
+      through?.levels.join() === "reference_to" &&
+      through.target.arrayDimensions === undefined
+    ) {
+      currentTypeName = through.target.name;
+      currentType = this.resolveNamedType(currentTypeName);
+    }
 
     // Resolve access chain (accessChain is the preferred path)
     if (expr.accessChain && expr.accessChain.length > 0 && this.ast) {
@@ -19785,6 +19805,42 @@ export class TypeChecker {
     return true;
   }
 
+  /** `pi^`, `pi` a POINTER TO an INTERFACE, for a REFERENCE TO a block. True when refused. */
+  private refuseInterfacePointee(
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    if (value.kind !== "VariableExpression") return false;
+    const shape = this.declaredReferenceShape(value, scope);
+    const itf =
+      shape?.chain.length === 0 ? this.interfaceNameOf(shape.base) : undefined;
+    const target = this.aliasExpandedShape(
+      referenceShapeOf(input.type) ?? { chain: [], base: input.type.name },
+    );
+    if (
+      itf === undefined ||
+      target.chain[0] !== "reference_to" ||
+      this.interfaceNameOf(target.base) !== undefined
+    ) {
+      return false;
+    }
+    const span = value.sourceSpan;
+    this.addError(
+      `${describeReferenceShape(target)} cannot refer to a variable of INTERFACE ${itf}`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
+  }
+
+  /** The variable in `((x))`; any other value as it is. */
+  private parenthesizedVariable(value: Expression): Expression {
+    const inner = unparenthesized(value);
+    return inner.kind === "VariableExpression" ? inner : value;
+  }
+
   /** The variable `x` of `REF(x)`. */
   private referencedOperand(value: Expression): VariableExpression | undefined {
     const inner = unparenthesized(value);
@@ -26434,6 +26490,13 @@ export class TypeChecker {
     }
   }
 
+  /** A UNION TYPE of a library. */
+  private isLibraryUnion(name: string): boolean {
+    if (typeNamed(this.ast, name) !== undefined) return false;
+    const def = this.symbolTables.lookupType(name)?.declaration?.definition;
+    return def?.kind === "StructDefinition" && def.isUnion === true;
+  }
+
   /** A UNION TYPE of this unit (feature union). */
   private isUnionType(name: string): boolean {
     if (this.ast === undefined) return false;
@@ -26954,7 +27017,14 @@ export class TypeChecker {
       if (arg.isOutput) return;
       const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input || input.inOut) return;
-      const value = arg.value;
+      const references =
+        input.type.referenceKind === "reference_to" ||
+        this.isReferenceToAlias(input.type);
+      // `F((x))` and `F(REF(x))` bind `x`, as REF= does
+      const value = references
+        ? (this.referencedOperand(arg.value) ??
+          this.parenthesizedVariable(arg.value))
+        : arg.value;
       if (
         !this.strict &&
         hasFeature(this.features, FEATURES.reference_to) &&
@@ -26995,10 +27065,10 @@ export class TypeChecker {
         );
         return;
       }
-      const array = this.arrayReferenceBinding(input.type, arg.value, scope);
+      const array = this.arrayReferenceBinding(input.type, value, scope);
       if (array !== undefined) {
         if (array !== "ok") {
-          const span = arg.value.sourceSpan;
+          const span = value.sourceSpan;
           this.addError(
             array.message,
             span.startLine,
@@ -27009,6 +27079,7 @@ export class TypeChecker {
         return;
       }
       if (this.refuseInterfaceReference(input.type, value, scope)) return;
+      if (this.refuseInterfacePointee(input, value, scope)) return;
       const target = this.aliasExpandedShape(
         referenceShapeOf(input.type) ?? { chain: [], base: input.type.name },
       );
@@ -27335,9 +27406,14 @@ export class TypeChecker {
       t.arrayDimensions !== undefined && shape !== undefined
         ? `ARRAY[${shape.dims.map((d) => `${d!.start}..${d!.end}`).join(", ")}] OF ${withInlineTypeKeys(shape.elementTypeName, this.symbolTables)}`
         : withInlineTypeKeys(t.name, this.symbolTables);
+    // An alias of an enumeration is its C++ type
     const elementKey = (name: string): string =>
       withInlineTypeKeys(
-        canonicalElementaryName(name.toUpperCase()),
+        canonicalElementaryName(
+          this.isEnumerationTypeName(this.aliasBase(name))
+            ? this.aliasBase(name).toUpperCase()
+            : name.toUpperCase(),
+        ),
         this.symbolTables,
       );
     if (want === undefined) {
@@ -27492,7 +27568,9 @@ export class TypeChecker {
         levelsOk &&
         want.length === 0 &&
         target.chain[0] === "reference_to" &&
-        this.sharesEnumBase(target.base, source.base)
+        (this.sharesEnumBase(target.base, source.base) ||
+          // A STRUCT that EXTENDS the target starts with its members
+          this.structExtendsAny(source.base, target.base))
       ) {
         value.boundAs = this.aliasBase(target.base);
         if (value.kind === "VariableExpression") {
@@ -34624,7 +34702,13 @@ export class TypeChecker {
         t.arrayKey === v.arrayKey;
       return sameLevels && same ? undefined : v;
     }
-    if (!this.isExactlyKnownType(t.base) || !this.isExactlyKnownType(v.base)) {
+    const known = [t.base, v.base].every(
+      (name) =>
+        this.isExactlyKnownType(name) ||
+        this.isEnumerationTypeName(name.toUpperCase()) ||
+        this.isLibraryStructType(name.toUpperCase()),
+    );
+    if (!known) {
       return undefined;
     }
     const sameLevels =
@@ -35950,6 +36034,35 @@ export class TypeChecker {
     this.checkFbOutputs(fbType, expr.arguments, scope, true);
   }
 
+  /** `f(o => x)`, `o` a REFERENCE TO an enumeration and `x` one to another. True when refused. */
+  private refuseReferenceCapture(
+    output: string,
+    value: VariableExpression,
+    scope: Scope,
+  ): boolean {
+    const shape = this.declaredReferenceShape(value, scope);
+    if (shape === undefined) return false;
+    const target = this.aliasExpandedShape(shape);
+    const [from, to] = [output, target.base].map((name) =>
+      this.aliasBase(name).toUpperCase(),
+    ) as [string, string];
+    if (
+      target.chain.join() !== "reference_to" ||
+      from === to ||
+      !(this.isEnumerationTypeName(from) || this.isEnumerationTypeName(to))
+    ) {
+      return false;
+    }
+    const span = value.sourceSpan;
+    this.addError(
+      `Cannot capture a REFERENCE TO ${from} in ${describeReferenceShape(target)} '${value.name}'`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
+  }
+
   /** The VAR_OUTPUT names of a PROGRAM declaration. */
   private programOutputNames(program: ProgramDeclaration): Set<string> {
     const names = new Set<string>();
@@ -36236,6 +36349,13 @@ export class TypeChecker {
           scope,
           false,
         );
+      }
+      if (
+        out !== undefined &&
+        out.referenceKind === "reference_to" &&
+        this.refuseReferenceCapture(out.typeName, arg.value, scope)
+      ) {
+        continue;
       }
       if (out !== undefined && out.referenceKind === "ref_to") {
         this.checkRefToOutputCapture(

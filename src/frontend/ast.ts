@@ -1298,7 +1298,7 @@ export type AccessStep =
  */
 export interface VariableExpression extends TypedNode {
   kind: "VariableExpression";
-  /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type. */
+  /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type, or base STRUCT. */
   boundAs?: string;
   name: string;
   subscripts: Expression[];

@@ -1808,24 +1808,23 @@ inline IEC_REFERENCE_TO<T> ref_bind(const IEC_REFERENCE_TO<T>& ref) noexcept {
 }
 /**
  * An enumeration's or integer's variable as one of T, an enumeration or
- * integer of the same base type, for a REFERENCE TO T.
+ * integer of the same base type, or a STRUCT that starts with T's members, for
+ * a REFERENCE TO T.
  */
 template<typename T, typename V>
 inline typename detail::ref_target<T>::type& iec_bound_as(V& var) noexcept {
     using Target = typename detail::ref_target<T>::type;
-    static_assert(sizeof(Target) == sizeof(V) && alignof(Target) == alignof(V),
-                  "the two types must have one layout");
-    static_assert(std::is_standard_layout<Target>::value && std::is_standard_layout<V>::value,
-                  "both types must be standard layout");
+    static_assert(sizeof(Target) <= sizeof(V) && alignof(Target) <= alignof(V),
+                  "the variable must hold the target's layout");
     // A member inside a property getter, which C++ sees as const (see bind)
     return reinterpret_cast<Target&>(const_cast<std::remove_const_t<V>&>(var));
 }
 /** A reference to such a variable: the same binding, with its lock. */
 template<typename T, typename U>
 inline const IEC_REFERENCE_TO<T>& iec_bound_as(const IEC_REFERENCE_TO<U>& ref) noexcept {
-    static_assert(sizeof(typename detail::ref_target<T>::type) ==
+    static_assert(sizeof(typename detail::ref_target<T>::type) <=
                       sizeof(typename detail::ref_target<U>::type),
-                  "the two types must have one layout");
+                  "the variable must hold the target's layout");
     return reinterpret_cast<const IEC_REFERENCE_TO<T>&>(ref);
 }
 template<typename T, typename U>

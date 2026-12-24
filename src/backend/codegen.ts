@@ -11262,6 +11262,7 @@ export class CodeGenerator {
       ...target,
       fieldAccess: target.fieldAccess.slice(0, -1),
     };
+    delete baseVar.namedBitIndex;
     if (target.accessChain) {
       const trimmed = this.trimLastFieldFromAccessChain(target.accessChain);
       if (trimmed) baseVar.accessChain = trimmed;
@@ -16229,8 +16230,7 @@ export class CodeGenerator {
       !expr.isDereference &&
       expr.subscripts.length === 0 &&
       expr.fieldAccess.length > 0 &&
-      (expr.namedBitIndex === true ||
-        expr.fieldAccess.every((f) => /^\d+$/.test(f)))
+      this.selectsOnlyBits(expr)
     ) {
       return this.renderAccessTail(
         this.sharedReferenceBinding(expr.name),
@@ -16549,6 +16549,8 @@ export class CodeGenerator {
             expr.fieldAccess[0]!,
           ) === undefined)) ||
         (!this.currentScopeVarTypes.has(nameUpper) &&
+          // `COLOR.a` of a global STRUCT COLOR beside the enumeration
+          this.globalDeclType(nameUpper) === undefined &&
           !this.isCurrentFunctionResult(nameUpper)))
     ) {
       if (
@@ -17215,8 +17217,15 @@ export class CodeGenerator {
       !expr.isDereference &&
       expr.subscripts.length === 0 &&
       expr.fieldAccess.length > 0 &&
-      (expr.namedBitIndex === true ||
-        expr.fieldAccess.every((f) => /^\d+$/.test(f)))
+      this.selectsOnlyBits(expr)
+    );
+  }
+
+  /** Every field is a bit number, the last one possibly a constant's name. */
+  private selectsOnlyBits(expr: VariableExpression): boolean {
+    const last = expr.fieldAccess.length - 1;
+    return expr.fieldAccess.every(
+      (f, i) => /^\d+$/.test(f) || (expr.namedBitIndex === true && i === last),
     );
   }
 
