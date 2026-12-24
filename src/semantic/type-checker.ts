@@ -40317,6 +40317,13 @@ export class TypeChecker {
   ): void {
     const enums = new Set<string>();
     const ranges: Array<{ lo: number; hi: number; named: boolean }> = [];
+    const selectorType = stmt.selector.resolvedType;
+    const selectorBase =
+      selectorType === undefined
+        ? undefined
+        : selectorType.typeKind === "enum"
+          ? this.enumBaseElementary(selectorType)?.name
+          : this.integerOrBitBase(selectorType);
     for (const c of stmt.cases) {
       for (const label of c.labels) {
         // A range bound that is a variable lowers to runtime comparisons
@@ -40326,6 +40333,10 @@ export class TypeChecker {
           const variable = this.refuseVariableCaseLabel(value, scope);
           this.markCaseLabelConstant(value, scope);
           if (!variable) this.refuseCalledCaseLabel(value);
+          // A `**` in a label is the integer power it is elsewhere
+          if (selectorBase !== undefined) {
+            this.markIntegerPowers(value, selectorBase);
+          }
           this.checkMixedSignLabel(stmt.selector, label, value);
         }
         let named =

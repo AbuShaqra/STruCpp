@@ -330,3 +330,24 @@ describe("duration arithmetic functions in initial values", () => {
     ]);
   });
 });
+
+describe.skipIf(!hasGpp)("CASE labels with a power", () => {
+  it("match the integer power's value", () => {
+    const source = `
+VAR_GLOBAL CONSTANT K : INT := 2; END_VAR
+TYPE SR : INT(0..9); END_TYPE
+PROGRAM Main
+VAR r : ARRAY[1..6] OF LINT; i : INT; n : INT := -1; four : INT := 4; w : WORD; s : SR; l : LINT := 1099511627776; END_VAR
+CASE i OF 2 ** -1: r[1] := 1; ELSE r[1] := 2; END_CASE;
+CASE n OF (-1) ** -3: r[2] := 1; ELSE r[2] := 2; END_CASE;
+CASE four OF 2 ** -1 .. 2 ** 2: r[3] := 1; ELSE r[3] := 2; END_CASE;
+CASE w OF K ** -1: r[4] := 1; ELSE r[4] := 2; END_CASE;
+CASE s OF 7, 2 ** -1: r[5] := 1; ELSE r[5] := 2; END_CASE;
+CASE l OF 2 ** 40: r[6] := 1; ELSE r[6] := 2; END_CASE;
+END_PROGRAM
+`;
+    for (const [, options] of SETS) {
+      expect(run(source, 6, options)).toEqual(["1", "1", "1", "1", "1", "1"]);
+    }
+  });
+});
