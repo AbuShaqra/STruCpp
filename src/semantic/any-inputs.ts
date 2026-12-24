@@ -41,6 +41,7 @@ import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { parse as parseSource } from "../frontend/parser.js";
 import { buildAST } from "../frontend/ast-builder.js";
+import { declarationNamed } from "../frontend/declaration-index.js";
 
 /** The STRUCT an ANY input is in the callee (`__SYSTEM.AnyType`). */
 export const ANY_TYPE_NAME = "__SYSTEM_ANYTYPE";
@@ -487,7 +488,7 @@ export function lowerAnyInputs(
     for (const fn of a.manifest.functions) {
       const upper = fn.name.toUpperCase();
       if (callees.has(upper)) continue;
-      if (ast.functions.some((f) => f.name.toUpperCase() === upper)) continue;
+      if (declarationNamed(ast.functions, upper) !== undefined) continue;
       const params = fn.parameters.map((p) =>
         p.anyInput === true && p.direction === "input"
           ? { name: p.name, generic: p.type.toUpperCase() }

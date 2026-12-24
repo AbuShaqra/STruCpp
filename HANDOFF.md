@@ -271,8 +271,10 @@ This file is the summary; that file is the detail.
   (F139) the indices of an element given to a VAR_IN_OUT, ADR or an FB's input run in order (`orderedElements`), but for a shared CONFIGURATION
   global. A second review: an element of an ARRAY a PROPERTY returns by value is read as a value (`passesPropertyValue`; a reference dangled at -O2
   only), an in/out passed by copy computes its indices once, NOT keeps its sign in a subrange (`keepNotSigned`), X_TO_Y goes through aliases, a
-  selection of sums of one enumeration is a number. Open: (F140, speed) a program of 10,700
-  lines takes 13 s: `nodeToSourceSpan` is 11% and `walkAST`/`getChildren` another 11% of it; for after the findings.
+  selection of sums of one enumeration is a number. (F140, speed, branch `perf/lookups-by-name`, merged) names are looked up through
+  `declaration-index.ts` (`declarationNamed`, `declarationsNamed`), no longer by `list.find`; who renames a declaration in place calls `declarationsRenamed()`. 4000 METHODs compile in 1.9 s (12.1), 4000 FUNCTIONs in
+  1.7 s (6.6), 400 blocks in chains of 20 bases in 0.5 s (4.9), 4000 TYPEs in 0.6 s (3.5); time now grows with the size. The parser skips chevrotain's grammar checks (0.1 s a start); `grammar-validation.test.ts` runs them.
+  Left: a chain of about 1000 METHODs each calling the next overflows the stack (`callEffects`); an import takes 1 s, half of it chevrotain's own start.
   Tests: `value-widths-e2e.test.ts`. On Windows a compiled test program may end with 2304 after printing the right values: the `timeout` wrapper
   under load (`test-helpers.ts`), another program each time; rerun it alone.
 - **Values of calculations (PR #616), measured in Probe55, 56, 59, 64, 66, 68, 69, 72 and 73:** (F145) a calculation inside a conversion

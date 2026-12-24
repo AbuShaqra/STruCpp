@@ -33,6 +33,7 @@ import type {
 import { walkAST } from "../ast-utils.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 import type { StlibArchive } from "../library/library-manifest.js";
+import { declarationNamed } from "../frontend/declaration-index.js";
 
 // =============================================================================
 // Symbol Types
@@ -620,9 +621,9 @@ function getterValue(
       ? property.getter
       : property.getterMethod === undefined
         ? undefined
-        : owner.declaration.methods.find(
-            (m) =>
-              m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
+        : declarationNamed(
+            owner.declaration.methods,
+            property.getterMethod.toUpperCase(),
           )?.body;
   if (body === undefined) return [];
   const upper = property.name.toUpperCase();
@@ -630,8 +631,9 @@ function getterValue(
   const accessor =
     property.getterMethod === undefined
       ? undefined
-      : owner.declaration.methods.find(
-          (m) => m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
+      : declarationNamed(
+          owner.declaration.methods,
+          property.getterMethod.toUpperCase(),
         );
   const localBlocks = [
     ...(property.getterVarBlocks ?? []),
@@ -1596,9 +1598,7 @@ function walkConstantPath(
       const key = current.name.toUpperCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      const found = current.properties.find(
-        (p) => p.name.toUpperCase() === upper,
-      );
+      const found = declarationNamed(current.properties, upper);
       if (found !== undefined) return found;
       for (const base of current.extends ?? []) {
         const baseUpper = base.toUpperCase();
@@ -2091,8 +2091,9 @@ function walkConstantPath(
     const hasGetter =
       property.getter !== undefined && property.getter.length > 0;
     if (!hasGetter && property.getterMethod !== undefined) {
-      const accessor = owner.declaration.methods.find(
-        (m) => m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
+      const accessor = declarationNamed(
+        owner.declaration.methods,
+        property.getterMethod.toUpperCase(),
       );
       if (accessor !== undefined) blocks.push(...accessor.varBlocks);
       return {
@@ -4143,9 +4144,7 @@ export class SymbolTables {
       seen.add(current.name.toUpperCase());
       // A property of the same block wins over its member of the name;
       // a nearer block's member hides a base's property
-      const property = current.declaration.properties.find(
-        (p) => p.name.toUpperCase() === upper,
-      );
+      const property = declarationNamed(current.declaration.properties, upper);
       if (property !== undefined) return { property, owner: current };
       if (
         membersHide &&

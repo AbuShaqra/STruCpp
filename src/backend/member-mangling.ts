@@ -266,6 +266,8 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
     scopes.push(scope);
   }
   for (const scope of scopes) {
+    const uses = new Map<string, number>();
+    for (const { type } of scope) uses.set(type, (uses.get(type) ?? 0) + 1);
     for (const entry of scope) {
       const name = entry.name;
       // A user type, or a library one (by the C++ name it is emitted under)
@@ -275,7 +277,7 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
       ) {
         continue;
       }
-      if (scope.some((other) => other !== entry && other.type === name)) {
+      if ((uses.get(name) ?? 0) > (entry.type === name ? 1 : 0)) {
         result.add(name);
       }
     }

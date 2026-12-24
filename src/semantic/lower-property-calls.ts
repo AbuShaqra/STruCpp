@@ -22,7 +22,11 @@ import type {
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
-import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import {
+  blockNamed,
+  typeNamed,
+  declarationNamed,
+} from "../frontend/declaration-index.js";
 import type {
   LibraryFBEntry,
   LibraryManifest,
@@ -160,9 +164,7 @@ class PropertyCalls {
       if (field !== undefined) return ofLibrary(field);
     }
     // A PROGRAM a test declares an instance of
-    const program = this.unit.programs.find(
-      (p) => p.name.toUpperCase() === owner.toUpperCase(),
-    );
+    const program = declarationNamed(this.unit.programs, owner.toUpperCase());
     if (program !== undefined) return variableIn(program.varBlocks, upper);
     const seen = new Set<string>();
     const open = [owner.toUpperCase()];
@@ -179,9 +181,7 @@ class PropertyCalls {
         if (fb.extends !== undefined) open.push(fb.extends.toUpperCase());
         continue;
       }
-      const itf = this.unit.interfaces.find(
-        (i) => i.name.toUpperCase() === name,
-      );
+      const itf = declarationNamed(this.unit.interfaces, name);
       if (itf !== undefined) {
         const found = propertyIn(itf.properties, upper);
         if (found !== undefined) return found;
@@ -242,9 +242,7 @@ class PropertyCalls {
 
   /** Variable `upper` of the global list or PROGRAM `owner`. */
   private memberOfList(owner: string, upper: string): Declared | undefined {
-    const program = this.unit.programs.find(
-      (p) => p.name.toUpperCase() === owner,
-    );
+    const program = declarationNamed(this.unit.programs, owner);
     if (program !== undefined) return variableIn(program.varBlocks, upper);
     for (const block of this.unit.globalVarBlocks) {
       if (block.globalListName?.toUpperCase() !== owner) continue;
@@ -595,9 +593,7 @@ export function lowerTestPropertyCalls(
       (l) => l.name.toUpperCase() === fromLibrary?.toUpperCase(),
     );
     for (const library of own !== undefined ? [own, ...libraries] : libraries) {
-      const fb = library.functionBlocks.find(
-        (f) => f.name.toUpperCase() === upper,
-      );
+      const fb = declarationNamed(library.functionBlocks, upper);
       if (fb !== undefined) return { ...fb, library: library.name };
     }
     return undefined;

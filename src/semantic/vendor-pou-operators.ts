@@ -130,22 +130,30 @@ function globalNames(ast: CompilationUnit): Set<string> {
   return names;
 }
 
-/** Identifier tokens of a file with their spelling as written, in order. */
-type Spellings = Array<{
-  line: number;
-  col: number;
-  upper: string;
-  text: string;
-}>;
+/** The tokens of a file by upper-case name, each with its spelling as written, in order. */
+type Spellings = ReadonlyMap<
+  string,
+  Array<{ line: number; col: number; text: string }>
+>;
 
 function spellingsOf(text: string): Spellings {
   // The lexer upper-cases a copy of the same length, so offsets map to `text`.
-  return tokenize(text).tokens.map((t) => ({
-    line: t.startLine ?? 0,
-    col: t.startColumn ?? 0,
-    upper: t.image.toUpperCase(),
-    text: text.slice(t.startOffset, t.endOffset! + 1),
-  }));
+  const spellings = new Map<
+    string,
+    Array<{ line: number; col: number; text: string }>
+  >();
+  for (const t of tokenize(text).tokens) {
+    const upper = t.image.toUpperCase();
+    const token = {
+      line: t.startLine ?? 0,
+      col: t.startColumn ?? 0,
+      text: text.slice(t.startOffset, t.endOffset! + 1),
+    };
+    const list = spellings.get(upper);
+    if (list === undefined) spellings.set(upper, [token]);
+    else list.push(token);
+  }
+  return spellings;
 }
 
 /** The spelling of `nameUpper` as first written at or after `span` in its file. */
@@ -162,13 +170,20 @@ function spelled(
     tokens = spellingsOf(raw);
     cache.set(span.file, tokens);
   }
-  const hit = tokens.find(
-    (t) =>
-      t.upper === nameUpper &&
-      (t.line > span.startLine ||
-        (t.line === span.startLine && t.col >= span.startCol)),
-  );
-  return hit ? hit.text : nameUpper;
+  const named = tokens.get(nameUpper) ?? [];
+  let low = 0;
+  let high = named.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    const t = named[middle]!;
+    if (
+      t.line > span.startLine ||
+      (t.line === span.startLine && t.col >= span.startCol)
+    ) {
+      high = middle;
+    } else low = middle + 1;
+  }
+  return named[low]?.text ?? nameUpper;
 }
 
 function varMap(

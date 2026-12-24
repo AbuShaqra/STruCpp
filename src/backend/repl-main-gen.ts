@@ -19,6 +19,7 @@ import {
   typeShadowingMemberNames,
   userDefinedTypeNames,
 } from "./member-mangling.js";
+import { declarationNamed } from "../frontend/declaration-index.js";
 
 /**
  * Escape ST source for embedding in a C++ raw string literal with delimiter STRUCPP_SRC.
@@ -388,8 +389,9 @@ function generateWithConfiguration(
     for (const task of resource.tasks) {
       const intervalNs = task.interval?.nanoseconds ?? 0;
       for (const inst of task.programInstances) {
-        const astProg = ast.programs.find(
-          (p) => p.name.toUpperCase() === inst.programType.toUpperCase(),
+        const astProg = declarationNamed(
+          ast.programs,
+          inst.programType.toUpperCase(),
         );
         programs.push({
           displayName: inst.instanceName,

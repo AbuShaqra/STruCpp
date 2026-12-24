@@ -16,6 +16,7 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { stripEnEno } from "../ast-utils.js";
+import { declarationNamed } from "../frontend/declaration-index.js";
 
 /** The ADR or REF an address-valued expression takes its address from. */
 export interface AddressSource {
@@ -339,7 +340,7 @@ export function addressFit(
   for (let depth = 0; depth < 16; depth++) {
     if (NARROW.has(name) || NOT_INTEGER.has(name)) return { narrow: name };
     if (WIDE.has(name)) return "wide";
-    const def = types.find((t) => t.name.toUpperCase() === name)?.definition;
+    const def = declarationNamed(types, name)?.definition;
     if (def?.kind === "SubrangeDefinition") {
       name = def.baseType.name.toUpperCase();
     } else if (

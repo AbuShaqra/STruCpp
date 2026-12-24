@@ -37,6 +37,7 @@ import type {
 import type { CompileError } from "../types.js";
 import type { LibraryGroupOwnership } from "./library-ownership.js";
 import { withYieldedFunctions } from "./yield-library.js";
+import { declarationNamed } from "../frontend/declaration-index.js";
 
 type ChunkKind = LibraryChunk["kind"];
 
@@ -572,16 +573,14 @@ function blockMemberScope(
     own =
       base === undefined || seen.has(base)
         ? undefined
-        : ast.functionBlocks.find((f) => f.name.toUpperCase() === base);
+        : declarationNamed(ast.functionBlocks, base);
   }
   // The rest of the chain is a dependency's
   while (base !== undefined && !seen.has(base)) {
     seen.add(base);
     let entry: LibraryManifest["functionBlocks"][number] | undefined;
     for (const dep of dependencies) {
-      entry = dep.manifest.functionBlocks.find(
-        (f) => f.name.toUpperCase() === base,
-      );
+      entry = declarationNamed(dep.manifest.functionBlocks, base);
       if (entry !== undefined) break;
     }
     if (entry === undefined) break;
@@ -618,7 +617,7 @@ function collectInheritedReferences(
   let current = type;
   while (current.extends !== undefined) {
     const name = current.extends.name.toUpperCase();
-    const base = ast.types.find((t) => t.name.toUpperCase() === name);
+    const base = declarationNamed(ast.types, name);
     if (base === undefined) {
       const library = ownership.types.get(name) ?? ownership.names.get(name);
       const archive = dependencies.find((d) => d.manifest.name === library);

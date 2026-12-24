@@ -21,8 +21,9 @@
  * analysis, the project model, codegen — sees an ordinary initialiser.
  */
 
-import { typeNamed } from "./declaration-index.js";
+import { typeNamed, declarationNamed } from "./declaration-index.js";
 import type {
+  FunctionBlockDeclaration,
   ArrayLiteralExpression,
   StructDefinition,
   StructInitializerExpression,
@@ -434,8 +435,9 @@ function memberFieldsOf(
   let current: string | undefined = name.toUpperCase();
   while (current !== undefined && !seen.has(current)) {
     seen.add(current);
-    const fb = unit.functionBlocks.find(
-      (f) => f.name.toUpperCase() === current,
+    const fb: FunctionBlockDeclaration | undefined = declarationNamed(
+      unit.functionBlocks,
+      current,
     );
     if (fb === undefined) break;
     for (const block of fb.varBlocks) fields.push(...block.declarations);
@@ -451,9 +453,7 @@ function structDefinitionOf(
 ): StructDefinition | undefined {
   let current = name.toUpperCase();
   for (let depth = 0; depth < MAX_ALIAS_DEPTH; depth++) {
-    const def = unit.types.find(
-      (t) => t.name.toUpperCase() === current,
-    )?.definition;
+    const def = declarationNamed(unit.types, current)?.definition;
     if (def?.kind === "StructDefinition") return def;
     if (def?.kind !== "TypeReference") return undefined;
     current = def.name.toUpperCase();

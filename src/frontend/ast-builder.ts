@@ -113,6 +113,15 @@ function tokenToSourceSpan(token: IToken): SourceSpan {
  * Create a source span from a CST node.
  */
 function nodeToSourceSpan(node: CstNode): SourceSpan {
+  return { ...spanOfNode(node) };
+}
+
+const nodeSpans = new WeakMap<CstNode, Readonly<SourceSpan>>();
+
+/** The span of a node, kept: every node around it asks for it again. */
+function spanOfNode(node: CstNode): Readonly<SourceSpan> {
+  const known = nodeSpans.get(node);
+  if (known !== undefined) return known;
   const children = node.children as CstChildren;
   let startLine = Number.MAX_SAFE_INTEGER;
   let endLine = 0;
@@ -145,7 +154,7 @@ function nodeToSourceSpan(node: CstNode): SourceSpan {
         }
       } else {
         // It's a CstNode — recurse to find nested tokens
-        const subSpan = nodeToSourceSpan(child);
+        const subSpan = spanOfNode(child);
         if (
           subSpan.startLine > 0 &&
           (subSpan.startLine < startLine ||
@@ -165,13 +174,15 @@ function nodeToSourceSpan(node: CstNode): SourceSpan {
     }
   }
 
-  return {
+  const span = {
     file: "",
     startLine: startLine === Number.MAX_SAFE_INTEGER ? 0 : startLine,
     endLine,
     startCol: startCol === Number.MAX_SAFE_INTEGER ? 0 : startCol,
     endCol,
   };
+  nodeSpans.set(node, span);
+  return span;
 }
 
 /** Type name of an anonymous enumeration until `lowerInlineTypes` names it. */

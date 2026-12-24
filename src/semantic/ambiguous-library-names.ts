@@ -14,7 +14,7 @@
  * See docs/DIALECTS.md "Library namespaces".
  */
 
-import { blockNamed } from "../frontend/declaration-index.js";
+import { blockNamed, declarationNamed } from "../frontend/declaration-index.js";
 import type {
   ActionDeclaration,
   ArrayDefinition,
@@ -638,9 +638,7 @@ function collectUses(
   // `ACTION P.A` written outside its POU
   for (const a of ast.actions) {
     const owner = (a.owner ?? a.name).toUpperCase();
-    const pou =
-      blockNamed(ast, owner) ??
-      ast.programs.find((p) => p.name.toUpperCase() === owner);
+    const pou = blockNamed(ast, owner) ?? declarationNamed(ast.programs, owner);
     c.walk(
       pou?.name ?? owner,
       a,

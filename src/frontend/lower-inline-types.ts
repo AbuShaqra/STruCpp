@@ -43,6 +43,7 @@ import {
   resolveArrayElementType,
   resolveFieldDeclaration,
 } from "../semantic/type-utils.js";
+import { declarationNamed } from "./declaration-index.js";
 
 /** Inline enumerations visible in one body, by uppercase member name. */
 type LocalEnumMembers = Map<string, TypeDeclaration[]>;
@@ -377,7 +378,7 @@ function declaredEnumHasMember(
   let current = typeName.toUpperCase();
   while (!seen.has(current)) {
     seen.add(current);
-    const type = unit.types.find((t) => t.name.toUpperCase() === current);
+    const type = declarationNamed(unit.types, current);
     if (type === undefined) return false;
     if (type.definition.kind === "EnumDefinition") {
       return type.definition.members.some(
@@ -427,9 +428,7 @@ function dereferenceType(
   let current = type.name.toUpperCase();
   while (!seen.has(current)) {
     seen.add(current);
-    const declaration = unit.types.find(
-      (t) => t.name.toUpperCase() === current,
-    );
+    const declaration = declarationNamed(unit.types, current);
     if (declaration?.definition.kind !== "TypeReference") return undefined;
     const def = declaration.definition;
     if (def.referenceKind === "pointer_to" || def.referenceKind === "ref_to") {
@@ -552,9 +551,7 @@ function resolveAlias(typeName: string, unit: CompilationUnit): string {
   let current = typeName.toUpperCase();
   while (!seen.has(current)) {
     seen.add(current);
-    const declaration = unit.types.find(
-      (t) => t.name.toUpperCase() === current,
-    );
+    const declaration = declarationNamed(unit.types, current);
     if (
       declaration?.definition.kind !== "TypeReference" ||
       declaration.definition.arrayDimensions !== undefined ||
@@ -574,9 +571,7 @@ function fbInputs(typeName: string, unit: CompilationUnit): InputDecl[] {
   let current = resolveAlias(typeName, unit);
   while (!seen.has(current)) {
     seen.add(current);
-    const fb = unit.functionBlocks.find(
-      (f) => f.name.toUpperCase() === current,
-    );
+    const fb = declarationNamed(unit.functionBlocks, current);
     if (fb === undefined) break;
     chain.unshift(inputDeclarations(fb.varBlocks));
     if (fb.extends === undefined) break;
@@ -595,11 +590,9 @@ function methodInputs(
   let current = resolveAlias(typeName, unit);
   while (!seen.has(current)) {
     seen.add(current);
-    const fb = unit.functionBlocks.find(
-      (f) => f.name.toUpperCase() === current,
-    );
+    const fb = declarationNamed(unit.functionBlocks, current);
     if (fb !== undefined) {
-      const method = fb.methods.find((m) => m.name.toUpperCase() === wanted);
+      const method = declarationNamed(fb.methods, wanted);
       if (method !== undefined) return inputDeclarations(method.varBlocks);
       if (fb.extends === undefined) break;
       current = resolveAlias(fb.extends, unit);
@@ -611,7 +604,7 @@ function methodInputs(
         i.aliases?.some((alias) => alias.toUpperCase() === current) === true,
     );
     if (iface !== undefined) {
-      const method = iface.methods.find((m) => m.name.toUpperCase() === wanted);
+      const method = declarationNamed(iface.methods, wanted);
       if (method !== undefined) return inputDeclarations(method.varBlocks);
     }
     break;
@@ -643,7 +636,7 @@ function functionCallInputs(
   ctx: TargetContext,
 ): InputDecl[] {
   const upper = call.functionName.toUpperCase();
-  const fn = ctx.unit.functions.find((f) => f.name.toUpperCase() === upper);
+  const fn = declarationNamed(ctx.unit.functions, upper);
   if (fn !== undefined) return inputDeclarations(fn.varBlocks);
   const dot = call.functionName.lastIndexOf(".");
   if (dot > 0) {

@@ -1041,6 +1041,7 @@ export function applySharedDeclarationNames(
         : {}),
     };
     fn.name = entry?.emittedName ?? original;
+    declarationsRenamed();
     record(fn, original);
     visit(fn, ctx);
   }
@@ -1050,6 +1051,7 @@ export function applySharedDeclarationNames(
     const original = fb.name;
     const entry = map.get(original.toUpperCase())?.types;
     fb.name = entry?.emittedName ?? original;
+    declarationsRenamed();
     record(fb, original);
     visit(fb, { map, shadow: new Set(), library: libraryOf(fb) });
   }
@@ -1065,6 +1067,7 @@ export function applySharedDeclarationNames(
     const original = itf.name;
     const entry = map.get(original.toUpperCase())?.types;
     itf.name = entry?.emittedName ?? original;
+    declarationsRenamed();
     record(itf, original);
     visit(itf, { map, shadow: new Set(), library: libraryOf(itf) });
   }

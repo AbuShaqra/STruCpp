@@ -817,6 +817,7 @@ export function renameRuntimeCollidingPous(
       f.name = cpp;
     }
   }
+  declarationsRenamed();
   for (const [upper, cpp] of library.types) {
     if (!display.has(cpp.toUpperCase())) display.set(cpp.toUpperCase(), upper);
   }

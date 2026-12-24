@@ -61,6 +61,7 @@ import {
   creationPrograms,
   programAsBlock,
 } from "./pointer-flow.js";
+import { declarationNamed } from "../frontend/declaration-index.js";
 
 /** A global value read and its path; `inexact` where the path is not known (the whole global). */
 export type ValueRead = GlobalAccess & { inexact?: true };
@@ -332,9 +333,7 @@ export class CallReadTracer {
       const fb = this.fbs.get(ty.name);
       if (fb === undefined) return;
       for (const owner of this.chain(fb)) {
-        const init = owner.methods.find(
-          (m) => m.name.toUpperCase() === "FB_INIT",
-        );
+        const init = declarationNamed(owner.methods, "FB_INIT");
         if (init !== undefined) this.runMethod(unit, owner, init, fb);
         for (const block of owner.varBlocks) {
           if (
@@ -1739,7 +1738,7 @@ export class CallReadTracer {
     upper: string,
   ): { fb: FunctionBlockDeclaration; prop: PropertyDeclaration } | undefined {
     for (const owner of this.chain(fb)) {
-      const prop = owner.properties.find((p) => p.name.toUpperCase() === upper);
+      const prop = declarationNamed(owner.properties, upper);
       if (prop !== undefined) return { fb: owner, prop };
     }
     return undefined;
@@ -1750,7 +1749,7 @@ export class CallReadTracer {
     name: string,
   ): MethodDeclaration | undefined {
     const upper = name.toUpperCase();
-    return fb.methods.find((m) => m.name.toUpperCase() === upper);
+    return declarationNamed(fb.methods, upper);
   }
 
   private findMethodInChain(

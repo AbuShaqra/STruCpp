@@ -47,6 +47,10 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import {
+  declarationNamed,
+  declarationsNamed,
+} from "../frontend/declaration-index.js";
 
 /** Where a name of a body is looked up. */
 export interface PointerScope {
@@ -716,8 +720,8 @@ export class PointerFlow {
   }
 
   private hasProperty(fb: FunctionBlockDeclaration, upper: string): boolean {
-    return this.chain(fb).some((owner) =>
-      owner.properties.some((p) => p.name.toUpperCase() === upper),
+    return this.chain(fb).some(
+      (owner) => declarationNamed(owner.properties, upper) !== undefined,
     );
   }
 
@@ -931,8 +935,8 @@ export class PointerFlow {
   private methodsNamed(
     fb: FunctionBlockDeclaration,
     upper: string,
-  ): MethodDeclaration[] {
-    return fb.methods.filter((m) => m.name.toUpperCase() === upper);
+  ): readonly MethodDeclaration[] {
+    return declarationsNamed(fb.methods, upper);
   }
 
   /** The declaration a name of a body is (local, member, VAR_EXTERNAL or global). */

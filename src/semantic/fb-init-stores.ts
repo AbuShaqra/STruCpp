@@ -23,6 +23,7 @@ import type {
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
 import { exactIntegerLiteralValue } from "../literal-utils.js";
+import { declarationNamed } from "../frontend/declaration-index.js";
 
 /** A global's upper-case name and the path accessed after it. */
 export interface GlobalAccess {
@@ -240,7 +241,7 @@ function fbInitBodies(
   }
   const out: Array<{ body: readonly Statement[]; externals: Set<string> }> = [];
   chain.forEach((fb, i) => {
-    const init = fb.methods.find((m) => m.name.toUpperCase() === "FB_INIT");
+    const init = declarationNamed(fb.methods, "FB_INIT");
     if (init === undefined) return;
     // An FB_init sees its own block and its bases, not a derived block's names
     const visible = chain.slice(i);

@@ -402,12 +402,13 @@ export function orderGlobalBlocks(
     return false;
   };
   if (tracer !== undefined) {
-    items.forEach((later, i) => {
+    // The globals before `later` whose creation writes one
+    const writers: string[] = [];
+    items.forEach((later) => {
       const self = later.name.toUpperCase();
       const reads = new Set(readsOf.get(self) ?? []);
       const deps = dependencies.get(self)!;
-      for (const earlier of items.slice(0, i)) {
-        const name = earlier.name.toUpperCase();
+      for (const name of reads.size === 0 ? [] : writers) {
         if (name === self || deps.includes(name)) continue;
         if (
           [...(writesOf.get(name) ?? [])].some((g) => reads.has(g)) &&
@@ -416,6 +417,7 @@ export function orderGlobalBlocks(
           deps.push(name);
         }
       }
+      if ([...(writesOf.get(self) ?? [])].length > 0) writers.push(self);
     });
   }
   const usesProgram = new Map<string, boolean>();

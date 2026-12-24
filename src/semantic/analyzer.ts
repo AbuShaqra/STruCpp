@@ -11,7 +11,11 @@ import type { SubrangeDefinition } from "../frontend/ast.js";
 import { canonicalElementaryName } from "./type-utils.js";
 import { INTEGER_RANGES } from "./integer-ranges.js";
 import { nestedScope, type NameScope } from "./nested-scope.js";
-import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import {
+  blockNamed,
+  typeNamed,
+  declarationNamed,
+} from "../frontend/declaration-index.js";
 import { internalToOtherLibrary } from "./group-internal.js";
 import { convertibleInSignature } from "./differing-signatures.js";
 import {
@@ -1062,9 +1066,7 @@ export class SemanticAnalyzer {
             i.aliases?.some((alias) => alias.toUpperCase() === ownerUpper) ===
               true,
         );
-      const own = decl?.methods.find(
-        (m) => m.name.toUpperCase() === methodUpper,
-      );
+      const own = declarationNamed(decl?.methods, methodUpper);
       if (decl === undefined || own === undefined) continue;
       const at = own.nameSpan ?? own.sourceSpan;
       this.addError(
@@ -2514,7 +2516,7 @@ export class SemanticAnalyzer {
         }
       } else if (reach.kind === "method") {
         const upper = reach.method.toUpperCase();
-        const method = prog.methods.find((m) => m.name.toUpperCase() === upper);
+        const method = declarationNamed(prog.methods, upper);
         if (!method) {
           error(
             `PROGRAM ${P} has no method or action '${reach.method}'`,
@@ -3653,7 +3655,7 @@ export class SemanticAnalyzer {
       const seen = new Set<FunctionBlockDeclaration>();
       while (fb !== undefined && !seen.has(fb)) {
         seen.add(fb);
-        const prop = fb.properties.find((p) => p.name.toUpperCase() === upper);
+        const prop = declarationNamed(fb.properties, upper);
         if (prop !== undefined) return prop.type;
         fb = fb.extends === undefined ? undefined : findFb(fb.extends);
       }
@@ -3864,7 +3866,7 @@ export class SemanticAnalyzer {
       const seen = new Set<FunctionBlockDeclaration>();
       while (fb !== undefined && !seen.has(fb)) {
         seen.add(fb);
-        const m = fb.methods.find((x) => x.name.toUpperCase() === upper);
+        const m = declarationNamed(fb.methods, upper);
         if (m !== undefined) return m;
         fb = fb.extends === undefined ? undefined : findFb(fb.extends);
       }
@@ -3912,7 +3914,7 @@ export class SemanticAnalyzer {
       // The POU's own METHOD before a FUNCTION of the same name
       const method = ownMethod?.(upper);
       if (method !== undefined) return inputsOf(method.varBlocks);
-      const fn = ast.functions.find((f) => f.name.toUpperCase() === upper);
+      const fn = declarationNamed(ast.functions, upper);
       return fn === undefined ? undefined : inputsOf(fn.varBlocks);
     };
     /**
@@ -3997,7 +3999,7 @@ export class SemanticAnalyzer {
       (name: string): MethodDeclaration | undefined =>
         pou.kind === "FunctionBlockDeclaration"
           ? methodOf(pou, name)
-          : pou.methods.find((m) => m.name.toUpperCase() === name);
+          : declarationNamed(pou.methods, name);
     /** The GET and SET bodies of `pou`'s properties, the property's name its value. */
     const checkProperties = (
       pou: FunctionBlockDeclaration,
@@ -6371,9 +6373,7 @@ export class SemanticAnalyzer {
         seen.add(base.name.toUpperCase());
         const declared: FunctionBlockDeclaration | undefined =
           fbMap.get(base.name.toUpperCase()) ?? base.declaration;
-        const found = declared?.properties.find(
-          (q) => q.name.toUpperCase() === upper,
-        );
+        const found = declarationNamed(declared?.properties, upper);
         if (found !== undefined) {
           check("Property", property, property.type, found.type);
           break;
@@ -7526,7 +7526,7 @@ export class SemanticAnalyzer {
    */
   private hasOwnMethod(upper: string, ctx: UndeclaredVarContext): boolean {
     const has = (methods: readonly { name: string }[] | undefined): boolean =>
-      methods?.some((m) => m.name.toUpperCase() === upper) === true;
+      declarationNamed(methods, upper) !== undefined;
     if (ctx.programName !== undefined) {
       const prog = this.symbolTables.lookupProgram(ctx.programName);
       return prog !== undefined && has(prog.declaration.methods);
@@ -8473,7 +8473,7 @@ export class SemanticAnalyzer {
     if (owner === undefined) return;
     const visibility = methodVisibility.get(`${owner}.${upper}`);
     const block = this.accessUnit && blockNamed(this.accessUnit, owner);
-    const method = block?.methods.find((m) => m.name.toUpperCase() === upper);
+    const method = declarationNamed(block?.methods, upper);
     const internal =
       block &&
       method &&
@@ -11313,9 +11313,7 @@ export class SemanticAnalyzer {
     const own = this.symbolTables.lookupFunctionBlock(ctx.fbName);
     if (own === undefined) return;
     if (this.symbolTables.getFBScope(ctx.fbName)?.lookupLocal(upper)) return;
-    if (
-      own.declaration.properties.some((p) => p.name.toUpperCase() === upper)
-    ) {
+    if (declarationNamed(own.declaration.properties, upper) !== undefined) {
       return;
     }
     const visited = new Set<FunctionBlockSymbol>([own]);
@@ -11344,9 +11342,7 @@ export class SemanticAnalyzer {
         }
         return;
       }
-      const prop = sym.declaration.properties.find(
-        (p) => p.name.toUpperCase() === upper,
-      );
+      const prop = declarationNamed(sym.declaration.properties, upper);
       if (prop !== undefined) {
         if (prop.visibility === "PRIVATE") {
           this.addError(
@@ -11412,19 +11408,16 @@ export class SemanticAnalyzer {
                   d.names.some((n) => n.toUpperCase() === fu),
                 ),
               ) ||
-                fbDecl.methods.some((m) => m.name.toUpperCase() === fu) ||
-                fbDecl.properties.some((p) => p.name.toUpperCase() === fu))
+                declarationNamed(fbDecl.methods, fu) !== undefined ||
+                declarationNamed(fbDecl.properties, fu) !== undefined)
             ) {
               return true;
             }
             if (
               fbSym !== undefined &&
-              (fbSym.declaration.properties.some(
-                (p) => p.name.toUpperCase() === fu,
-              ) ||
-                fbSym.declaration.methods.some(
-                  (m) => m.name.toUpperCase() === fu,
-                ) ||
+              (declarationNamed(fbSym.declaration.properties, fu) !==
+                undefined ||
+                declarationNamed(fbSym.declaration.methods, fu) !== undefined ||
                 [
                   ...fbSym.inputs,
                   ...fbSym.outputs,
@@ -11452,8 +11445,8 @@ export class SemanticAnalyzer {
         const pending = [iface];
         for (const i of pending) {
           if (
-            i.methods.some((m) => m.name.toUpperCase() === fu) ||
-            i.properties.some((p) => p.name.toUpperCase() === fu)
+            declarationNamed(i.methods, fu) !== undefined ||
+            declarationNamed(i.properties, fu) !== undefined
           ) {
             return true;
           }
@@ -11594,9 +11587,7 @@ export class SemanticAnalyzer {
       if (fbSym !== undefined) {
         // A PROPERTY of the block or of a base, read or written bare
         if (
-          fbSym.declaration.properties.some(
-            (p) => p.name.toUpperCase() === upper,
-          )
+          declarationNamed(fbSym.declaration.properties, upper) !== undefined
         ) {
           return true;
         }
@@ -11621,9 +11612,7 @@ export class SemanticAnalyzer {
             return true;
           }
           if (
-            parent.declaration.properties.some(
-              (p) => p.name.toUpperCase() === upper,
-            )
+            declarationNamed(parent.declaration.properties, upper) !== undefined
           ) {
             return true;
           }
@@ -11673,7 +11662,7 @@ export class SemanticAnalyzer {
    */
   private isOwnMethod(upper: string, ctx: UndeclaredVarContext): boolean {
     const has = (methods: readonly { name: string }[]): boolean =>
-      methods.some((m) => m.name.toUpperCase() === upper);
+      declarationNamed(methods, upper) !== undefined;
     if (ctx.programName !== undefined) {
       const prog = this.symbolTables.lookupProgram(ctx.programName);
       if (prog !== undefined && has(prog.declaration.methods)) {
@@ -11713,7 +11702,7 @@ export class SemanticAnalyzer {
     if (sym?.kind !== "program") return;
     const upper = parts[1]!.toUpperCase();
     const prog = sym.declaration;
-    if (prog.methods.some((m) => m.name.toUpperCase() === upper)) return;
+    if (declarationNamed(prog.methods, upper) !== undefined) return;
     const span = expr.sourceSpan;
     const isMember = prog.varBlocks.some((b) =>
       b.declarations.some((d) =>
@@ -11763,9 +11752,7 @@ export class SemanticAnalyzer {
       this.stdRegistry.isStandardFunction(upper) ||
       this.symbolTables.lookupFunction(upper) !== undefined ||
       // A FUNCTION_BLOCK of the same name hides the FUNCTION's symbol
-      this.undeclaredUnit?.functions.some(
-        (f) => f.name.toUpperCase() === upper,
-      ) === true ||
+      declarationNamed(this.undeclaredUnit?.functions, upper) !== undefined ||
       RUNTIME_CALLABLE_NAMES.has(upper) ||
       TABLE35_FUNCTIONS.has(upper)
     );
@@ -12139,9 +12126,7 @@ export class SemanticAnalyzer {
     sourceSymbolTables.defaultVarExternalAccess =
       this.defaultVarExternalAccess();
     sourceSymbolTables.getterTestFile = testFile;
-    const sourceRef = sourceAst?.functions.find(
-      (f) => f.name.toUpperCase() === "REF",
-    );
+    const sourceRef = declarationNamed(sourceAst?.functions, "REF");
     const symbolRef = sourceSymbolTables.lookupFunction("REF");
     const symbolCall =
       symbolRef !== undefined &&
@@ -13423,7 +13408,7 @@ export class SemanticAnalyzer {
       const methods = library ? fb.libraryMethods?.() : fb.declaration.methods;
       // An archive without method lists: the method is not known here
       if (methods === undefined) return;
-      const found = methods.find((m) => m.name.toUpperCase() === upper);
+      const found = declarationNamed(methods, upper);
       if (found !== undefined) {
         if (library && found.visibility !== "PUBLIC") {
           this.addError(
@@ -14175,7 +14160,7 @@ export function rewriteAmbiguousRefCalls(
       ownerName === undefined
         ? undefined
         : (blockNamed(ast, ownerName) ??
-          ast.programs.find((p) => p.name.toUpperCase() === ownerName));
+          declarationNamed(ast.programs, ownerName));
     rewriteRefExpressions(action.body, predicateFor(owner));
   }
 }
@@ -14245,7 +14230,7 @@ function rewriteRefExpressions(
 /** The unit declares its own FUNCTION or global TRUNC, which a `TRUNC(x)` call then names. */
 function declaresTrunc(ast: CompilationUnit): boolean {
   return (
-    ast.functions.some((f) => f.name.toUpperCase() === "TRUNC") ||
+    declarationNamed(ast.functions, "TRUNC") !== undefined ||
     [
       ...ast.globalVarBlocks,
       ...ast.configurations.flatMap((c) => c.varBlocks),

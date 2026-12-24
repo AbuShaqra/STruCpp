@@ -4,7 +4,11 @@
  * Which REFERENCE TO variables, members and inputs a compilation unit can
  * actually bind into a shared CONFIGURATION global, per callable scope.
  */
-import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import {
+  blockNamed,
+  typeNamed,
+  declarationNamed,
+} from "../frontend/declaration-index.js";
 import type {
   ASTNode,
   Argument,
@@ -243,7 +247,7 @@ function resolveTypeByName(
   ) {
     return { kind: "interface", name: upper };
   }
-  if (ast.programs.some((p) => p.name.toUpperCase() === upper)) {
+  if (declarationNamed(ast.programs, upper) !== undefined) {
     return { kind: "program", name: upper };
   }
   if (library?.isFB?.(upper) === true) return { kind: "fb", name: upper };
@@ -313,7 +317,7 @@ function findMethod(
 ): { method: MethodDeclaration; owner: string } | undefined {
   const upper = methodName.toUpperCase();
   for (const fb of fbChain(ast, fbName)) {
-    const method = fb.methods.find((m) => m.name.toUpperCase() === upper);
+    const method = declarationNamed(fb.methods, upper);
     if (method !== undefined) {
       return { method, owner: fb.name.toUpperCase() };
     }
@@ -385,9 +389,7 @@ function programMemberType(
   fieldUpper: string,
   library?: SharedReferenceLibrary,
 ): ResolvedType | undefined {
-  const program = ast.programs.find(
-    (p) => p.name.toUpperCase() === programName,
-  );
+  const program = declarationNamed(ast.programs, programName);
   if (program === undefined) return undefined;
   for (const block of program.varBlocks) {
     for (const decl of block.declarations) {
@@ -669,12 +671,8 @@ function methodReturnType(
       : resolveTypeRef(ast, method.returnType, new Set(), library);
   }
   if (type?.kind === "program") {
-    const program = ast.programs.find(
-      (p) => p.name.toUpperCase() === type.name,
-    );
-    const method = program?.methods.find(
-      (m) => m.name.toUpperCase() === methodName.toUpperCase(),
-    );
+    const program = declarationNamed(ast.programs, type.name);
+    const method = declarationNamed(program?.methods, methodName.toUpperCase());
     return method?.returnType === undefined
       ? undefined
       : resolveTypeRef(ast, method.returnType, new Set(), library);
@@ -720,7 +718,7 @@ function resolveExprType(
       return methodReturnType(ast, receiver, name.slice(dot + 1), library);
     }
     const upper = name.toUpperCase();
-    const fn = ast.functions.find((f) => f.name.toUpperCase() === upper);
+    const fn = declarationNamed(ast.functions, upper);
     if (fn !== undefined) {
       return resolveTypeRef(ast, fn.returnType, new Set(), library);
     }
@@ -732,12 +730,11 @@ function resolveExprType(
         : resolveTypeRef(ast, found.method.returnType, new Set(), library);
     }
     if (owner?.programName !== undefined) {
-      const program = ast.programs.find(
-        (p) => p.name.toUpperCase() === owner.programName!.toUpperCase(),
+      const program = declarationNamed(
+        ast.programs,
+        owner.programName.toUpperCase(),
       );
-      const method = program?.methods.find(
-        (m) => m.name.toUpperCase() === upper,
-      );
+      const method = declarationNamed(program?.methods, upper);
       return method?.returnType === undefined
         ? undefined
         : resolveTypeRef(ast, method.returnType, new Set(), library);
@@ -830,9 +827,7 @@ function interfaceMethod(
       i.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
   );
   if (iface === undefined) return undefined;
-  const method = iface.methods.find(
-    (m) => m.name.toUpperCase() === methodName.toUpperCase(),
-  );
+  const method = declarationNamed(iface.methods, methodName.toUpperCase());
   if (method !== undefined) return method;
   for (const base of iface.extends ?? []) {
     const inherited = interfaceMethod(ast, base, methodName, seen);
@@ -928,12 +923,8 @@ function callableForMethodType(
     return { inputs: interfaceInputs, targets };
   }
   if (receiver?.kind === "program") {
-    const program = ast.programs.find(
-      (p) => p.name.toUpperCase() === receiver.name,
-    );
-    const method = program?.methods.find(
-      (m) => m.name.toUpperCase() === methodName.toUpperCase(),
-    );
+    const program = declarationNamed(ast.programs, receiver.name);
+    const method = declarationNamed(program?.methods, methodName.toUpperCase());
     if (program === undefined || method === undefined) return undefined;
     return singleTargetCallable(
       programMethodReferenceScope(program.name, method.name),
@@ -995,7 +986,7 @@ function callableForFunctionCall(
       : undefined;
   }
   const upper = name.toUpperCase();
-  const fn = ast.functions.find((f) => f.name.toUpperCase() === upper);
+  const fn = declarationNamed(ast.functions, upper);
   if (fn !== undefined) {
     return singleTargetCallable(
       functionReferenceScope(fn.name),
@@ -1021,10 +1012,11 @@ function callableForFunctionCall(
     }
   }
   if (owner?.programName !== undefined) {
-    const program = ast.programs.find(
-      (p) => p.name.toUpperCase() === owner.programName!.toUpperCase(),
+    const program = declarationNamed(
+      ast.programs,
+      owner.programName.toUpperCase(),
     );
-    const method = program?.methods.find((m) => m.name.toUpperCase() === upper);
+    const method = declarationNamed(program?.methods, upper);
     if (program !== undefined && method !== undefined) {
       return singleTargetCallable(
         programMethodReferenceScope(program.name, method.name),

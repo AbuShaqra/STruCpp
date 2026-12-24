@@ -13,7 +13,11 @@
  * literal (`INT#1 + 2`).
  */
 
-import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import {
+  blockNamed,
+  typeNamed,
+  declarationNamed,
+} from "../frontend/declaration-index.js";
 import { getTypeBits } from "./type-utils.js";
 import type {
   AccessStep,
@@ -1491,13 +1495,11 @@ class BoundResolver {
       seen.add(current);
       const ownerName: string = current;
       const fb = blockNamed(this.ast, ownerName);
-      const prog = this.ast.programs.find(
-        (p) => p.name.toUpperCase() === ownerName,
-      );
+      const prog = declarationNamed(this.ast.programs, ownerName);
       const pou = fb ?? prog;
       if (pou === undefined) return false;
-      if (pou.methods.some((m) => m.name.toUpperCase() === name)) return true;
-      if (pou.actions?.some((a) => a.name.toUpperCase() === name) === true) {
+      if (declarationNamed(pou.methods, name) !== undefined) return true;
+      if (declarationNamed(pou.actions, name) !== undefined) {
         return true;
       }
       current = fb?.extends?.toUpperCase();
@@ -2049,7 +2051,7 @@ class BoundResolver {
       expr.arguments.length > standard.max ||
       expr.arguments.some((a) => a.isOutput) ||
       this.libraryFunctions.has(name) ||
-      this.ast.functions.some((f) => f.name.toUpperCase() === name) ||
+      declarationNamed(this.ast.functions, name) !== undefined ||
       (this.owner !== undefined && this.ownerHasMember(this.owner, name))
     ) {
       return undefined;
@@ -2072,7 +2074,7 @@ class BoundResolver {
     const name = expr.functionName.toUpperCase();
     if (
       this.libraryShadowsConversion(name) ||
-      this.ast.functions.some((f) => f.name.toUpperCase() === name) ||
+      declarationNamed(this.ast.functions, name) !== undefined ||
       (this.owner !== undefined && this.ownerHasMember(this.owner, name))
     ) {
       return undefined;
@@ -2156,7 +2158,7 @@ class BoundResolver {
       expr.arguments.length !== 1 ||
       arg === undefined ||
       this.libraryFunctions.has("TRUNC") ||
-      this.ast.functions.some((f) => f.name.toUpperCase() === "TRUNC") ||
+      declarationNamed(this.ast.functions, "TRUNC") !== undefined ||
       (this.owner !== undefined && this.ownerHasMember(this.owner, "TRUNC"))
     ) {
       return undefined;
@@ -3780,7 +3782,7 @@ export function resolveArrayBounds(
     if (name === undefined) return undefined;
     const upper = name.toUpperCase();
     return (
-      unit.programs.find((p) => p.name.toUpperCase() === upper)?.name ??
+      declarationNamed(unit.programs, upper)?.name ??
       blockNamed(unit, upper)?.name
     );
   };

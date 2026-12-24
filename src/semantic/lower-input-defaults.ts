@@ -17,7 +17,11 @@
  * has: a variable or METHOD of the instance, another parameter.
  */
 
-import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import {
+  blockNamed,
+  typeNamed,
+  declarationNamed,
+} from "../frontend/declaration-index.js";
 import type {
   CompilationUnit,
   EnumType,
@@ -441,16 +445,16 @@ class InputDefaults {
         continue;
       }
       if (pou.kind === "FunctionBlockDeclaration") {
-        const prop = pou.properties.find((p) => p.name.toUpperCase() === name);
+        const prop = declarationNamed(pou.properties, name);
         if (prop !== undefined) {
           return { type: prop.type, level, property: true };
         }
-        if (pou.methods.some((m) => m.name.toUpperCase() === name)) {
+        if (declarationNamed(pou.methods, name) !== undefined) {
           return { level, method: true };
         }
         continue;
       }
-      if (pou.methods.some((m) => m.name.toUpperCase() === name)) {
+      if (declarationNamed(pou.methods, name) !== undefined) {
         return { level, method: true };
       }
     }

@@ -19,7 +19,11 @@
  * An accessor without declarations is left alone.
  */
 
-import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import {
+  blockNamed,
+  typeNamed,
+  declarationNamed,
+} from "../frontend/declaration-index.js";
 import type {
   Argument,
   AssignmentStatement,
@@ -275,7 +279,7 @@ function bindsMember(
   if (!call.arguments.some(member)) return false;
   if (call.arguments.some((a) => a.isOutput && member(a))) return true;
   const upper = call.functionName.toUpperCase();
-  const fn = unit.functions.find((f) => f.name.toUpperCase() === upper);
+  const fn = declarationNamed(unit.functions, upper);
   if (fn === undefined) {
     // A standard function binds by reference only where it says so; any
     // other callee (a library FUNCTION, an FB, a method) is not known here

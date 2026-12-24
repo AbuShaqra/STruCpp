@@ -14,7 +14,7 @@ import type {
   VarDeclaration,
 } from "../frontend/ast.js";
 import type { SourceSpan } from "../types.js";
-import { typeNamed } from "../frontend/declaration-index.js";
+import { typeNamed, declarationNamed } from "../frontend/declaration-index.js";
 import type { ConstantLookup } from "./constant-values.js";
 import type { LibraryTypeEntry, StlibArchive } from "./library-manifest.js";
 
@@ -50,9 +50,9 @@ export function memberDeclaration(
   let name = type.name.toUpperCase();
   while (!seen.has(name)) {
     seen.add(name);
-    const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === name);
+    const fb = declarationNamed(ast.functionBlocks, name);
     if (fb !== undefined) return fbMember(fb, upper, ast, new Set());
-    const td = ast.types.find((t) => t.name.toUpperCase() === name);
+    const td = declarationNamed(ast.types, name);
     if (td === undefined) {
       return libraryMember(name, upper, libraries, type.sourceSpan);
     }
@@ -136,9 +136,7 @@ export function fbMember(
   const base =
     fb.extends === undefined
       ? undefined
-      : ast.functionBlocks.find(
-          (f) => f.name.toUpperCase() === fb.extends!.toUpperCase(),
-        );
+      : declarationNamed(ast.functionBlocks, fb.extends.toUpperCase());
   return base === undefined ? undefined : fbMember(base, upper, ast, seen);
 }
 
@@ -147,7 +145,7 @@ export function aliasElementary(name: string, ast: CompilationUnit): string {
   let current = name.toUpperCase();
   for (let depth = 0; depth < 32; depth++) {
     const upper = current;
-    const t = ast.types.find((x) => x.name.toUpperCase() === upper);
+    const t = declarationNamed(ast.types, upper);
     if (t?.definition.kind !== "TypeReference") return upper;
     current = t.definition.name.toUpperCase();
   }
@@ -333,8 +331,8 @@ export function constantLookupOf(
       for (let depth = 0; depth < 32; depth++) {
         const type = typeNamed(ast, upper);
         if (type === undefined) {
-          return input.dependencies.some((d) =>
-            d.manifest.types.some((t) => t.name.toUpperCase() === upper),
+          return input.dependencies.some(
+            (d) => declarationNamed(d.manifest.types, upper) !== undefined,
           );
         }
         // A subrange starts at its lower bound

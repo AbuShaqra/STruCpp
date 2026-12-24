@@ -28,6 +28,7 @@ import type {
 } from "../frontend/ast.js";
 import type { LibraryFBEntry } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
+import { declarationNamed } from "../frontend/declaration-index.js";
 
 /** A library's FUNCTION_BLOCK; the base of one is looked up from its library. */
 export type LibraryBaseLookup = (
@@ -151,7 +152,7 @@ function lowerOne(
   errors: CompileError[],
 ): void {
   const upper = action.name.toUpperCase();
-  const existing = owner.methods.find((m) => m.name.toUpperCase() === upper);
+  const existing = declarationNamed(owner.methods, upper);
   if (existing) {
     errors.push(
       error(
@@ -218,7 +219,7 @@ function checkInheritance(
         | { base: BaseBlock; m: BaseBlock["methods"][number] }
         | undefined;
       for (const base of chain) {
-        const m = base.methods.find((x) => x.name.toUpperCase() === upper);
+        const m = declarationNamed(base.methods, upper);
         if (m) {
           inherited = { base, m };
           break;
