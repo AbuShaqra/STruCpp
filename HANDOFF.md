@@ -517,6 +517,19 @@ This file is the summary; that file is the detail.
     (`src/semantic/unparsed-declarations.ts`, with `unused_declarations`).
   - **3A size limits:** binary chains of many thousand terms, long call chains and wide CASE ranges compile (loops instead of recursion, ranges compared by
     their bounds); the source and test parsers are built on first use, not on import.
+  - **3B arrays and pointers:** REFERENCE TO ARRAY and REF_TO ARRAY as a VAR_IN_OUT, an array literal for a VAR_INPUT ARRAY[*], indices behind a returned
+    pointer (`f()^.ps[1].k`), REF_TO of ARRAY types of one shape under other names, a sum of addresses judged as a whole (`sumOf`, `address-store.ts`).
+  - **1I counters:** new switch `word_counters`, TwinCAT only: `CTU`, `CTD`, `CTUD` count in WORD (`CTU__WORD` and the like in `counter.st`,
+    `src/library/word-counters.ts`); INT without it, as in IEC.
+  - **4A enumerations and labels:** in the TwinCAT set a DINT, or a constant the base type does not hold, into an enumeration, an enumeration into a
+    narrower integer, arithmetic of a `strict` enumeration in an initial value (only a warning in a body) and a subrange with crossed bounds are errors; a
+    CASE label outside the selector's type warns. Open: `CASE s OF INT#40..INT#300` of a SINT wraps and takes the branch (now with a warning).
+  - **7C configurations:** `%QW2 := %IW6;` and `VAR AT %IW6 : INT;` work (`lower-direct-addresses.ts`), two TASKs or RESOURCEs of one name, initial values of
+    VAR_EXTERNAL, bad addresses and unsupported forms are refused by name. Open: a located CONSTANT fails in g++ and its address is not checked.
+  - **6A object orientation:** PRIVATE members are no longer virtual, the value of a PROPERTY is no target of REF=, REF or ADR, a setter checks its subrange, an
+    interface kept past its instance and a derived block copied into a base's VAR_INPUT warn. Open: `gp REF= gx` with a global REF_TO fails in g++.
+  - **6E assignment attempt:** `?=` (Ed. 3, every dialect) and IL `ST?`. Open: ARRAY[*] OF an interface fails in g++.
+  - A library constant named like an enumeration value could be written and its address taken (since 1E); refused again as any constant.
   - **5A messages:** wording, line numbers of IL errors, names as declared, a missing bundled library is named.
 - **`__NEW` needs its attribute in TwinCAT mode (2026-12-24, the user's decision, branch `fix/cloud-packages`, not merged):** feature `dynamic_creation_attribute`, on in
   `dialects/twincat3.json` only, a refusing switch: `__NEW` of a FUNCTION_BLOCK, STRUCT or UNION of the sources without `{attribute 'enable_dynamic_creation'}` on that
@@ -536,8 +549,7 @@ This file is the summary; that file is the detail.
   Open, new: a plain difference of UINTs is the 32-bit unsigned number in TwinCAT (`l := u - u3` is 4294967096, `(u - u3) > 5` TRUE; Probe107), here -200.
   New switch `unsigned_abs`, TwinCAT only: ABS of an unsigned difference leaves it unchanged as 32 bits (4294967096 for 100 - 300 of UINTs); by default it is
   200, and of constants in every set. `CASE NOT e OF` of an enumeration (`unsigned_not`) selects by the unsigned number: `NOT ES.e7` of a
-  SINT base is 248, not -8 (`unsignedNotSelector`), also in a sum with it. Open: CTU, CTD and CTUD have `PV` and `CV` as INT (IEC); TwinCAT has WORD, which needs a switch
-  of its own. Test `mixed-sign-selection-e2e.test.ts`.
+  SINT base is 248, not -8 (`unsignedNotSelector`), also in a sum with it. CTU, CTD and CTUD: switch `word_counters`, below. Test `mixed-sign-selection-e2e.test.ts`.
 - **Names of values and types (2026-12-24, merged):** (F245) a bare enumeration value that a TYPE or FUNCTION_BLOCK shares its name with (`TYPE E1 : (e0, e1)`) is qualified before the checks (`qualifyValuesNamedAsTypes`: `E1#e1`), unless a variable or member of the name hides it.
   (F241) `libraryConstantTable` gives a constant's type through the library's aliases and subranges, so `iec-3` refuses `K AND 4` in a bound as in the sources. (F249) `registerLibrarySymbols` takes the archive's dependencies: in a manifest a plain `EA` beside an own `EA` with a `cppName` is the dependency's.
   From batch 6's review: a REFERENCE TO a STRUCT does not bind a derived one whose first BIT member shares a byte with the base's last (`sharesBitStorage`); `F(REF(a))` binds an ARRAY; REF_TO an alias of an enumeration is compared as the enumeration; `COLOR.red` of a global STRUCT is its member.

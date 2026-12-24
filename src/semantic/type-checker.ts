@@ -28297,6 +28297,8 @@ export class TypeChecker {
     const source = unparenthesized(operand);
     if (source.kind !== "VariableExpression") return false;
     if (this.reportedPropertyStorage.has(source)) return true;
+    // A constant's PROPERTY is refused as the constant
+    if (this.writtenConstant(source, scope) !== undefined) return false;
     const shape = this.declaredReferenceShape(source, scope);
     if (
       !this.givesPropertyValue(source, shape, scope) &&
@@ -30599,6 +30601,10 @@ export class TypeChecker {
     );
     if (info === undefined) return undefined;
     if (info.root) {
+      // Refused as ambiguous, where nothing settles which one it names
+      if (e.libraryGlobal !== true && this.isEnumGlobalName(e, scope)) {
+        return undefined;
+      }
       return this.isWriteProtected(scope.lookupStorage(e.name), e.name)
         ? info
         : undefined;
@@ -42921,6 +42927,34 @@ export class TypeChecker {
     return true;
   }
 
+  /** The METHODs and PROPERTYs, but FB_init and the like, of `from` and its bases before `end`. */
+  private memberNamesUpTo(
+    from: FunctionBlockSymbol,
+    end: FunctionBlockSymbol | undefined,
+  ): Set<string> {
+    const names = new Set<string>();
+    const seen = new Set<FunctionBlockSymbol>();
+    let current: FunctionBlockSymbol | undefined = from;
+    while (current !== undefined && current !== end && !seen.has(current)) {
+      seen.add(current);
+      const { methods, properties } = current.declaration;
+      for (const name of [
+        ...[...methods, ...properties].map((m) => m.name),
+        ...(current.libraryMethodNames ?? []),
+      ]) {
+        if (!/^FB_(?:INIT|REINIT|EXIT)$/i.test(name)) {
+          names.add(name.toUpperCase());
+        }
+      }
+      const base: string | undefined = current.declaration.extends;
+      current =
+        base === undefined
+          ? undefined
+          : this.symbolTables.lookupFunctionBlock(base);
+    }
+    return names;
+  }
+
   /** `F(d)` with a derived instance for a VAR_INPUT of its base: the input is a copy of the base part. */
   private warnBaseCopy(
     input: CallInput,
@@ -42934,6 +42968,10 @@ export class TypeChecker {
     if (source === undefined || target === undefined || source === target) {
       return;
     }
+    // Only a member the derived block overrides is another one in the copy
+    const added = this.memberNamesUpTo(source, target);
+    const inherited = this.memberNamesUpTo(target, undefined);
+    if (![...added].some((name) => inherited.has(name))) return;
     this.addWarning(
       `Input '${input.name}' is a copy of the ${target.name} part of this ${source.name}: a METHOD or PROPERTY of ${source.name} is not reached through it; take it as VAR_IN_OUT or REFERENCE TO ${target.name}`,
       value.sourceSpan.startLine,
