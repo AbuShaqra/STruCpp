@@ -1148,6 +1148,12 @@ export interface BinaryExpression extends TypedNode {
   compareByValue?: "left" | "right";
   /** Set by the type checker on `*`, `/` or MOD of an unsigned integer of 32 bits or more and a signed one: the signed type both are computed in. */
   divideAs?: "LINT";
+  /**
+   * Set by the type checker (feature unsigned_arithmetic) on integer arithmetic
+   * of USINT, UINT, BYTE and WORD that may leave their range: UDINT when no
+   * operand is signed, DINT when a signed one joins such an operand.
+   */
+  narrowUnsignedAs?: "UDINT" | "DINT";
   /** Set by the type checker on an integer `**` stored as an integer: the integer type its exact power is computed in, not `pow`. */
   integerPower?: string;
   /** Set by the type checker on an integer `**` stored in a REAL or LREAL: a real power (`pow`), not folded as an integer. */

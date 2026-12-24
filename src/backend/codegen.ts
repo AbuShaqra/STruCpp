@@ -72,6 +72,7 @@ import {
 } from "../literal-utils.js";
 import {
   dividesMixedSigns,
+  isNarrowUnsigned,
   getChildren,
   isEnArgument,
   isEnEnoArgument,
@@ -2576,6 +2577,16 @@ export class CodeGenerator {
     return current;
   }
 
+  /** `code` of `expr`, as a DINT when `expr` is computed as UDINT (feature unsigned_arithmetic). */
+  private narrowSigned(expr: Expression, code: string): string {
+    return isNarrowUnsigned(expr) ? `static_cast<DINT_t>(${code})` : code;
+  }
+
+  /** An index: `a[u - 5]` may be below 0 for bounds that are. */
+  private indexCpp(index: Expression): string {
+    return this.narrowSigned(index, this.generateExpression(index));
+  }
+
   /** The type `expr`'s +, -, * or unary minus is computed in so that it wraps, if any. */
   private wrappingComputeType(expr: Expression): string | undefined {
     const name = this.baseTypeName(expr);
@@ -2584,7 +2595,15 @@ export class CodeGenerator {
     const power = this.widenedPowerType(expr);
     if (power === "real") return undefined;
     if (
+      expr.kind === "BinaryExpression" &&
+      expr.narrowUnsignedAs !== undefined
+    ) {
+      return expr.narrowUnsignedAs;
+    }
+    if (
       power !== undefined &&
+      // `x * (ud * d)` of a REAL, `T#1s * (ud / d)`: no integer arithmetic
+      !/^L?(REAL|TIME|DATE|TOD|DT)$/.test(name ?? "") &&
       (INTEGER_BITS[power] ?? 0) > (INTEGER_BITS[name ?? ""] ?? 32)
     ) {
       return WRAPPING_COMPUTE_TYPE[power];
@@ -15548,7 +15567,10 @@ export class CodeGenerator {
     // A label converts to the selector's type, as ST does; an unsigned
     // selector wraps a negative label instead of failing to narrow
     const selectorType = this.baseTypeName(stmt.selector);
-    this.emit(`${indent}switch (${this.sharedReadsOnce(stmt.selector)}) {`);
+    const selector = this.sharedReadsOnce(stmt.selector);
+    this.emit(
+      `${indent}switch (${this.narrowSigned(stmt.selector, selector)}) {`,
+    );
     this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
     const innerIndent = indent + this.options.indent;
     const bodyIndent = innerIndent + this.options.indent;
@@ -20863,11 +20885,11 @@ export class CodeGenerator {
     // the unchecked operator[]/operator() that silently corrupts memory.
     // The access names its site, so a fault reports the POU, line and indices.
     if (expr.subscripts.length > 1) {
-      const args = expr.subscripts.map((sub) => this.generateExpression(sub));
+      const args = expr.subscripts.map((sub) => this.indexCpp(sub));
       result = `strucpp::iec_at(${result}, ${this.faultSite(expr)}, ${args.join(", ")})`;
     } else {
       for (const sub of expr.subscripts) {
-        result = `strucpp::iec_at(${result}, ${this.faultSite(expr)}, ${this.generateExpression(sub)})`;
+        result = `strucpp::iec_at(${result}, ${this.faultSite(expr)}, ${this.indexCpp(sub)})`;
       }
     }
 
@@ -21107,9 +21129,7 @@ export class CodeGenerator {
               ? this.faultSite(indexAt)
               : 'strucpp::iec_site{"?", 0}';
           if (step.indices.length > 0) {
-            const args = step.indices.map((idx) =>
-              this.generateExpression(idx),
-            );
+            const args = step.indices.map((idx) => this.indexCpp(idx));
             if (
               step.stringUnit === true ||
               this.mayIndexString(step, currentType)
