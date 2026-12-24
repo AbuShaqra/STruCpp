@@ -10812,6 +10812,9 @@ export class TypeChecker {
         return undefined;
       }
       this.refuseIntegerBitwise(expr, leftType, rightType);
+      // A subrange's bits are those of its base type
+      leftType = this.subrangeInteger(leftType);
+      rightType = this.subrangeInteger(rightType);
       delete expr.computeAs;
       // Untyped constants only: typed by context, as before (BOOL here)
       // An untyped constant takes the type of the other operand when that is
@@ -11643,6 +11646,11 @@ export class TypeChecker {
         this.aliasBase((t as ElementaryType).name),
       )
     );
+  }
+
+  /** The base type of an integer subrange; `t` for any other type. */
+  private subrangeInteger(t: IECType): IECType {
+    return this.isIntegerType(t) ? t : (this.integerBaseOf(t) ?? t);
   }
 
   /** The integer type of a bit operation's operand, also a subrange's. */
