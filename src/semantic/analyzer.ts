@@ -11364,6 +11364,20 @@ export class SemanticAnalyzer {
     visit(ast, global);
   }
 
+  /** Without named_global_lists a TYPE's default keeps `LA.K`, a library's own name that may be a list's too. */
+  private namesUnreadList(value: Expression): boolean {
+    if (hasFeature(this.features, FEATURES.named_global_lists)) return false;
+    let found = false;
+    walkAST(value, (node) => {
+      found ||=
+        node.kind === "VariableExpression" &&
+        this.globalLists?.lists.has(
+          (node as VariableExpression).name.toUpperCase(),
+        ) === true;
+    });
+    return found;
+  }
+
   /**
    * Initial values (`x : INT := zz;`) name only what their declaring scope
    * declares, inside structure initializers and array literals too. A STRUCT
@@ -11392,7 +11406,25 @@ export class SemanticAnalyzer {
     };
     const global = this.symbolTables.globalScope;
     check(ast.globalVarBlocks, global, {});
-    // The rest of a TYPE's default is checked where a variable takes it
+    // The names in a TYPE's list or structure, where no declaration takes it
+    const taken = new Set<Expression>();
+    walkAST(ast, (node) => {
+      if (node.kind !== "VarDeclaration") return;
+      const { initialValue } = node as VarDeclaration;
+      if (initialValue !== undefined) taken.add(initialValue);
+    });
+    const anyGlobal = this.buildConfigurationScope(global, ast);
+    for (const { name, defaultValue } of ast.types) {
+      if (
+        (defaultValue?.kind === "ArrayLiteralExpression" ||
+          defaultValue?.kind === "StructInitializerExpression") &&
+        !taken.has(defaultValue) &&
+        !this.namesUnreadList(defaultValue)
+      ) {
+        this.checkInitialValueNames(defaultValue, anyGlobal, {}, ast, name);
+      }
+    }
+    // The rest of a scalar TYPE's default is checked where a variable takes it
     const values = ast.types.flatMap((type) => {
       const def = type.definition;
       return [

@@ -4658,8 +4658,74 @@ export class TypeChecker {
   }
 
   /**
-   * Check every declaration's structure initializers. A type-level default
-   * (`TYPE T : ST := (...)`) is not: g++ only sees it once a variable uses it.
+   * Check the list or structure that is the default of a TYPE no declaration
+   * takes, as the initial value of a variable of that TYPE.
+   */
+  private checkUntakenTypeDefaults(ast: CompilationUnit): void {
+    const untaken = new Map<Expression, TypeDeclaration>();
+    for (const t of ast.types) {
+      if (
+        t.defaultValue?.kind === "ArrayLiteralExpression" ||
+        t.defaultValue?.kind === "StructInitializerExpression"
+      ) {
+        untaken.set(t.defaultValue, t);
+      }
+    }
+    if (untaken.size === 0) return;
+    walkAST(ast, (node) => {
+      if (node.kind !== "VarDeclaration") return;
+      const { initialValue } = node as VarDeclaration;
+      if (initialValue !== undefined) untaken.delete(initialValue);
+    });
+    const scope = this.configurationGlobalScope(
+      ast.configurations.flatMap((c) => c.varBlocks),
+    );
+    const key = (d: CompileError): string =>
+      `${d.file ?? ""}:${d.line}:${d.column}:${d.message}`;
+    // A TYPE whose copy was changed for a declaration is reported there already
+    const reported = new Set([...this.errors, ...this.warnings].map(key));
+    const isNew = (d: CompileError): boolean => !reported.has(key(d));
+    const errors = this.errors.length;
+    const warnings = this.warnings.length;
+    for (const [value, t] of untaken) {
+      const decl: VarDeclaration = {
+        kind: "VarDeclaration",
+        sourceSpan: value.sourceSpan,
+        names: [t.name],
+        type: {
+          kind: "TypeReference",
+          sourceSpan: value.sourceSpan,
+          name: t.name,
+          isReference: false,
+          referenceKind: "none",
+        },
+        initialValue: value,
+      };
+      this.withInitializerScope(scope, () =>
+        this.checkDeclaredElements(decl, undefined, false),
+      );
+      this.checkVarBlocks(
+        [
+          {
+            kind: "VarBlock",
+            sourceSpan: value.sourceSpan,
+            blockType: "VAR_GLOBAL",
+            isConstant: false,
+            isRetain: false,
+            isNonRetain: false,
+            declarations: [decl],
+          },
+        ],
+        scope,
+      );
+    }
+    this.errors.push(...this.errors.splice(errors).filter(isNew));
+    this.warnings.push(...this.warnings.splice(warnings).filter(isNew));
+  }
+
+  /**
+   * Check every declaration's structure initializers, and the TYPE defaults no
+   * declaration takes.
    */
   private checkAllInitializerElements(ast: CompilationUnit): void {
     // A type's own default has its own check and message.
@@ -4767,6 +4833,7 @@ export class TypeChecker {
       }
     }
     visit(ast, undefined);
+    this.checkUntakenTypeDefaults(ast);
     for (const t of ast.types) {
       // `TYPE AU : UE := LK`: a value of the type itself
       if (t.defaultValue) {
