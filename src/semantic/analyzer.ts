@@ -88,6 +88,8 @@ import { refuseCircularExtends } from "./circular-extends.js";
 import {
   refuseSuperWithoutBase,
   refuseRepeatedMembers,
+  refuseClauseKinds,
+  type ClauseKind,
 } from "./oop-clauses.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import {
@@ -9067,6 +9069,39 @@ export class SemanticAnalyzer {
     return this.symbolTables.globalScope.lookupTypeLike(upper) !== undefined;
   }
 
+  /** What `name` in an EXTENDS or IMPLEMENTS clause is; undefined when unknown. */
+  private clauseKind(
+    name: string,
+    ast: CompilationUnit,
+  ): ClauseKind | undefined {
+    const upper = name.toUpperCase();
+    if (blockNamed(ast, upper) !== undefined) return "FUNCTION_BLOCK";
+    if (
+      isQueryInterfaceBase(name) ||
+      ast.interfaces.some((i) =>
+        [i.name, ...(i.aliases ?? [])].some((n) => n.toUpperCase() === upper),
+      )
+    ) {
+      return "INTERFACE";
+    }
+    const type = ast.types.find((t) => t.name.toUpperCase() === upper);
+    const definition =
+      type?.definition ??
+      (this.symbolTables.lookupFunctionBlock(name) === undefined
+        ? this.symbolTables.lookupType(name)?.declaration?.definition
+        : undefined);
+    if (definition !== undefined) {
+      return definition.kind === "StructDefinition" ? "STRUCT" : "TYPE";
+    }
+    if (this.symbolTables.lookupFunctionBlock(name) !== undefined) {
+      return "FUNCTION_BLOCK";
+    }
+    if (declarationNamed(ast.programs, upper) !== undefined) return "PROGRAM";
+    return ELEMENTARY_TYPES[upper] !== undefined
+      ? "elementary type"
+      : undefined;
+  }
+
   /**
    * REFERENCE TO is an alias with no storage of its own, so it cannot be
    * stacked with other levels; it can itself name a pointer
@@ -9454,6 +9489,19 @@ export class SemanticAnalyzer {
           `PROPERTY '${prop.name}' of '${fb.name}'`,
         );
       }
+    }
+
+    const refuseClause = (message: string, span: SourceSpan): void =>
+      this.addError(message, span.startLine, span.startCol, span.file);
+    for (const decl of [
+      ...ast.functionBlocks,
+      ...ast.interfaces.filter((i) => i.library === undefined),
+    ]) {
+      refuseClauseKinds(
+        decl,
+        (name) => this.clauseKind(name, ast),
+        refuseClause,
+      );
     }
 
     // Interfaces — methods (return type + parameters), EXTENDS

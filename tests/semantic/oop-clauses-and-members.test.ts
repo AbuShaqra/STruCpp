@@ -303,3 +303,78 @@ ${program("x : FB; i : I;", "i := x; r := i.M();")}`,
     ]);
   });
 });
+
+describe("what EXTENDS and IMPLEMENTS name", () => {
+  const OTHERS = `INTERFACE I
+END_INTERFACE
+TYPE S : STRUCT a : INT; END_STRUCT END_TYPE
+TYPE E : (e1, e2); END_TYPE
+TYPE TS : S; END_TYPE
+TYPE RB : REF_TO FB; END_TYPE
+FUNCTION_BLOCK FB
+END_FUNCTION_BLOCK
+`;
+  const BASES: Array<[string, string]> = [
+    ["I", "an INTERFACE"],
+    ["S", "a STRUCT"],
+    ["TS", "a TYPE"],
+    ["E", "a TYPE"],
+    ["RB", "a TYPE"],
+    ["INT", "an elementary type"],
+    ["Main", "a PROGRAM"],
+  ];
+  for (const [set, options] of SETS) {
+    // No PROGRAM can use the block that extends it: a warning in TwinCAT's set
+    const bases = BASES.filter(([n]) => n !== "Main" || set !== "TwinCAT");
+    it.each(bases)(`${set}: refuses %s as a block's base`, (name, what) => {
+      expect(
+        errorsOf(
+          `${OTHERS}FUNCTION_BLOCK FA EXTENDS ${name}\nEND_FUNCTION_BLOCK\n${program(name === "Main" ? "" : "x : FA;")}`,
+          options,
+        ).filter((e) => !e.includes("REF_TO")),
+      ).toContain(
+        `FUNCTION_BLOCK 'FA' cannot extend '${name}', ${what}: the base must be a FUNCTION_BLOCK`,
+      );
+    });
+
+    it(`${set}: refuses anything but an INTERFACE as an INTERFACE's base or implemented`, () => {
+      for (const [name, what] of [
+        ["FB", "a FUNCTION_BLOCK"],
+        ["S", "a STRUCT"],
+        ["E", "a TYPE"],
+      ]) {
+        expect(
+          errorsOf(
+            `${OTHERS}INTERFACE J EXTENDS ${name}\nEND_INTERFACE\nFUNCTION_BLOCK FA IMPLEMENTS ${name}\nEND_FUNCTION_BLOCK\n${program("x : FA; j1 : J;")}`,
+            options,
+          ).sort(),
+        ).toEqual([
+          `FUNCTION_BLOCK 'FA' cannot implement '${name}', ${what}: only an INTERFACE is implemented`,
+          `INTERFACE 'J' cannot extend '${name}', ${what}: the base must be an INTERFACE`,
+        ]);
+      }
+    });
+  }
+
+  it("refuses a library's INTERFACE, STRUCT and block in the wrong clause", () => {
+    const libraries = [libraryOf(OTHERS)];
+    for (const [clause, message] of [
+      [
+        "EXTENDS I",
+        "extend 'I', an INTERFACE: the base must be a FUNCTION_BLOCK",
+      ],
+      ["EXTENDS S", "extend 'S', a STRUCT: the base must be a FUNCTION_BLOCK"],
+      [
+        "IMPLEMENTS FB",
+        "implement 'FB', a FUNCTION_BLOCK: only an INTERFACE is implemented",
+      ],
+    ]) {
+      expect(
+        errorsOf(
+          `FUNCTION_BLOCK FA ${clause}\nEND_FUNCTION_BLOCK\n${program("x : FA;")}`,
+          { libraries },
+        ),
+      ).toEqual([`FUNCTION_BLOCK 'FA' cannot ${message}`]);
+    }
+  });
+});

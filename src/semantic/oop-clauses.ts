@@ -8,6 +8,7 @@ import { walkAST } from "../ast-utils.js";
 import type {
   FunctionBlockDeclaration,
   FunctionCallExpression,
+  InterfaceDeclaration,
   MethodDeclaration,
   PropertyDeclaration,
   VariableExpression,
@@ -15,6 +16,48 @@ import type {
 import type { SourceSpan } from "../types.js";
 
 type Report = (message: string, span: SourceSpan) => void;
+
+/** What a name in a clause is, as a message says it. */
+export type ClauseKind =
+  | "FUNCTION_BLOCK"
+  | "INTERFACE"
+  | "PROGRAM"
+  | "STRUCT"
+  | "TYPE"
+  | "elementary type";
+
+function withArticle(kind: ClauseKind): string {
+  return `${/^[AEIOU]/i.test(kind) ? "an" : "a"} ${kind}`;
+}
+
+/** A clause naming what cannot stand there; `kindOf` gives undefined for a name it does not know. */
+export function refuseClauseKinds(
+  decl: FunctionBlockDeclaration | InterfaceDeclaration,
+  kindOf: (name: string) => ClauseKind | undefined,
+  report: Report,
+): void {
+  const isBlock = decl.kind === "FunctionBlockDeclaration";
+  const own: ClauseKind = isBlock ? "FUNCTION_BLOCK" : "INTERFACE";
+  const bases =
+    typeof decl.extends === "string" ? [decl.extends] : (decl.extends ?? []);
+  for (const base of bases) {
+    const kind = kindOf(base);
+    if (kind === undefined || kind === own) continue;
+    report(
+      `${own} '${decl.name}' cannot extend '${base}', ${withArticle(kind)}: the base must be ${withArticle(own)}`,
+      decl.sourceSpan,
+    );
+  }
+  if (!isBlock) return;
+  for (const name of decl.implements ?? []) {
+    const kind = kindOf(name);
+    if (kind === undefined || kind === "INTERFACE") continue;
+    report(
+      `FUNCTION_BLOCK '${decl.name}' cannot implement '${name}', ${withArticle(kind)}: only an INTERFACE is implemented`,
+      decl.sourceSpan,
+    );
+  }
+}
 
 /** Two METHODs or two PROPERTYs of one name in one block, PROGRAM or INTERFACE. */
 export function refuseRepeatedMembers(
