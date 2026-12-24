@@ -6055,6 +6055,13 @@ export class SemanticAnalyzer {
                 method.sourceSpan.startCol,
                 method.sourceSpan.file,
               );
+            } else if (parentMethod.visibility === "PRIVATE") {
+              this.addError(
+                `Method '${method.name}' in '${fb.name}' is marked OVERRIDE but the method '${parentMethod.name}' it inherits is PRIVATE: only the block declaring it can access it`,
+                method.sourceSpan.startLine,
+                method.sourceSpan.startCol,
+                method.sourceSpan.file,
+              );
             } else {
               // Cannot override a FINAL method
               if (parentMethod.isFinal) {
@@ -6430,8 +6437,20 @@ export class SemanticAnalyzer {
       }
     };
     const libraryMethods = this.libraryBaseMethods(fb, fbMap) ?? [];
+    const bases = this.baseBlocks(fb, fbMap);
+    // A name only PRIVATE members of the bases have is free: nothing is redeclared
+    const free = (
+      members: ReadonlyArray<MethodDeclaration | PropertyDeclaration>,
+      upper: string,
+    ): boolean =>
+      members.every(
+        (m) => m.name.toUpperCase() !== upper || m.visibility === "PRIVATE",
+      );
+    const baseMethods = bases.flatMap((b) => b.methods);
+    const baseProperties = bases.flatMap((b) => b.properties);
     for (const method of fb.methods) {
       if (method.isOverride || method.fromAction === true) continue;
+      if (free(baseMethods, method.name.toUpperCase())) continue;
       const upper = method.name.toUpperCase();
       const base =
         parentMethods.get(upper) ??
@@ -6460,6 +6479,7 @@ export class SemanticAnalyzer {
     }
     for (const property of fb.properties) {
       const upper = property.name.toUpperCase();
+      if (free(baseProperties, upper)) continue;
       const seen = new Set<string>();
       let base = this.symbolTables.lookupFunctionBlock(fb.extends);
       while (base !== undefined && !seen.has(base.name.toUpperCase())) {
@@ -7094,8 +7114,9 @@ export class SemanticAnalyzer {
           const key = `${name}.${prop.name.toUpperCase()}`;
           const known = propertyInfo.get(key);
           if (known !== undefined) {
-            // A derived block that declares only GET keeps its base's SET
-            known.hasSetter ||= prop.setter !== undefined;
+            // A derived block that declares only GET keeps its base's SET, not a PRIVATE one's
+            known.hasSetter ||=
+              prop.setter !== undefined && prop.visibility !== "PRIVATE";
           } else {
             const referenceTarget = referencePropertyTarget(prop.type);
             propertyInfo.set(key, {
@@ -11969,6 +11990,14 @@ export class SemanticAnalyzer {
       );
       return;
     }
+    // `v()`: a base's PRIVATE member is nearer than a global instance `v`
+    if (
+      hit?.kind === "variable" &&
+      call.globalList === undefined &&
+      hit === this.symbolTables.globalScope.lookupLocal(upper)
+    ) {
+      this.refuseInheritedPrivate(upper, ctx, call.sourceSpan);
+    }
     if (hit && hit.kind !== "enumValue") {
       if (hit.kind === "program") {
         call.bareInstance = true;
@@ -12172,6 +12201,13 @@ export class SemanticAnalyzer {
       // A FUNCTION's bare name beside a value of the name is the value
       !(scopeHit.kind === "function" && this.enumMemberMap.has(upper))
     ) {
+      // A base's member is nearer than a global, also one that is PRIVATE
+      if (
+        (scopeHit.kind === "variable" || scopeHit.kind === "constant") &&
+        scopeHit === this.symbolTables.globalScope.lookupLocal(upper)
+      ) {
+        this.refuseInheritedPrivate(upper, ctx, sourceSpan);
+      }
       return;
     }
 

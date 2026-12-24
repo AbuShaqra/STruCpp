@@ -6652,6 +6652,10 @@ export class CodeGenerator {
         } else if (method.isOverride) {
           prefix = "";
           suffix = " override";
+        } else if (method.visibility === "PRIVATE") {
+          // A derived block's METHOD of the name is another one
+          prefix = "";
+          suffix = "";
         } else {
           // No C++ `final` for FINAL, which the analyzer checks: a derived
           // block forwards an INTERFACE's method to it (emitInheritedInterfaceOverrides)
@@ -6744,14 +6748,17 @@ export class CodeGenerator {
       this.emitHeaderLineDirective(prop.sourceSpan.startLine);
       const propLine = this.currentHeaderLine;
       const pure = prop.isAbstract === true ? " = 0" : "";
+      // A derived block's PROPERTY named as a PRIVATE one is another one
+      const virtual =
+        prop.visibility === "PRIVATE" && pure === "" ? "" : "virtual ";
       if (prop.getter) {
         this.emitHeader(
-          `    virtual ${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const${pure};`,
+          `    ${virtual}${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const${pure};`,
         );
       }
       if (prop.setter) {
         this.emitHeader(
-          `    virtual void set_${prop.name}(${type} ${prop.name})${pure};`,
+          `    ${virtual}void set_${prop.name}(${type} ${prop.name})${pure};`,
         );
       }
       this.recordHeaderLineMapping(prop.sourceSpan.startLine, propLine);
@@ -6933,6 +6940,8 @@ export class CodeGenerator {
         this.emit(
           `    ${this.methodCppName(this.currentFBName, prop.setterMethod)}(${prop.name});`,
         );
+      } else {
+        this.emitSubrangeCheck(prop.type, prop.name, prop.name, prop);
       }
       this.withReferenceScope(
         propertyReferenceScope(classScope, prop.name, "SET"),
@@ -10480,27 +10489,41 @@ export class CodeGenerator {
     for (const block of blocks) {
       if (block.blockType !== "VAR_INPUT") continue;
       for (const decl of block.declarations) {
-        // A reference's target holds a value checked already
-        if (this.aliasReferenceKind(decl.type.name) !== undefined) continue;
-        const element = this.subrangeName(this.arrayElementShape(decl.type));
         for (const name of decl.names) {
-          const member = this.localCppName(name);
-          const checked = this.subrangeChecked(
+          this.emitSubrangeCheck(
             decl.type,
-            member,
-            undefined,
+            this.localCppName(name),
             name,
             decl,
           );
-          if (checked !== undefined) {
-            this.emit(`    ${member} = ${checked};`);
-          } else if (element !== undefined) {
-            this.emit(
-              `    (void)strucpp::iec_subrange_store_each(${member}, ::strucpp::${element}_MIN, ::strucpp::${element}_MAX, "${name}", ${this.faultSite(decl)});`,
-            );
-          }
         }
       }
+    }
+  }
+
+  /** The check of a value passed in `member`, when `type` is a subrange or holds elements of one. */
+  private emitSubrangeCheck(
+    type: TypeReference,
+    member: string,
+    name: string,
+    declared: VarDeclaration | PropertyDeclaration,
+  ): void {
+    // A reference's target holds a value checked already
+    if (this.aliasReferenceKind(type.name) !== undefined) return;
+    const element = this.subrangeName(this.arrayElementShape(type));
+    const checked = this.subrangeChecked(
+      type,
+      member,
+      undefined,
+      name,
+      declared,
+    );
+    if (checked !== undefined) {
+      this.emit(`    ${member} = ${checked};`);
+    } else if (element !== undefined) {
+      this.emit(
+        `    (void)strucpp::iec_subrange_store_each(${member}, ::strucpp::${element}_MIN, ::strucpp::${element}_MAX, "${name}", ${this.faultSite(declared)});`,
+      );
     }
   }
 
@@ -28093,7 +28116,8 @@ export class CodeGenerator {
     const upper = name.toUpperCase();
     if (
       this.isGlobalHiddenByMemberFunction(upper) ||
-      this.isGlobalHiddenByRenamedMember(upper)
+      this.isGlobalHiddenByRenamedMember(upper) ||
+      this.isExternalHiddenByInheritedMember(upper)
     ) {
       const ns = this.projectModel
         ? getProjectNamespace(this.projectModel)
@@ -28130,6 +28154,18 @@ export class CodeGenerator {
     if (!this.classMemberFunctionNames().has(upper)) return false;
     if (this.inheritedMemberTypeName(upper) !== undefined) return false;
     return this.isNamespaceGlobal(upper);
+  }
+
+  /** The global of an FB's VAR_EXTERNAL whose name a base's member, PRIVATE there, has too. */
+  private isExternalHiddenByInheritedMember(upper: string): boolean {
+    return (
+      this.currentFBExtends !== undefined &&
+      this.scopeExternalNames.has(upper) &&
+      !this.programExternals.has(upper) &&
+      (this.inheritsOwnMember(upper) ||
+        this.inheritedMemberTypeName(upper) !== undefined) &&
+      this.isNamespaceGlobal(upper)
+    );
   }
 
   /**

@@ -2030,8 +2030,14 @@ export class TypeChecker {
           this.refuseNarrowAddressArguments(call, scope);
           this.markReadOnlyConstantAddressArguments(call, scope);
           this.refuseConstantAddressArgument(call, scope);
+          this.refusePropertyAddressArgument(call, scope);
           this.checkTestCallArguments(call, scope);
         } else if (node.kind === "RefExpression") {
+          this.refusePropertyStorage(
+            (node as Extract<Expression, { kind: "RefExpression" }>).operand,
+            "REF()",
+            scope,
+          );
           this.refuseConstantAddress(
             (node as Extract<Expression, { kind: "RefExpression" }>).operand,
             "REF()",
@@ -2042,6 +2048,7 @@ export class TypeChecker {
           const source = (node as RefAssignStatement).source;
           if (source.kind === "VariableExpression") {
             this.refuseReferenceToUnbindable(source, "REF=", scope, false);
+            this.refusePropertyStorage(source, "REF=", scope);
           }
           this.settleRefAssignConstant(node as RefAssignStatement, scope);
         }
@@ -2506,6 +2513,11 @@ export class TypeChecker {
           }
           this.checkStatements(method.body, methodScope ?? scope);
           this.refuseInputViewStores(method.varBlocks, method.body);
+          this.warnOutlivingStores(
+            method.varBlocks,
+            method.body,
+            methodScope ?? scope,
+          );
           this.currentReturn = undefined;
         }
         this.currentProgram = undefined;
@@ -2521,6 +2533,7 @@ export class TypeChecker {
         this.currentReturn = { name: func.name, type: func.returnType };
         this.checkStatements(func.body, scope);
         this.refuseInputViewStores(func.varBlocks, func.body);
+        this.warnOutlivingStores(func.varBlocks, func.body, scope);
         this.currentReturn = undefined;
       }
     }
@@ -2561,6 +2574,11 @@ export class TypeChecker {
           }
           this.checkStatements(method.body, methodScope ?? scope);
           this.refuseInputViewStores(method.varBlocks, method.body);
+          this.warnOutlivingStores(
+            method.varBlocks,
+            method.body,
+            methodScope ?? scope,
+          );
           this.currentReturn = undefined;
         }
 
@@ -3517,10 +3535,14 @@ export class TypeChecker {
     let block = this.symbolTables.lookupFunctionBlock(typeName);
     // Unknown block: nothing to say
     if (block === undefined) return true;
+    let named = false;
     while (block !== undefined && !seen.has(block)) {
       seen.add(block);
       const prop = declarationNamed(block.declaration.properties, upper);
+      // A base's PRIVATE property is another one than the block's own
+      if (named && prop?.visibility === "PRIVATE") return false;
       if (prop?.[accessor] !== undefined) return true;
+      named ||= prop !== undefined;
       block = this.symbolTables.lookupFunctionBlockBase(block);
     }
     return false;
@@ -5723,6 +5745,7 @@ export class TypeChecker {
         }
         if (!this.referenceToInitializers.has(expr)) {
           this.refuseConstantAddress(expr.operand, "REF()", scope);
+          this.refusePropertyStorage(expr.operand, "REF()", scope);
         }
         if (operandType) {
           // REF of a REFERENCE TO takes the referent, as ADR does; a TYPE
@@ -14492,6 +14515,7 @@ export class TypeChecker {
     this.warnUnboundOutputView(expr);
     this.refuseBitMemberArguments(expr, scope);
     this.refuseConstantAddressArgument(expr, scope);
+    this.refusePropertyAddressArgument(expr, scope);
     this.validateMemoryBuiltinArguments(expr, scope);
     this.warnMemcpyOfFunctionBlock(expr, scope);
     // `MAX(2 ** 40 / 3, 1.0)`: a REAL compared value makes the others real
@@ -17557,6 +17581,118 @@ export class TypeChecker {
     // After the FB_init refusals, which these do not repeat
     this.warnUnboundReferenceReads(ast, all);
     this.warnUnboundInstanceReferenceReads(ast);
+  }
+
+  /**
+   * An interface or a reference that outlives the call (the result, an output
+   * or in/out, a member, a global) stored with a variable of the FUNCTION or
+   * METHOD, which ends with the call: a use after it reaches nothing.
+   */
+  private warnOutlivingStores(
+    varBlocks: readonly VarBlock[],
+    body: readonly Statement[],
+    scope: Scope,
+  ): void {
+    const locals = new Map<string, VarDeclaration>();
+    const parameters = new Set<string>();
+    for (const block of varBlocks) {
+      const ends =
+        block.isStatic !== true &&
+        ["VAR", "VAR_TEMP", "VAR_INPUT"].includes(block.blockType);
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          if (ends) locals.set(name.toUpperCase(), decl);
+          else parameters.add(name.toUpperCase());
+        }
+      }
+    }
+    if (locals.size === 0) return;
+    const isLocal = (name: string): boolean =>
+      locals.has(name.toUpperCase()) && !parameters.has(name.toUpperCase());
+    const check = (target: Expression, written: Expression): void => {
+      const source =
+        this.referencedOperand(written) ?? unparenthesized(written);
+      if (
+        target.kind !== "VariableExpression" ||
+        source.kind !== "VariableExpression" ||
+        isLocal(target.name) ||
+        !isLocal(source.name) ||
+        !this.liesInVariable(source, scope)
+      ) {
+        return;
+      }
+      const span = source.sourceSpan;
+      const path = [source.name, ...source.fieldAccess].join(".");
+      const holder = [target.name, ...target.fieldAccess].join(".");
+      this.addWarning(
+        `'${holder}' outlives this call but now refers to '${path}', which ends with it: using '${holder}' after the call reaches a variable that no longer exists`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    };
+    for (const statement of body) {
+      walkAST(statement, (node) => {
+        if (node.kind === "RefAssignStatement") {
+          const { target, source } = node as RefAssignStatement;
+          check(target, source);
+        } else if (node.kind === "AssignmentStatement") {
+          const { target, value } = node as AssignmentStatement;
+          const reference = value.kind === "RefExpression";
+          const instance =
+            !reference &&
+            this.uncomparableOperand(value, scope) !== undefined &&
+            this.holdsInterface(target, scope);
+          if (reference || instance) check(target, value);
+        }
+      });
+    }
+  }
+
+  /** Whether `target` is an interface variable, a result of one included. */
+  private holdsInterface(target: Expression, scope: Scope): boolean {
+    if (target.kind !== "VariableExpression") return false;
+    const type =
+      this.accessedDeclaredType(target, scope) ??
+      (this.hasMemberAccess(target)
+        ? undefined
+        : this.resultVariableType(target.name));
+    return type !== undefined && this.isInterfaceDeclType(type);
+  }
+
+  /** Whether `source` is stored in the variable it starts with: no reference, pointer, interface or PROPERTY on the way. */
+  private liesInVariable(source: VariableExpression, scope: Scope): boolean {
+    const steps = source.accessChain ?? [];
+    if (
+      source.isDereference ||
+      steps.some((step) => step.kind === "dereference")
+    ) {
+      return false;
+    }
+    let fields = source.fieldAccess.length;
+    for (let end = steps.length; end >= 0; end--) {
+      const part: VariableExpression = {
+        ...source,
+        accessChain: steps.slice(0, end),
+        fieldAccess: source.fieldAccess.slice(0, fields),
+      };
+      delete part.resolvedType;
+      if (steps[end - 1]?.kind === "field") fields--;
+      const shape = this.declaredReferenceShape(part, scope);
+      const expanded =
+        shape === undefined ? undefined : this.aliasExpandedShape(shape);
+      if (
+        expanded?.chain[0] === "reference_to" ||
+        (end < steps.length &&
+          expanded !== undefined &&
+          (expanded.chain.length > 0 ||
+            this.interfaceNameOf(expanded.base) !== undefined)) ||
+        this.namesProperty(part, scope, true)
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -21091,6 +21227,11 @@ export class TypeChecker {
       this.refuseReferenceToBit(
         source,
         `REFERENCE TO '${(decl.names[0] ?? "").toUpperCase()}'`,
+      ) ||
+      this.refusePropertyStorage(
+        source,
+        `REFERENCE TO '${(decl.names[0] ?? "").toUpperCase()}'`,
+        scope,
       )
     ) {
       return;
@@ -23686,7 +23827,13 @@ export class TypeChecker {
         if (
           stmt.source.kind === "VariableExpression" &&
           (this.refuseReferenceToBit(stmt.source, "REF=") ||
-            this.refuseReferenceToUnbindable(stmt.source, "REF=", scope, false))
+            this.refuseReferenceToUnbindable(
+              stmt.source,
+              "REF=",
+              scope,
+              false,
+            ) ||
+            this.refusePropertyStorage(stmt.source, "REF=", scope))
         ) {
           break;
         }
@@ -27969,6 +28116,54 @@ export class TypeChecker {
     });
   }
 
+  /** Operands {@link refusePropertyStorage} has reported. */
+  private readonly reportedPropertyStorage = new WeakSet<Expression>();
+
+  /**
+   * `r REF= a.P`, `REF(a.P)`, `ADR(a.P)`: a PROPERTY gives a value, which has
+   * no storage to refer to. True when refused.
+   */
+  private refusePropertyStorage(
+    operand: Expression,
+    what: string,
+    scope: Scope,
+  ): boolean {
+    const source = unparenthesized(operand);
+    if (source.kind !== "VariableExpression") return false;
+    if (this.reportedPropertyStorage.has(source)) return true;
+    const shape = this.declaredReferenceShape(source, scope);
+    if (
+      !this.givesPropertyValue(source, shape, scope) &&
+      !this.givesPropertyMember(source, shape, scope)
+    ) {
+      return false;
+    }
+    this.reportedPropertyStorage.add(source);
+    this.addError(
+      `${what} needs a variable to refer to, not the value a PROPERTY gives`,
+      source.sourceSpan.startLine,
+      source.sourceSpan.startCol,
+      source.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** `ADR(a.P)` and `REF_LINK(a.P)` of the standard functions. */
+  private refusePropertyAddressArgument(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const name = expr.functionName.toUpperCase();
+    const operand = stripEnEno(expr.arguments)[0]?.value;
+    if (
+      (name === "ADR" || name === "REF_LINK") &&
+      operand !== undefined &&
+      this.findUserFunction(name) === undefined
+    ) {
+      this.refusePropertyStorage(operand, `${name}()`, scope);
+    }
+  }
+
   /** Whether `value` reads a PROPERTY that gives a value, not a REFERENCE TO. */
   private givesPropertyValue(
     value: VariableExpression,
@@ -27993,42 +28188,50 @@ export class TypeChecker {
     );
   }
 
-  /** `p.S.x`: a member of the STRUCT a PROPERTY gives by value. */
+  /** `p.S.x`, `p.A[1]`: a part of the STRUCT, block or ARRAY a PROPERTY gives by value. */
   private givesPropertyMember(
     value: VariableExpression,
     shape: ReferenceShape | undefined,
     scope: Scope,
+    whole = true,
   ): boolean {
     const steps = value.accessChain ?? [];
-    if (steps.length === 0 || steps.some((s) => s.kind !== "field")) {
+    const last = steps.at(-1);
+    if (last === undefined || steps.some((s) => s.kind === "dereference")) {
       return false;
     }
     const owner: VariableExpression = {
       ...value,
       accessChain: steps.slice(0, -1),
-      fieldAccess: value.fieldAccess.slice(0, -1),
+      fieldAccess:
+        last.kind === "field"
+          ? value.fieldAccess.slice(0, -1)
+          : value.fieldAccess,
     };
     delete owner.resolvedType;
     const given =
       this.declaredReferenceShape(owner, scope) ?? this.ownPropertyShape(owner);
-    if (given === undefined) return false;
-    const base = this.aliasBase(given.base);
-    if (!this.isStructType(base) && !this.isLibraryStructType(base)) {
-      return false;
+    let member = shape;
+    if (last.kind === "field") {
+      if (given === undefined) return false;
+      const base = this.aliasBase(given.base);
+      if (
+        !this.isStructType(base) &&
+        !this.isLibraryStructType(base) &&
+        !this.isFbTypeName(base)
+      ) {
+        return false;
+      }
+      const type = this.initializedMemberType(base, value.fieldAccess.at(-1)!);
+      member ??= type === undefined ? undefined : referenceShapeOf(type);
     }
-    // A member that is itself a reference or pointer leads out of the value
-    const type = this.initializedMemberType(base, value.fieldAccess.at(-1)!);
-    const member =
-      shape ?? (type === undefined ? undefined : referenceShapeOf(type));
-    if (
-      member !== undefined &&
-      this.aliasExpandedShape(member).chain.length > 0
-    ) {
-      return false;
-    }
+    // A reference, and a pointer followed further, leads out of the value
+    const chain =
+      member === undefined ? [] : this.aliasExpandedShape(member).chain;
+    if (whole ? chain[0] === "reference_to" : chain.length > 0) return false;
     return (
       this.givesPropertyValue(owner, given, scope) ||
-      this.givesPropertyMember(owner, given, scope)
+      this.givesPropertyMember(owner, given, scope, false)
     );
   }
 
@@ -42535,6 +42738,7 @@ export class TypeChecker {
         target === "elementary" ||
         (target === "fb" && !this.fbUnrelated(operand.fb, targetName))
       ) {
+        if (target === "fb") this.warnBaseCopy(input, operand.fb, value);
         return false;
       }
       source = operand.fb.toUpperCase();
@@ -42549,6 +42753,27 @@ export class TypeChecker {
       value.sourceSpan.file,
     );
     return true;
+  }
+
+  /** `F(d)` with a derived instance for a VAR_INPUT of its base: the input is a copy of the base part. */
+  private warnBaseCopy(
+    input: CallInput,
+    given: string,
+    value: Expression,
+  ): void {
+    const source = this.symbolTables.lookupFunctionBlock(given);
+    const target = this.symbolTables.lookupFunctionBlock(
+      this.aliasTarget(input.type.name),
+    );
+    if (source === undefined || target === undefined || source === target) {
+      return;
+    }
+    this.addWarning(
+      `Input '${input.name}' is a copy of the ${target.name} part of this ${source.name}: a METHOD or PROPERTY of ${source.name} is not reached through it; take it as VAR_IN_OUT or REFERENCE TO ${target.name}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
   }
 
   /**
