@@ -117,7 +117,7 @@ export function parseTestFile(
       tokenizeTest,
     );
     if (pragmaResult.errors.length > 0) {
-      errors.push(...toCompileErrors(pragmaResult.errors, fileName));
+      errors.push(...toCompileErrors(pragmaResult.errors, fileName, source));
       return { errors };
     }
     text = pragmaResult.text;
@@ -141,7 +141,7 @@ export function parseTestFile(
   if (parseResult.errors.length > 0) {
     errors.push(
       ...withPragmaHint(
-        toCompileErrors(parseResult.errors, fileName),
+        toCompileErrors(parseResult.errors, fileName, text),
         pragmaHint,
       ),
     );

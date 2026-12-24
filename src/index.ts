@@ -40,6 +40,7 @@ import { parse as parseSource } from "./frontend/parser.js";
 import { markGlobalScopeDots } from "./frontend/global-scope-operator.js";
 import {
   multilineLiteralErrors,
+  endOfText,
   toCompileErrors,
   pragmaWarnings,
 } from "./frontend/parse-errors.js";
@@ -1794,7 +1795,7 @@ function prepareFile(
     );
     out = pragmaResult.text;
     if (pragmaResult.errors.length > 0) {
-      errors.push(...toCompileErrors(pragmaResult.errors, fileName));
+      errors.push(...toCompileErrors(pragmaResult.errors, fileName, text));
       stopsOnError = true;
     }
   }
@@ -1817,9 +1818,12 @@ function prepareFile(
       errors.push(entry);
     }
     for (const { text: pragma, line, column } of ilResult.pragmas ?? []) {
+      const end = endOfText(pragma, line, column);
       const at = {
         line,
         column,
+        ...(end.line > line ? { endLine: end.line } : {}),
+        endColumn: end.column,
         ...(fileName !== undefined ? { file: fileName } : {}),
       };
       if (isConditionalPragma(pragma)) {
@@ -1891,9 +1895,13 @@ function moveToIlOperands(
         d.column < x.column + x.length,
     );
     if (o === undefined) continue;
+    const from = d.column;
     d.line = o.ilLine;
     d.column =
-      o.operator === true ? o.ilColumn : o.ilColumn + (d.column - o.column);
+      o.operator === true ? o.ilColumn : o.ilColumn + (from - o.column);
+    if (d.endColumn !== undefined && d.endLine === undefined) {
+      d.endColumn += d.column - from;
+    }
     const key = `${d.file ?? primaryFile}\u0000${d.line}:${d.column}\u0000${d.message}`;
     if (seen.has(key)) repeated.add(d);
     seen.add(key);
@@ -2595,6 +2603,7 @@ function runPipeline(
     const parseErrors = toCompileErrors(
       parseResult.errors,
       mergedOptions.fileName,
+      effectiveSource,
     );
     moveToIlOperands(
       parseErrors,
@@ -2755,6 +2764,7 @@ function runPipeline(
           const parseErrors = toCompileErrors(
             addlParseResult.errors,
             addlSource.fileName,
+            effectiveAddlSource,
           );
           moveToIlOperands(parseErrors, ilOrigins, primaryFileName);
           errors.push(...withPragmaHint(parseErrors, pragmaHint));
@@ -5085,7 +5095,7 @@ export function parse(source: string): {
   if (parseResult.errors.length > 0) {
     errors.push(
       ...withPragmaHint(
-        toCompileErrors(parseResult.errors),
+        toCompileErrors(parseResult.errors, undefined, source),
         conditionalPragmaHint(resolveDialect({})),
       ),
     );
@@ -5137,7 +5147,10 @@ export function resolveConditionalPragmas(
   validatePragmaDefines(pragmaDefines);
   const defines = new Map(Object.entries(pragmaDefines ?? {}));
   const result = applyConditionalPragmas(source, defines, tokenize);
-  return { text: result.text, errors: toCompileErrors(result.errors) };
+  return {
+    text: result.text,
+    errors: toCompileErrors(result.errors, undefined, source),
+  };
 }
 
 export {

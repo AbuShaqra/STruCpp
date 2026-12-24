@@ -31,6 +31,8 @@ import {
 /** The fields of a Chevrotain lexer error or recognition exception we read. */
 interface RawFrontendError {
   message?: unknown;
+  /** Lexer error: the offset it starts at. */
+  offset?: unknown;
   /** Lexer error: the number of code units it covers. */
   length?: unknown;
   /** Lexer error: 1-based line. */
@@ -93,16 +95,32 @@ function firstAtEachToken(errors: ReadonlyArray<unknown>): unknown[] {
   });
 }
 
+/** Where `text`, which starts at `line` and `column`, ends: the column after it. */
+export function endOfText(
+  text: string,
+  line: number,
+  column: number,
+): { line: number; column: number } {
+  const lines = text.split(/\r\n|\r|\n/);
+  const last = lines[lines.length - 1]!.length;
+  return lines.length === 1
+    ? { line, column: column + last }
+    : { line: line + lines.length - 1, column: last + 1 };
+}
+
 /**
  * Convert frontend errors to `CompileError`s.
  *
  * @param errors - Errors returned by `parse()` or `parseTestSource()`
  * @param file - Source file name to attach, when known
+ * @param source - The text the errors are in, read for the end of an error
+ *   over several lines
  * @returns The errors in order, of those at one token the first
  */
 export function toCompileErrors(
   errors: ReadonlyArray<unknown>,
   file?: string,
+  source?: string,
 ): CompileError[] {
   return firstAtEachToken(errors).map((raw) => {
     const err: RawFrontendError =
@@ -120,7 +138,13 @@ export function toCompileErrors(
     if (file !== undefined) entry.file = file;
     // A lexer error over more than one code unit (a refused cluster) ends after it.
     if (typeof err.length === "number" && err.length > 1) {
-      entry.endColumn = column + err.length;
+      const covered =
+        source !== undefined && typeof err.offset === "number"
+          ? source.slice(err.offset, err.offset + err.length)
+          : "";
+      const end = endOfText(covered, line, column);
+      if (end.line > line) entry.endLine = end.line;
+      entry.endColumn = end.line > line ? end.column : column + err.length;
     }
     if (err.token !== undefined) {
       const stack = Array.isArray(err.context?.ruleStack)
@@ -205,7 +229,7 @@ export function pragmaWarnings(
       severity: "warning",
     };
     if (tok.endLine !== undefined) entry.endLine = tok.endLine;
-    if (tok.endColumn !== undefined) entry.endColumn = tok.endColumn;
+    if (tok.endColumn !== undefined) entry.endColumn = tok.endColumn + 1;
     if (file !== undefined) entry.file = file;
     out.push(entry);
   }
