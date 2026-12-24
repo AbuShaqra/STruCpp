@@ -24,6 +24,12 @@ PT := ADR(s);
 END_GET
 END_PROPERTY
 END_FUNCTION_BLOCK
+FUNCTION_BLOCK Arr
+VAR a : ARRAY[0..2] OF INT := [11, 22, 33]; END_VAR
+METHOD Mid : POINTER TO INT
+Mid := ADR(a[1]);
+END_METHOD
+END_FUNCTION_BLOCK
 FUNCTION Pass : POINTER TO INT
 VAR_INPUT p : POINTER TO INT; END_VAR
 Pass := p;
@@ -36,7 +42,7 @@ VAR
   q : POINTER TO INT; m : POINTER TO INT; gp : POINTER TO S;
   c : CHAR; pc : POINTER TO CHAR; r : REFERENCE TO STRING(LEN_D);
   base : ULINT; sum : ULINT;
-  ok1 : BOOL; ok2 : BOOL; ok3 : BOOL; ok4 : BOOL; ok5 : BOOL; ok6 : BOOL;
+  ok1 : BOOL; ok2 : BOOL; ok3 : BOOL; ok4 : BOOL; ok5 : BOOL; ok6 : BOOL; ok7 : BOOL; ok8 : BOOL; h : Arr;
 END_VAR
 q := ADR(a[0]);
 base := q;
@@ -54,6 +60,10 @@ pc^ := 'A';
 ok5 := c = 'A';
 gp := kh.PT;
 ok6 := gp^.v = 7;
+m := h.Mid() + 2;
+ok7 := m^ = 33;
+m := h.Mid() - 2;
+ok8 := m^ = 11;
 END_PROGRAM
 `;
 
@@ -83,11 +93,11 @@ int main() {
     strucpp::Program_MAIN p;
     p.run();
     std::cout << p.OK1.get() << p.OK2.get() << p.OK3.get() << p.OK4.get()
-              << p.OK5.get() << p.OK6.get() << std::endl;
+              << p.OK5.get() << p.OK6.get() << p.OK7.get() << p.OK8.get() << std::endl;
     return 0;
 }
 `,
     });
-    expect(stdout).toBe("111111");
+    expect(stdout).toBe("11111111");
   });
 });
