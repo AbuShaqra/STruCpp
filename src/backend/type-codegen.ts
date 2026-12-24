@@ -77,6 +77,7 @@ import {
   libraryStructsStored,
   libraryUnionHelperLines,
   unionHelperLines,
+  typesStoredBy,
   unionStoredTypes,
   unionTypeLines,
   type LibraryStruct,
@@ -612,6 +613,33 @@ export class TypeCodeGenerator {
   }
 
   /**
+   * The STRUCTs of the other libraries of a group compile that `type` stores.
+   * An archive of such a library built apart from the group has no UNION
+   * helpers for them, so the chunk of `type` carries them too.
+   */
+  private groupStructsStored(
+    type: TypeDeclaration,
+  ): Pick<LibraryStruct, "cppName" | "definition">[] {
+    const owner = type.libraryOwner?.toUpperCase();
+    if (this.options.emitChunkMarkers !== true || owner === undefined) {
+      return [];
+    }
+    const out: Pick<LibraryStruct, "cppName" | "definition">[] = [];
+    for (const name of typesStoredBy(type, this.typesByName)) {
+      const other = this.typesByName.get(name);
+      if (
+        other?.definition.kind === "StructDefinition" &&
+        other.definition.isUnion !== true &&
+        other.libraryOwner !== undefined &&
+        other.libraryOwner.toUpperCase() !== owner
+      ) {
+        out.push({ cppName: other.name, definition: other.definition });
+      }
+    }
+    return out;
+  }
+
+  /**
    * Generate a single type declaration
    */
   private generateTypeDeclaration(type: TypeDeclaration): void {
@@ -622,9 +650,16 @@ export class TypeCodeGenerator {
       def.kind === "StructDefinition" &&
       (def.isUnion === true || this.unionStored.has(type.name.toUpperCase()))
     ) {
-      for (const struct of libraryStructsStored(def, lookup)) {
-        if (this.libraryUnionHelpers.has(struct.cppName)) continue;
-        this.libraryUnionHelpers.add(struct.cppName);
+      const stored = [
+        ...libraryStructsStored(def, lookup),
+        ...this.groupStructsStored(type),
+      ];
+      for (const struct of stored) {
+        // A library's chunks are used one by one: each carries what it needs
+        if (this.options.emitChunkMarkers !== true) {
+          if (this.libraryUnionHelpers.has(struct.cppName)) continue;
+          this.libraryUnionHelpers.add(struct.cppName);
+        }
         for (const line of libraryUnionHelperLines(
           struct,
           this.unionSpelling,
