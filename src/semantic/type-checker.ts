@@ -50722,7 +50722,8 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    if (!this.stdRegistry) return;
+    // `len[1](a := 3)` calls an instance, whatever its name
+    if (!this.stdRegistry || expr.instance) return;
 
     const nameUpper = expr.functionName.toUpperCase();
     if (this.refuseListArguments(expr, nameUpper, scope)) return;

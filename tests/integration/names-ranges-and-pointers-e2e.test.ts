@@ -249,3 +249,54 @@ END_CONFIGURATION`;
     });
   },
 );
+
+describe("an instance named like a standard function", () => {
+  const FA = `FUNCTION_BLOCK FA VAR_INPUT a : INT; END_VAR VAR_OUTPUT q : INT; END_VAR q := a + 1; END_FUNCTION_BLOCK
+TYPE SB : STRUCT f : ARRAY[0..1] OF FA; left : FA; END_STRUCT; END_TYPE
+`;
+  const names =
+    "len left right mid concat insert delete replace find sel mux limit shl rol add move abs expt trunc eq real_to_int".split(
+      " ",
+    );
+
+  it.skipIf(!hasGpp)("is called as an element, a member and through ^", () => {
+    const arrays = `${FA}PROGRAM Main
+VAR ${names.map((n) => `${n} : ARRAY[0..1] OF FA;`).join(" ")} r : ARRAY[0..29] OF INT; END_VAR
+${names.map((n, i) => `${n}[1](a := ${i}); r[${i}] := ${n}[1].q;`).join("\n")}
+END_PROGRAM`;
+    for (const options of [DEFAULT, TWINCAT, IEC3]) {
+      expect(run(arrays, names.length, options)).toEqual(
+        names.map((_, i) => i + 1),
+      );
+    }
+    const paths = `${FA}FUNCTION_BLOCK FO
+VAR mid : ARRAY[0..1] OF FA; concat : POINTER TO FA; h : FA; END_VAR VAR_OUTPUT o : INT; END_VAR
+METHOD M : INT mid[0](a := 5); M := mid[0].q; END_METHOD
+concat := ADR(h); concat^(a := 1); o := h.q + M();
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR left : POINTER TO FA; right : SB; len : ARRAY[0..1, 0..1] OF FA; fo1 : FO; h : FA; r : ARRAY[0..9] OF INT; END_VAR
+left := ADR(h); left^(a := 4); r[0] := h.q;
+right.f[0](a := 5); r[1] := right.f[0].q; right.left(a := 6); r[2] := right.left.q;
+len[0, 1](a := 7, q => r[3]); fo1(); r[4] := fo1.o;
+END_PROGRAM`;
+    for (const options of [DEFAULT, TWINCAT]) {
+      expect(run(paths, 5, options)).toEqual([5, 6, 7, 8, 8]);
+    }
+  });
+
+  it("still has its inputs checked, as the function has its own", () => {
+    expect(
+      errorsOf(
+        `${FA}PROGRAM Main VAR len : ARRAY[0..1] OF FA; END_VAR len[1](a := 'x'); END_PROGRAM`,
+        DEFAULT,
+      ),
+    ).toHaveLength(1);
+    expect(
+      errorsOf(
+        `${FA}PROGRAM Main VAR i : INT; END_VAR i := LEN(3); END_PROGRAM`,
+        DEFAULT,
+      ),
+    ).toEqual([expect.stringMatching(/'LEN' expects ANY_STRING/)]);
+  });
+});
