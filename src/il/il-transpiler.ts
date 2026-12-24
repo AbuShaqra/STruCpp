@@ -18,6 +18,7 @@ import { loneCrAsLf } from "../frontend/source-scanner.js";
 import { parseILBody } from "./il-parser.js";
 import {
   convertILToST,
+  ORIGIN_CALL,
   ORIGIN_COLUMN,
   ORIGIN_END,
   ORIGIN_LINE_END,
@@ -116,6 +117,7 @@ export function transpileILSource(
       parseResult.instructions,
       parseResult.hasControlFlow,
       parseResult.endLabels,
+      /\b(?:PROPERTY|EXTENDS)\b/i.test(region.headerText),
     );
     // An instruction left out for its own error leaves others without a value
     for (const err of parseResult.errors.length === 0
@@ -279,7 +281,9 @@ function takeOrigins(
         const [lineText, target] = line
           .slice(k + 1, close)
           .split(ORIGIN_TARGET);
+        const called = lineText!.endsWith(ORIGIN_CALL);
         const [ilLine = 0, ilColumn] = lineText!
+          .replace(ORIGIN_CALL, "")
           .split(ORIGIN_COLUMN)
           .map(Number);
         const operand = stripOrigins(line.slice(close + 1, end));
@@ -294,6 +298,7 @@ function takeOrigins(
           ilLine,
           ilColumn: at >= 0 ? at + 1 : 1,
           ...(target !== undefined ? { operator: true } : {}),
+          ...(called ? { called: true } : {}),
         });
         text += operand;
         k = end;

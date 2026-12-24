@@ -97,16 +97,33 @@ function lowered(
     );
     return [];
   }
+  const run: Statement = {
+    kind: "FunctionCallStatement",
+    sourceSpan: stmt.sourceSpan,
+    made: "copy",
+    call: instanceCall(target),
+  };
+  // An index is found once: the call takes the input as an argument
+  if (hasIndex(target)) {
+    run.call.arguments = [
+      {
+        kind: "Argument",
+        sourceSpan: stmt.condition.sourceSpan,
+        name: operator,
+        isOutput: false,
+        value: stmt.condition,
+      },
+    ];
+    return [run];
+  }
   return [
     { ...store, target: memberOf(target, operator), value: stmt.condition },
-    {
-      kind: "FunctionCallStatement",
-      sourceSpan: stmt.sourceSpan,
-      made: "copy",
-      call: instanceCall(target),
-    },
+    run,
   ];
 }
+
+const hasIndex = (target: VariableExpression): boolean =>
+  (target.accessChain ?? []).some((step) => step.kind === "subscript");
 
 /** `target.name` */
 function memberOf(

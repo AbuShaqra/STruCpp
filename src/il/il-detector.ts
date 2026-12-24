@@ -170,6 +170,35 @@ export function closingParen(text: string, open: number): number {
   return -1;
 }
 
+/**
+ * The length of the callee `text` starts with: a FUNCTION (`F`, `NS.F`) or a
+ * METHOD by any path (`f.M`, `f[i].M`, `THIS^.M`); 0 for none. A blank ends it
+ * unless the path must go on.
+ */
+export function calleeLength(text: string): number {
+  let at = /^[A-Z_]\w*/i.exec(text)?.[0].length ?? 0;
+  if (at === 0) return 0;
+  for (let inName = true; ; ) {
+    const rest = text.slice(at);
+    const member = (inName ? /^\.\s*[A-Z_]\w*/i : /^\s*\.\s*[A-Z_]\w*/i).exec(
+      rest,
+    );
+    const opening = (inName ? /^[[^]/ : /^\s*[[^]/).exec(rest)?.[0];
+    if (member !== null) {
+      at += member[0].length;
+      inName = true;
+    } else if (opening === undefined) return inName ? at : 0;
+    else {
+      at += opening.length;
+      inName = false;
+      if (opening.endsWith("^")) continue;
+      const close = closingParen(text, at - 1);
+      if (close < 0) return 0;
+      at = close + 1;
+    }
+  }
+}
+
 /** The offset of what follows the accesses (`.name`, `[..]`, `(..)`, `^`) at `at`; -1 for an open bracket. */
 function pathEnd(text: string, at: number): number {
   for (;;) {
@@ -205,8 +234,13 @@ function startsStatement(text: string): boolean {
 /** The words an ST statement starts with. */
 const ST_KEYWORD = /^(?:IF|WHILE|CASE|FOR|REPEAT|RETURN|EXIT|CONTINUE)$/i;
 
-/** An IL line `F` or `F b, c`: a function applied to the accumulator. */
-const POSITIONAL_CALL = /^([A-Z_]\w*)(?:\s+[^\s(].*)?$/i;
+/** The callee of an IL line `F` or `F b, c`, a function applied to the accumulator. */
+function positionalCallee(line: string): string | undefined {
+  const length = calleeLength(line);
+  return length > 0 && /^(?:\s+[^\s(].*)?$/.test(line.slice(length))
+    ? line.slice(0, length)
+    : undefined;
+}
 
 /**
  * The offset of the line after the call `name(` ... `)` that the line at
@@ -214,11 +248,15 @@ const POSITIONAL_CALL = /^([A-Z_]\w*)(?:\s+[^\s(].*)?$/i;
  * line: IL's function call, for ST ends a call with `;`. Undefined otherwise.
  */
 function endOfUnendedCall(text: string, start: number): number | undefined {
-  const head = /^\s*(?:\w+\s*:(?!=)\s*)?([A-Z_][\w.]*)\s*\(/i.exec(
-    text.slice(start),
-  );
-  if (head === null || ST_KEYWORD.test(head[1]!)) return undefined;
-  const close = closingParen(text, start + head[0].length - 1);
+  const from =
+    start + /^\s*(?:\w+\s*:(?!=)\s*)?/.exec(text.slice(start))![0].length;
+  const length = calleeLength(text.slice(from));
+  if (length === 0 || ST_KEYWORD.test(text.slice(from, from + length))) {
+    return undefined;
+  }
+  const open = from + length + text.slice(from + length).search(/\S/);
+  if (open < from + length || text[open] !== "(") return undefined;
+  const close = closingParen(text, open);
   if (close < 0) return undefined;
   const rest = /^[^\S\n]*(?:\n|$)/.exec(text.slice(close + 1));
   return rest === null ? undefined : close + 1 + rest[0].length;
@@ -269,7 +307,7 @@ function holdsIL(bodyText: string, afterCall: boolean): boolean {
       return !startsStatement(body.slice(lineStart));
     }
     if (CLOSE_PAREN_PATTERN.test(line)) return true;
-    const word = afterCall ? POSITIONAL_CALL.exec(line)?.[1] : undefined;
+    const word = afterCall ? positionalCallee(line) : undefined;
     if (word !== undefined && !line.includes(";"))
       return !ST_KEYWORD.test(word);
     const rest = endOfUnendedCall(body, lineStart);

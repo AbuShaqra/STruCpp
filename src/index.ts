@@ -103,6 +103,7 @@ import type {
   VarBlock,
   Expression,
   BinaryExpression,
+  FunctionCallStatement,
   IfStatement,
   MethodCallExpression,
   RefExpression,
@@ -2114,7 +2115,7 @@ function moveToIlOperands(
  * origin is the IL instruction applying it: an error of the operation is
  * reported there, not at the `LD` or the store of the whole expression.
  * The statement of an `S` or `R`, whose TRUE or FALSE has such an origin, is
- * marked as that operator's.
+ * marked as that operator's, and so is the call of a CAL.
  */
 function anchorIlOperators(
   ast: CompilationUnit,
@@ -2123,7 +2124,7 @@ function anchorIlOperators(
 ): void {
   const operators = new Map<string, OperandOriginList>();
   for (const [file, list] of origins) {
-    const found = list.filter((o) => o.operator === true);
+    const found = list.filter((o) => o.operator === true || o.called === true);
     if (found.length > 0) operators.set(file, found);
   }
   if (operators.size === 0) return;
@@ -2141,6 +2142,18 @@ function anchorIlOperators(
       if (marked === true) stmt.ilOperator = value.value === true ? "S" : "R";
       return;
     }
+    if (node.kind === "FunctionCallStatement") {
+      const stmt = node as FunctionCallStatement;
+      const { startLine, startCol, file } = stmt.sourceSpan;
+      const called = operators
+        .get(file || primaryFile)
+        ?.some(
+          (o) =>
+            o.called === true && o.line === startLine && o.column === startCol,
+        );
+      if (called === true) stmt.ilCall = true;
+      return;
+    }
     if (node.kind !== "BinaryExpression") return;
     const expr = node as BinaryExpression;
     // The spans of a chain without parentheses all end where the chain does
@@ -2154,6 +2167,7 @@ function anchorIlOperators(
       .get(expr.sourceSpan.file || primaryFile)
       ?.find(
         (o) =>
+          o.operator === true &&
           o.line === left.endLine &&
           o.line === right.startLine &&
           o.column >= left.endCol &&

@@ -12897,7 +12897,7 @@ export class TypeChecker {
   }
 
   /** The type under the aliases and subranges `name` stands for, upper-cased. */
-  private valueBase(name: string): string {
+  valueBase(name: string): string {
     let upper = this.aliasBase(name);
     for (let depth = 0; depth < 32; depth++) {
       const def =
@@ -29251,7 +29251,18 @@ export class TypeChecker {
       case "IfStatement": {
         this.checkStrictTerminator(stmt);
         const condType = this.resolveExprType(stmt.condition, scope);
-        this.validateCondition(condType, stmt.condition);
+        const [store] = stmt.thenStatements;
+        if (
+          stmt.ilOperator !== undefined &&
+          store?.kind === "AssignmentStatement"
+        ) {
+          const targetType = this.resolveExprType(store.target, scope);
+          const operands: Array<[Expression, IECType | undefined]> = [
+            [store.target, targetType],
+            [stmt.condition, condType],
+          ];
+          if (this.refuseNoBool(operands, stmt.ilOperator)) break;
+        } else this.validateCondition(condType, stmt.condition);
         this.checkStatements(stmt.thenStatements, scope);
         for (const clause of stmt.elsifClauses) {
           const clauseCondType = this.resolveExprType(clause.condition, scope);
@@ -29783,6 +29794,7 @@ export class TypeChecker {
         ) {
           this.statementCalls.add(stmt.call);
         }
+        if (stmt.ilCall === true && this.refuseIlCall(stmt.call, scope)) break;
         // resolveExprType already validates function call args
         this.resolveExprType(stmt.call, scope);
         if (this.strict && stmt.call.kind === "FunctionCallExpression") {
@@ -35968,9 +35980,7 @@ export class TypeChecker {
   }
 
   /** The STRING or WSTRING kind and length of `type` (through aliases). */
-  private stringCapacity(
-    type: AccessType,
-  ): { kind: string; max: number } | undefined {
+  stringCapacity(type: AccessType): { kind: string; max: number } | undefined {
     let current: AccessType | undefined = type;
     for (let depth = 0; depth < 32 && current !== undefined; depth++) {
       if (
@@ -46754,6 +46764,38 @@ export class TypeChecker {
     );
   }
 
+  /** The arguments of `call`, in the body of block `fbName`, that it may write: its outputs and in-outs. */
+  writtenArguments(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+    fbName: string | undefined,
+  ): Expression[] {
+    this.currentFBName = fbName;
+    try {
+      let inputs: CallInput[] | undefined;
+      if (call.kind === "FunctionCallExpression") {
+        inputs = this.argumentInputs(call, scope);
+      } else {
+        const object = structuredClone(call.object);
+        this.resolveExprType(object, scope);
+        const owner = this.accessedDeclaredType(object, scope)?.name;
+        inputs =
+          owner === undefined
+            ? undefined
+            : (this.methodInputsOf(owner, call.methodName) ??
+              this.interfaceMethodInputs(owner, call.methodName) ??
+              this.libraryMethodInputs(owner, call.methodName));
+      }
+      return stripEnEno(call.arguments).flatMap((arg, i) =>
+        arg.isOutput || (inputs && boundInput(inputs, arg, i)?.inOut === true)
+          ? [arg.value]
+          : [],
+      );
+    } finally {
+      this.currentFBName = undefined;
+    }
+  }
+
   /** A call of block `fbType` with more positional arguments than inputs and in-outs are left for. */
   private refuseExtraFbArguments(
     call: FunctionCallExpression | MethodCallExpression,
@@ -48158,6 +48200,32 @@ export class TypeChecker {
     return false;
   }
 
+  /** `CAL F(...)` of a FUNCTION: CAL calls an instance, a METHOD, an ACTION or a PROGRAM. */
+  private refuseIlCall(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): boolean {
+    if (call.kind !== "FunctionCallExpression" || call.instance) return false;
+    const { functionName: name } = call;
+    if (
+      scope.lookup(name)?.kind === "variable" ||
+      this.ownMethod(name) !== undefined ||
+      (this.findUserFunction(name) === undefined &&
+        this.symbolTables.lookupFunction(name) === undefined &&
+        this.stdRegistry?.isStandardFunction(name) !== true)
+    ) {
+      return false;
+    }
+    const { startLine, startCol, file } = call.sourceSpan;
+    this.addError(
+      `CAL calls a function block instance or a METHOD, and '${name}' is a FUNCTION: write it without CAL`,
+      startLine,
+      startCol,
+      file,
+    );
+    return true;
+  }
+
   /** `x S= b` and `x R= b` take a BOOL or BIT on both sides (C0032). */
   private refuseSetResetOperands(
     stmt: AssignmentStatement,
@@ -48175,6 +48243,14 @@ export class TypeChecker {
       [stmt.target, targetType],
       [condition, condition.resolvedType],
     ];
+    return this.refuseNoBool(operands, `${stmt.setReset}=`);
+  }
+
+  /** An error at the first of `operands` that is no BOOL or BIT, which `operator` takes. */
+  private refuseNoBool(
+    operands: ReadonlyArray<[Expression, IECType | undefined]>,
+    operator: string,
+  ): boolean {
     for (const [operand, type] of operands) {
       if (type === undefined) continue;
       if (isUntypedIntegerConstant(operand)) {
@@ -48189,7 +48265,7 @@ export class TypeChecker {
       if (name === "BOOL" || name === "BIT") continue;
       const { startLine, startCol, file } = operand.sourceSpan;
       this.addError(
-        `${stmt.setReset}= takes a BOOL, got ${typeNameUtil(type)}`,
+        `${operator} takes a BOOL, got ${typeNameUtil(type)}`,
         startLine,
         startCol,
         file,

@@ -65,6 +65,9 @@ export const ORIGIN_END = "\u0003";
 /** Between the IL line and the operand of an operator's mark. */
 export const ORIGIN_TARGET = "\u0004";
 
+/** After the line in the mark of what a CAL, CALC or CALCN calls. */
+export const ORIGIN_CALL = "\u0005";
+
 /** Between the line and the column of a mark that has both. */
 export const ORIGIN_COLUMN = ":";
 
@@ -180,20 +183,32 @@ const NO_VALUE =
  *
  * For straight-line IL (no jumps/labels), uses expression threading.
  * For IL with jumps/labels, generates a CASE-based state machine;
- * `endLabels` are the labels at the end of the body.
+ * `endLabels` are the labels at the end of the body, `hasAccessors` tells
+ * that a bare name may be a PROPERTY.
  */
 export function convertILToST(
   elements: ILElement[],
   hasControlFlow: boolean,
   endLabels: readonly string[] = [],
+  hasAccessors = false,
 ): ILConvertResult {
   const errors: ILConvertError[] = [];
   const lines = new SourcedLines();
   const names = new Temporaries();
   if (hasControlFlow) {
-    convertWithStateMachine(elements, endLabels, lines, names, errors);
+    convertWithStateMachine(
+      elements,
+      endLabels,
+      lines,
+      names,
+      errors,
+      hasAccessors,
+    );
   } else {
-    new BlockConverter(lines, names, errors, "  ").run(elements, false);
+    new BlockConverter(lines, names, errors, "  ", hasAccessors).run(
+      elements,
+      false,
+    );
   }
   const declared = [
     ...(hasControlFlow ? [`    ${STATE_VARIABLE} : INT := 0;`] : []),
@@ -258,11 +273,13 @@ const EXPONENT_LITERAL =
 /** `INT#-5`, `T#1h2m`, `WORD#16#FF`. */
 const TYPED_LITERAL = /\b[A-Z_]\w*#[-+]?(?:\d+#)?[\w.:]+/gi;
 
+const QUOTED = /'[^']*'|"[^"]*"/g;
+
 /** `operand` with a name in the place of each literal that can hold a sign. */
 function withoutSignedLiterals(operand: string): string {
   return operand
     .replace(/\$./g, "")
-    .replace(/'[^']*'|"[^"]*"/g, "x")
+    .replace(QUOTED, "x")
     .replace(DATE_LITERAL, "x")
     .replace(EXPONENT_LITERAL, "x")
     .replace(TYPED_LITERAL, "x");
@@ -289,6 +306,19 @@ function isLiteral(operand: string): boolean {
   );
 }
 
+/** Whether finding the variable `target` names reads an index or a pointer, or makes a call. */
+function isFoundAtRunTime(target: string): boolean {
+  return /[[^(]/.test(target.replace(/\[[\s\d,]*\]/g, ""));
+}
+
+const CALL =
+  /(?<!\w)(?!(?:AND|OR|XOR|NOT|MOD)\b)[A-Z_]\w*\s*\(|[\])^]\s*\(|\.\s*[A-Z_]/i;
+
+/** Whether `text` holds a call or a member, which may be a PROPERTY. */
+function mayRunCode(text: string): boolean {
+  return CALL.test(stripOrigins(text).replace(/\$./g, "").replace(QUOTED, ""));
+}
+
 /** The accumulator held by the temporary `name`. */
 function temporary(name: string): Accumulator {
   return { text: name, stable: true, depth: 0, length: 0 };
@@ -306,6 +336,8 @@ class BlockConverter {
     private readonly names: Temporaries,
     private readonly errors: ILConvertError[],
     private readonly indent: string,
+    /** A name without a path may be a PROPERTY of the POU. */
+    private readonly hasAccessors: boolean,
     /** The temporary that holds the accumulator where the block starts. */
     entry?: string,
   ) {
@@ -566,6 +598,15 @@ class BlockConverter {
       return;
     }
 
+    // ST finds the target of an assignment before it calculates the value
+    if (
+      isFoundAtRunTime(operand) &&
+      !/^(?:[SR]|CALCN?)$/.test(op) &&
+      (this.hasAccessors || mayRunCode(value) || mayRunCode(operand))
+    ) {
+      this.settleDeferred();
+      this.accumulator = this.settled(this.accumulator!);
+    }
     this.emit(index, (held) => {
       switch (op) {
         case "ST":
@@ -593,7 +634,11 @@ class BlockConverter {
         default:
           // Implicit FB invocation: assign the accumulator to the named input,
           // then call the FB: `IN CMD_TMR` → CMD_TMR.IN := expr; CMD_TMR();
-          return [`${named}.${op} := ${held};`, `${named}();`];
+          // An operand with a call in it is found once
+          return isFoundAtRunTime(operand) &&
+            (this.hasAccessors || mayRunCode(operand))
+            ? [`${named}(${op} := ${held});`]
+            : [`${named}.${op} := ${held};`, `${named}();`];
       }
     });
   }
@@ -609,7 +654,8 @@ class BlockConverter {
   /** The ST call a CAL, CALC or CALCN makes. */
   private instanceCall(instr: ILInstruction): string {
     const args = this.callArguments(instr.callParams ?? []);
-    return `${markOrigin(instr.operand ?? "", instr.operandLine ?? instr.sourceLine)}(${args.texts.join(", ")});`;
+    const at = `${instr.operandLine ?? instr.sourceLine}${ORIGIN_CALL}`;
+    return `${ORIGIN_START}${at}${ORIGIN_LINE_END}${instr.operand ?? ""}${ORIGIN_END}(${args.texts.join(", ")});`;
   }
 
   /**
@@ -631,6 +677,7 @@ class BlockConverter {
         this.names,
         this.errors,
         this.indent,
+        this.hasAccessors,
       ).run(p.instructions, true);
       if (value === undefined && this.errors.length === known) {
         this.error(
@@ -723,6 +770,7 @@ function convertWithStateMachine(
   lines: SourcedLines,
   names: Temporaries,
   errors: ILConvertError[],
+  hasAccessors: boolean,
 ): void {
   const blocks = basicBlocks(instructions, endLabels);
   const exitId = blocks.length - 1;
@@ -852,6 +900,7 @@ function convertWithStateMachine(
       names,
       errors,
       "        ",
+      hasAccessors,
       entry,
     );
     let left = converter.run(block.instructions, later);
