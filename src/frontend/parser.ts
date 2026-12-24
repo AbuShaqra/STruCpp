@@ -1895,6 +1895,15 @@ export class STParser extends CstParser {
     );
   }
 
+  /** `NOT q =>`: an output captured as its complement. */
+  private isNegatedOutputAhead(): boolean {
+    return (
+      this.LA(1).tokenType === tokens.NOT &&
+      this.isIdentifierOrKeywordToken(this.LA(2).tokenType) &&
+      this.LA(3).tokenType === tokens.OutputAssign
+    );
+  }
+
   private isIdentifierOrKeywordToken(tokenType: TokenType): boolean {
     return (
       tokenType === tokens.Identifier || CONTEXTUAL_KEYWORDS.has(tokenType)
@@ -3627,13 +3636,18 @@ export class STParser extends CstParser {
 
   /**
    * Single argument (positional or named). A named argument may omit its
-   * value (`X := ,`, `Y => )`).
+   * value (`X := ,`, `Y => )`), and `NOT` may stand before an output's name.
    */
   public argument = this.RULE("argument", () => {
     this.OR([
       {
-        GATE: (): boolean => this.isNamedArgumentAhead(),
+        GATE: (): boolean =>
+          this.isNamedArgumentAhead() || this.isNegatedOutputAhead(),
         ALT: (): void => {
+          this.OPTION2({
+            GATE: (): boolean => this.isNegatedOutputAhead(),
+            DEF: (): IToken => this.CONSUME(tokens.NOT),
+          });
           this.SUBRULE(this.identifierOrKeyword);
           this.OR2([
             { ALT: () => this.CONSUME(tokens.Assign) },

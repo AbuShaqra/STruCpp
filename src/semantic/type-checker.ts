@@ -31775,6 +31775,23 @@ export class TypeChecker {
     return base !== undefined && base === shape(b);
   }
 
+  /** `NOT q => x` of an output that is no BOOL: an error. True when refused. */
+  private refuseNegatedOutput(arg: Argument, output: AccessType): boolean {
+    if (arg.negated !== true) return false;
+    const shape =
+      output.arrayDimensions !== undefined ||
+      (output.referenceKind ?? "none") !== "none";
+    if (!shape && this.ordinalBase(output.name) === "BOOL") return false;
+    const { startLine, startCol, file } = arg.sourceSpan;
+    this.addError(
+      `NOT before the output '${arg.name}': only a BOOL output is captured negated`,
+      startLine,
+      startCol,
+      file,
+    );
+    return true;
+  }
+
   /** One output binding (see checkOutputBindings). */
   private checkOutputBinding(
     param: AccessType,
@@ -31782,6 +31799,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const value = arg.value;
+    if (this.refuseNegatedOutput(arg, param)) return;
     if (value.kind === "CallResultAccessExpression") {
       this.bindResultTarget(
         "A function or method's output",
@@ -36972,6 +36990,9 @@ export class TypeChecker {
       const upper = arg.name.toUpperCase();
       if (upper === "ENO") continue;
       const out = outputs.find((o) => o.name.toUpperCase() === upper);
+      if (out !== undefined && this.refuseNegatedOutput(arg, out.type)) {
+        continue;
+      }
       if (arg.value.kind === "CallResultAccessExpression") {
         const boundType =
           arg.value.resolvedType ?? this.resolveExprType(arg.value, scope);

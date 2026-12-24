@@ -1246,6 +1246,8 @@ export interface Argument extends ASTNode {
   value: Expression;
   /** Written with no value (`X := ,`, `Y => )`), so the argument is omitted. */
   omitted?: true;
+  /** `NOT q => x` (Ed. 3, Param_Assign): x takes the complement of the BOOL output. */
+  negated?: true;
   /** Another argument of this name follows (repeated_named_args): checked, not passed. */
   overridden?: true;
   /** An init argument of element `initElement` of an array, `ARRAY[0..1] OF FB[(1), (2)]`. */

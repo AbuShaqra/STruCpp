@@ -412,6 +412,8 @@ interface InOutCopyArg {
   widenOut?: string;
   /** A TIME bound to an LTIME output: copied in with TO_LTIME, out with LTIME_TO_TIME_VALUE. */
   ltimeIntoTime?: true;
+  /** `NOT q => x`: a BOOL copied in and out as its complement. */
+  negated?: true;
   /** A TYPE alias in-out given a variable of its base type: a reference to the variable's value, no copy. */
   valueRef?: true;
   /** An element or bit of a composite shared global: its indices read once, outside the lock. */
@@ -11143,7 +11145,7 @@ export class CodeGenerator {
     if (propWrite !== undefined && cppType !== undefined) {
       const outValue = capture
         ? this.structBaseCopyExpression(tmp, captureFrom, captureTo)
-        : this.capturedEnum(arg, tmp);
+        : this.capturedEnum(arg, copyArg.negated ? `!${tmp}` : tmp);
       return {
         declaration: `${cppType} ${tmp};`,
         copyOut: `${this.propertySetterCall(propWrite, outValue)};`,
@@ -11153,21 +11155,24 @@ export class CodeGenerator {
     const copyIn =
       copyArg.ltimeIntoTime === true
         ? `TO_LTIME(${read})`
-        : arg.inOutEnum !== undefined
-          ? this.inOutEnumCast(
-              arg,
-              arg.unionMember === true ? `union_value(${read})` : read,
-              true,
-            )
-          : arg.unionMember === true
-            ? `union_value(${read})`
-            : arg.structCopyFrom !== undefined && arg.structCopyTo !== undefined
-              ? this.structBaseCopyExpression(
-                  read,
-                  arg.structCopyFrom,
-                  arg.structCopyTo,
-                )
-              : read;
+        : copyArg.negated === true
+          ? `!${arg.unionMember === true ? `union_value(${read})` : read}`
+          : arg.inOutEnum !== undefined
+            ? this.inOutEnumCast(
+                arg,
+                arg.unionMember === true ? `union_value(${read})` : read,
+                true,
+              )
+            : arg.unionMember === true
+              ? `union_value(${read})`
+              : arg.structCopyFrom !== undefined &&
+                  arg.structCopyTo !== undefined
+                ? this.structBaseCopyExpression(
+                    read,
+                    arg.structCopyFrom,
+                    arg.structCopyTo,
+                  )
+                : read;
     const upper = arg.name.toUpperCase();
     // A pointer output into an integer: no copy in, its address copied out.
     // An enumeration output into another type, or the reverse: its value cast.
@@ -11202,7 +11207,9 @@ export class CodeGenerator {
           ? `${copyArg.widenOut}(${v})`
           : copyArg.ltimeIntoTime === true
             ? `LTIME_TO_TIME_VALUE(static_cast<int64_t>(${v}))`
-            : v;
+            : copyArg.negated === true
+              ? `!${v}`
+              : v;
     const outRaw = outOf(tmp);
     const out = capture
       ? this.structBaseCopyExpression(outRaw, captureFrom, captureTo)
@@ -11259,7 +11266,13 @@ export class CodeGenerator {
       copyOut === `${read} = ${out};`
     ) {
       const inOf = (v: string): string =>
-        narrowed(copyArg.ltimeIntoTime === true ? `TO_LTIME(${v})` : v);
+        narrowed(
+          copyArg.ltimeIntoTime === true
+            ? `TO_LTIME(${v})`
+            : copyArg.negated === true
+              ? `!${v}`
+              : v,
+        );
       return {
         declaration: `auto& ${tmp}_ref = ${read}; ${cppType} ${tmp}; ${tmp} = ${inOf(`${tmp}_ref`)};`,
         copyOut: `${tmp}_ref = ${out};`,
@@ -13429,6 +13442,7 @@ export class CodeGenerator {
       (call.arguments.some(
         (a) =>
           a.inOutCopy === true ||
+          a.negated === true ||
           a.inOutBindsTarget === true ||
           (a.value.kind === "VariableExpression" &&
             a.value.inOutReference === true) ||
@@ -13457,6 +13471,7 @@ export class CodeGenerator {
           isUnionMember(a.value) ||
           rendersBound(a.value) ||
           a.inOutCopy === true ||
+          a.negated === true ||
           a.inOutBindsTarget === true ||
           (a.isOutput && isProperty(a.value)),
       )
@@ -13502,6 +13517,7 @@ export class CodeGenerator {
       if (arg.inOutTemp === true) continue;
       const value = arg.value;
       if (value.kind !== "VariableExpression") continue;
+      const negated = arg.negated === true ? { negated: true as const } : {};
       // A STRING of another length bound to a plain STRING (254) parameter
       // of a library POU, which keeps its own default: copied.
       const otherLength =
@@ -13594,11 +13610,13 @@ export class CodeGenerator {
           value,
           cppType: this.inOutParamType(param.type),
           property: true as const,
+          ...negated,
         });
       } else if (
         param.blockType === "VAR_OUTPUT" &&
         !isUnionMember(value) &&
         (arg.inOutCopy === true ||
+          arg.negated === true ||
           otherLength ||
           (this.sizedStringLength(param.type) !== undefined &&
             !this.hasStringLength(
@@ -13632,6 +13650,7 @@ export class CodeGenerator {
           ...(arg.ltimeIntoTime === true
             ? { ltimeIntoTime: true as const }
             : {}),
+          ...negated,
         });
       } else if (
         (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
@@ -13641,6 +13660,7 @@ export class CodeGenerator {
         const otherSize =
           isUnionMember(value) &&
           (arg.inOutCopy === true ||
+            arg.negated === true ||
             otherLength ||
             (this.sizedStringLength(param.type) !== undefined &&
               !this.hasStringLength(
@@ -13651,6 +13671,7 @@ export class CodeGenerator {
           value,
           ...(otherSize ? { cppType: this.inOutParamType(param.type) } : {}),
           ...(isCompositeGlobal(value) ? { sharedElement: true as const } : {}),
+          ...negated,
         });
       } else if (
         (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
@@ -21108,7 +21129,11 @@ export class CodeGenerator {
         for (const arg of outputs) {
           if (arg.name === undefined) continue;
           const member = `${recv}.${this.fbParamMemberName(arg.name.toUpperCase(), ownerType)}`;
-          this.emitCaptureToLvalue(arg.value, member, bi);
+          this.emitCaptureToLvalue(
+            arg.value,
+            arg.negated === true ? `!${member}` : member,
+            bi,
+          );
         }
       },
       `${recv}.ENO`,
@@ -26187,6 +26212,7 @@ export class CodeGenerator {
         enExpr = this.generateExpression(arg.value);
       } else if (nameUpper === "ENO" && arg.isOutput) {
         enoVar = arg.value;
+        if (arg.negated === true) this.negatedEnos.add(arg.value);
       } else {
         filteredArgs.push(arg);
       }
@@ -26194,6 +26220,9 @@ export class CodeGenerator {
 
     return { enExpr, enoVar, filteredArgs };
   }
+
+  /** The targets written `NOT ENO => x`. */
+  private negatedEnos = new WeakSet<Expression>();
 
   /** `call` without its EN/ENO arguments, ordered as `call` is (sequencedCalls). */
   private strippedCall<T extends FunctionCallExpression | MethodCallExpression>(
@@ -26246,7 +26275,13 @@ export class CodeGenerator {
     // caller's ENO => target then reads it.
     if (instanceEnoDeclared && instanceEnoTarget !== null) {
       const copyOut = (atIndent: string, value: string): void => {
-        if (enoVar !== null) this.emitCaptureToLvalue(enoVar, value, atIndent);
+        if (enoVar !== null) {
+          this.emitCaptureToLvalue(
+            enoVar,
+            this.negatedEnos.has(enoVar) ? `!${value}` : value,
+            atIndent,
+          );
+        }
       };
       const run = (atIndent: string): void => {
         this.emit(`${atIndent}${instanceEnoTarget} = true;`);
@@ -26269,7 +26304,11 @@ export class CodeGenerator {
     // The caller's ENO => target is a store (a VAR_EXTERNAL writes through)
     const writeTargets = (atIndent: string, value: boolean): void => {
       if (enoVar !== null) {
-        this.emitCaptureToLvalue(enoVar, String(value), atIndent);
+        this.emitCaptureToLvalue(
+          enoVar,
+          String(this.negatedEnos.has(enoVar) ? !value : value),
+          atIndent,
+        );
       }
       if (instanceEnoTarget !== null) {
         this.emit(`${atIndent}${instanceEnoTarget} = ${value};`);
@@ -26601,6 +26640,7 @@ export class CodeGenerator {
               source,
             );
           }
+          if (arg.negated === true) source = `!${source}`;
           this.emitCaptureToLvalue(
             arg.value,
             arg.addressInto === undefined

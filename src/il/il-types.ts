@@ -115,7 +115,13 @@ export interface ILInstruction {
   /** Optional operand (variable name, literal, label name for jumps) */
   operand?: string | undefined;
   /** For CAL: formal parameter assignments */
-  callParams?: Array<{ name: string; value: string; isOutput: boolean }>;
+  callParams?: Array<{
+    name: string;
+    value: string;
+    isOutput: boolean;
+    /** `NOT q => x` */
+    negated?: true;
+  }>;
   /** Opening parenthesis after operator: e.g., AND( */
   openParen?: boolean | undefined;
   /** For FUNC_CALL: the original function name (e.g., "BCD_TO_INT") */

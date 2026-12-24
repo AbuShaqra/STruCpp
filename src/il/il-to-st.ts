@@ -633,7 +633,7 @@ function generateCAL(instr: ILInstruction): string {
 
   const params = instr.callParams.map((p) => {
     const assign = p.isOutput ? "=>" : ":=";
-    return `${p.name} ${assign} ${markOrigin(p.value, instr.sourceLine)}`;
+    return `${p.negated === true ? "NOT " : ""}${p.name} ${assign} ${markOrigin(p.value, instr.sourceLine)}`;
   });
 
   return `${markOrigin(fbName, instr.sourceLine)}(${params.join(", ")});`;
