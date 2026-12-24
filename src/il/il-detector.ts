@@ -60,7 +60,7 @@ export function maskCommentsAndStrings(source: string): string {
       i++;
       while (i < source.length) {
         const ch = source[i]!;
-        if (ch === "\\" && i + 1 < source.length) {
+        if (ch === "$" && i + 1 < source.length) {
           out[i] = " ";
           out[i + 1] = " ";
           i += 2;

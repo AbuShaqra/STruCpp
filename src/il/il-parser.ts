@@ -9,6 +9,7 @@
  */
 
 import type {
+  ILCallParam,
   ILInstruction,
   ILElement,
   ILCloseParen,
@@ -46,36 +47,14 @@ export function parseILBody(
   const instructions: ILElement[] = [];
   const errors: ILParseError[] = [];
   const lines = bodyText.split("\n");
+  // The line itself, or the lines of a formal call that ends further down
+  const codeLines = withoutComments(lines);
   const labels: ILParseResult["labels"] = [];
   let hasControlFlow = false;
-  let inComment = false;
 
   for (let i = 0; i < lines.length; i++) {
     const sourceLine = startLine + i;
-    let line = lines[i]!;
-
-    // Handle multi-line comments
-    if (inComment) {
-      const endIdx = line.indexOf("*)");
-      if (endIdx >= 0) {
-        line = line.substring(endIdx + 2);
-        inComment = false;
-      } else {
-        continue;
-      }
-    }
-
-    // Strip single-line comments
-    line = line.replace(/\(\*.*?\*\)/g, "");
-
-    // Check for opening multi-line comment
-    const openIdx = line.indexOf("(*");
-    if (openIdx >= 0) {
-      line = line.substring(0, openIdx);
-      inComment = true;
-    }
-
-    line = line.trim();
+    let line = codeLines[i]!.trim();
     if (line.length === 0) continue;
 
     // Check for closing paren line: ")"
@@ -157,9 +136,70 @@ export function parseILBody(
     // Parse operand: everything after the operator
     const rest = line.substring(tokenMatch[0].length).trim();
 
+    // A call whose list goes on over the next lines, up to its `)`
+    const isCall =
+      operator === "CAL" || operator === "CALC" || operator === "CALCN";
+    let callText = rest;
+    let inCall = openParen && operator === "FUNC_CALL";
+    if (inCall) callText = `(${rest}`;
+    else if (isCall) inCall = rest.includes("(");
+    if (inCall) {
+      let last = i;
+      while (openParens(callText) > 0 && last + 1 < lines.length) {
+        callText += `\n${codeLines[++last]!}`;
+      }
+      if (openParens(callText) > 0) {
+        errors.push({
+          message: `Missing ')' of the call: ${line}`,
+          line: sourceLine,
+          column: 1,
+        });
+        continue;
+      }
+      i = last;
+    }
+
+    if (operator === "FUNC_CALL") {
+      const instr: ILInstruction = {
+        operator,
+        functionName: funcCallName,
+        sourceLine,
+      };
+      if (label) instr.label = label;
+      if (openParen) {
+        const list = /^\(([^]*)\)\s*$/.exec(callText);
+        const params =
+          list === null ? undefined : parseCallParams(list[1]!, sourceLine);
+        if (params === undefined) {
+          errors.push({
+            message: `Invalid call syntax: ${line}`,
+            line: sourceLine,
+            column: 1,
+          });
+          continue;
+        }
+        // Without a name the first value and the accumulator would both be the first input
+        if (
+          params.some((p) => p.name === undefined && !p.value.includes("=>"))
+        ) {
+          errors.push({
+            message: `'${funcCallName}(...)' names each input ('IN := value'); by position the accumulator is the first input and the others follow without parentheses: '${funcCallName} value'`,
+            line: sourceLine,
+            column: 1,
+          });
+          continue;
+        }
+        if (params.length > 0) instr.callParams = params;
+      } else if (rest.length > 0) {
+        instr.operands = splitCallParams(rest).map((p) => p.trim());
+      }
+      instructions.push(instr);
+      continue;
+    }
+
     // For CAL/CALC/CALCN, parse function block call with parameters
-    if (operator === "CAL" || operator === "CALC" || operator === "CALCN") {
-      const instr = parseCALInstruction(operator, rest, label, sourceLine);
+    if (isCall) {
+      const instr = parseCALInstruction(operator, callText, label, sourceLine);
       if (instr) {
         instructions.push(instr);
       } else {
@@ -198,7 +238,6 @@ export function parseILBody(
     };
     if (label) instr.label = label;
     if (openParen) instr.openParen = true;
-    if (funcCallName) instr.functionName = funcCallName;
     instructions.push(instr);
   }
 
@@ -228,6 +267,43 @@ export function parseILBody(
   return { instructions, errors, hasControlFlow, labels };
 }
 
+/** `lines` without their comments; one of `(* *)` may go over several lines. */
+function withoutComments(lines: readonly string[]): string[] {
+  let inComment = false;
+  return lines.map((text) => {
+    let code = "";
+    let quote: string | undefined;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i]!;
+      const two = text.slice(i, i + 2);
+      if (inComment) {
+        if (two !== "*)") continue;
+        inComment = false;
+        i++;
+      } else if (quote !== undefined) {
+        code += c === "$" ? two : c;
+        if (c === "$") i++;
+        else if (c === quote) quote = undefined;
+      } else if (two === "(*") {
+        inComment = true;
+        i++;
+      } else if (two === "//") {
+        break;
+      } else {
+        if (c === "'" || c === '"') quote = c;
+        code += c;
+      }
+    }
+    return code;
+  });
+}
+
+/** How many `(` of `text` are not closed, string literals aside. */
+function openParens(text: string): number {
+  const code = text.replace(/'(?:\$.|[^'$])*'|"(?:\$.|[^"$])*"/g, "");
+  return code.split("(").length - code.split(")").length;
+}
+
 /**
  * Split a CAL parameter list on top-level commas, respecting nested
  * parentheses, square brackets, and string literals. Used to keep nested
@@ -243,7 +319,7 @@ function splitCallParams(s: string): string[] {
   for (let i = 0; i < s.length; i++) {
     const c = s[i]!;
     if (inString) {
-      if (c === "\\" && i + 1 < s.length) {
+      if (c === "$" && i + 1 < s.length) {
         i++;
         continue;
       }
@@ -268,10 +344,43 @@ function splitCallParams(s: string): string[] {
 }
 
 /**
+ * The arguments of the list `text` that starts on `sourceLine`, or undefined
+ * when one is left out (`a, , b`). What is no `name := value` or
+ * `name => value` is passed on as written: a value by position, `NOT q => x`.
+ */
+function parseCallParams(
+  text: string,
+  sourceLine: number,
+): ILCallParam[] | undefined {
+  const params: ILCallParam[] = [];
+  if (text.trim() === "") return params;
+  let line = sourceLine;
+  for (const part of splitCallParams(text)) {
+    const trimmed = part.trim();
+    if (trimmed.length === 0) return undefined;
+    const at = line + part.slice(0, part.search(/\S/)).split("\n").length - 1;
+    line += part.split("\n").length - 1;
+    const formal = /^(\w+)\s*(:=|=>)\s*([^]+)$/.exec(trimmed);
+    params.push(
+      formal === null
+        ? { value: trimmed, isOutput: false, sourceLine: at }
+        : {
+            name: formal[1]!,
+            value: formal[3]!.trim(),
+            isOutput: formal[2] === "=>",
+            sourceLine: at,
+          },
+    );
+  }
+  return params;
+}
+
+/**
  * Parse a CAL instruction with optional formal parameters.
  * Formats:
  *   CAL fb_name
  *   CAL fb_name(IN:=value, OUT=>var)
+ *   CAL fb_name(value, value)
  *
  * Parameter values may contain nested calls, array indices, and string
  * literals. The splitter respects all three so commas inside those don't
@@ -286,29 +395,14 @@ function parseCALInstruction(
   // Match: fb_name or fb_name(params). Use a non-greedy outer paren capture
   // and rely on the rest-of-line anchor; the inner content is split with a
   // bracket-aware splitter below.
-  const match = rest.match(/^(\w[\w.]*)(?:\s*\((.*)\))?\s*$/);
+  const match = rest.match(/^(\w[\w.]*)(?:\s*\(([^]*)\))?\s*$/);
   if (!match) return null;
 
   const fbName = match[1]!;
   const paramsStr = match[2];
 
-  const callParams: ILInstruction["callParams"] = [];
-  if (paramsStr) {
-    const params = splitCallParams(paramsStr);
-    for (const p of params) {
-      const trimmed = p.trim();
-      if (trimmed.length === 0) continue;
-
-      const assignMatch = trimmed.match(/^(\w+)\s*(:=|=>)\s*(.+)$/);
-      if (assignMatch) {
-        callParams.push({
-          name: assignMatch[1]!,
-          value: assignMatch[3]!.trim(),
-          isOutput: assignMatch[2] === "=>",
-        });
-      }
-    }
-  }
+  const callParams = parseCallParams(paramsStr ?? "", sourceLine);
+  if (callParams === undefined) return null;
 
   const result: ILInstruction = {
     operator,
