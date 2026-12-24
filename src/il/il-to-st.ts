@@ -4,11 +4,13 @@
  * STruC++ IL to ST Converter
  *
  * Converts parsed IL instructions into Structured Text source code.
- * Uses expression threading for straight-line IL (no accumulator variable)
- * and a CASE state machine for IL with labels/jumps.
+ * The accumulator is the text of the expression it holds; it is written to a
+ * temporary only where that expression is read again after a statement or in
+ * another basic block. IL with labels/jumps becomes a CASE state machine.
  */
 
 import type { ILCallParam, ILElement, ILInstruction } from "./il-types.js";
+import { closingParen } from "./il-detector.js";
 
 /** Map from IL binary operators to ST operator text. */
 const BINARY_OP_MAP: Record<string, string> = {
@@ -44,7 +46,7 @@ export interface ILConvertResult {
   stBody: string;
   /** Conversion errors */
   errors: ILConvertError[];
-  /** Whether extra VAR declarations are needed (for state machine) */
+  /** Declarations of the state and of the accumulator's temporaries */
   extraVars?: string;
   /** For each line of `stBody`, the IL source line it comes from (0: none). */
   lineSources?: number[];
@@ -104,248 +106,396 @@ class SourcedLines {
 }
 
 /**
- * The FUNCTION calls in the accumulator that no emitted statement evaluates
- * yet. A call whose result is dropped still runs, as a statement at its place.
+ * The temporaries of the accumulator. Declared INT here; the analysis gives
+ * each the type of what it holds (semantic/il-accumulators.ts).
  */
-class PendingCalls {
-  private calls: Array<{ text: string; from: number; at: number }> = [];
+export const ACCUMULATOR_PREFIX = "__IL_ACC";
 
-  constructor(
-    private readonly lines: SourcedLines,
-    private readonly indent: string,
-  ) {}
-
-  /** `call` is the accumulator now; it holds the calls made before it. */
-  made(call: string, sourceLine: number): void {
-    this.calls = [
-      {
-        text: `${this.indent}${call};`,
-        from: sourceLine,
-        at: this.lines.text.length,
-      },
-    ];
-  }
-
-  /** A statement evaluated the accumulator, and its calls with it. */
-  used(): void {
-    this.calls = [];
-  }
-
-  /** The accumulator is dropped: its calls become statements. */
-  dropped(): void {
-    for (const call of this.calls.reverse()) {
-      this.lines.text.splice(call.at, 0, call.text);
-      this.lines.from.splice(call.at, 0, call.from);
-    }
-    this.calls = [];
-  }
-
-  /** Sets the calls of an operand before a parenthesis aside. */
-  open(): PendingCalls["calls"] {
-    const outer = this.calls;
-    this.calls = [];
-    return outer;
-  }
-
-  /** Joins the calls set aside with those inside the parenthesis. */
-  close(outer: PendingCalls["calls"]): void {
-    this.calls = [...outer, ...this.calls];
-  }
+/** What the accumulator holds. */
+interface Accumulator {
+  text: string;
+  /** Reading it again gives the same value: made of literals, or a temporary. */
+  stable: boolean;
+  /** The function calls in `text` that no statement has evaluated yet. */
+  calls?: readonly PendingCall[];
 }
+
+/** A call that still has to run when its result is dropped. */
+interface PendingCall {
+  text: string;
+  line: number;
+}
+
+/** An `OP(` whose `)` is not reached yet. */
+interface Deferred {
+  held: Accumulator | undefined;
+  op: string;
+  opening: ILInstruction;
+}
+
+const NO_VALUE =
+  "The accumulator holds no value here: load one first (LD) on every way to this instruction";
 
 /**
  * Convert parsed IL instructions to ST body text.
  *
- * For straight-line IL (no jumps/labels), uses expression threading
- * which produces clean ST without accumulator variables.
- *
- * For IL with jumps/labels, generates a CASE-based state machine.
+ * For straight-line IL (no jumps/labels), uses expression threading.
+ * For IL with jumps/labels, generates a CASE-based state machine;
+ * `endLabels` are the labels at the end of the body.
  */
 export function convertILToST(
   elements: ILElement[],
   hasControlFlow: boolean,
+  endLabels: readonly string[] = [],
 ): ILConvertResult {
-  if (hasControlFlow) {
-    return convertWithStateMachine(elements);
-  }
-  return convertStraightLine(elements);
-}
-
-// =============================================================================
-// Straight-line conversion (expression threading)
-// =============================================================================
-
-function convertStraightLine(elements: ILElement[]): ILConvertResult {
-  const lines = new SourcedLines();
   const errors: ILConvertError[] = [];
-  let expr = ""; // current accumulator expression
-  const pending = new PendingCalls(lines, "  ");
-
-  // Expression stack for parenthesized expressions: (saved_expr, operator)
-  const exprStack: Array<{
-    expr: string;
-    op: string;
-    calls: ReturnType<PendingCalls["open"]>;
-  }> = [];
-
-  for (const elem of elements) {
-    if ("kind" in elem && elem.kind === "closeParen") {
-      // Pop from expression stack and combine
-      if (exprStack.length === 0) {
-        errors.push({
-          message: "Unexpected closing parenthesis",
-          line: elem.sourceLine,
-          column: 1,
-        });
-        continue;
-      }
-      const saved = exprStack.pop()!;
-      expr = `(${saved.expr} ${saved.op} (${expr}))`;
-      pending.close(saved.calls);
-      continue;
+  const lines = new SourcedLines();
+  const names = new Temporaries();
+  if (hasControlFlow) {
+    if (!refuseParentheses(elements, errors)) {
+      return { stBody: "", errors };
     }
-
-    const instr = elem as ILInstruction;
-    const op = instr.operator;
-    const operand = instr.operand;
-    const marked =
-      operand !== undefined ? markOrigin(operand, instr.sourceLine) : undefined;
-    lines.at = instr.sourceLine;
-    if (readsAccumulator(instr)) pending.used();
-
-    switch (op) {
-      case "LD":
-        pending.dropped();
-        expr = marked ?? "";
-        break;
-
-      case "LDN":
-        pending.dropped();
-        expr = `${markOperator("NOT", instr)} ${marked ?? ""}`;
-        break;
-
-      case "ST":
-        if (operand) {
-          lines.push(`  ${marked} := ${expr};`);
-        }
-        break;
-
-      case "ST?":
-        if (operand) {
-          lines.push(`  ${marked} ?= ${expr};`);
-        }
-        break;
-
-      case "STN":
-        if (operand) {
-          lines.push(`  ${marked} := ${markOperator("NOT", instr)} (${expr});`);
-        }
-        break;
-
-      case "NOT":
-        expr = `${markOperator("NOT", instr)} (${expr})`;
-        break;
-
-      case "S":
-        if (operand) {
-          lines.push(`  IF ${expr} THEN ${marked} := TRUE; END_IF;`);
-        }
-        break;
-
-      case "R":
-        if (operand) {
-          lines.push(`  IF ${expr} THEN ${marked} := FALSE; END_IF;`);
-        }
-        break;
-
-      // Implicit FB invocation: assign accumulator to named input, then call FB
-      // e.g., IN CMD_TMR → CMD_TMR.IN := expr; CMD_TMR();
-      case "S1":
-      case "R1":
-      case "CLK":
-      case "CU":
-      case "CD":
-      case "PV":
-      case "IN":
-      case "PT":
-        if (operand) {
-          lines.push(`  ${marked}.${op} := ${expr};`);
-          lines.push(`  ${marked}();`);
-        }
-        break;
-
-      case "CAL":
-      case "CALC":
-      case "CALCN": {
-        const callST = generateCAL(instr);
-        if (op === "CALC") {
-          lines.push(`  IF ${expr} THEN`);
-          lines.push(`    ${callST}`);
-          lines.push(`  END_IF;`);
-        } else if (op === "CALCN") {
-          lines.push(`  IF NOT (${expr}) THEN`);
-          lines.push(`    ${callST}`);
-          lines.push(`  END_IF;`);
-        } else {
-          lines.push(`  ${callST}`);
-        }
-        break;
-      }
-
-      case "RET":
-        lines.push("  RETURN;");
-        break;
-
-      case "RETC":
-        lines.push(`  IF ${expr} THEN RETURN; END_IF;`);
-        break;
-
-      case "RETCN":
-        lines.push(`  IF NOT (${expr}) THEN RETURN; END_IF;`);
-        break;
-
-      case "FUNC_CALL":
-        // e.g., BCD_TO_INT → expr = BCD_TO_INT(expr)
-        // A list of names does not read the accumulator
-        if (instr.callParams !== undefined) pending.dropped();
-        expr = generateFunctionCall(instr, expr);
-        pending.made(expr, instr.sourceLine);
-        break;
-
-      default: {
-        // Binary operators: AND, OR, XOR, ADD, SUB, etc.
-        const stOp = BINARY_OP_MAP[op];
-        if (stOp && operand) {
-          if (instr.openParen) {
-            // Push current expression and operator to stack
-            exprStack.push({
-              expr,
-              op: markOperator(stOp, instr),
-              calls: pending.open(),
-            });
-            expr = marked ?? "";
-          } else {
-            expr = `(${expr} ${markOperator(stOp, instr)} ${marked ?? ""})`;
-          }
-        } else if (!stOp) {
-          errors.push({
-            message: `Unsupported IL operator in straight-line mode: ${op}`,
-            line: instr.sourceLine,
-            column: 1,
-          });
-        }
-        break;
-      }
-    }
+    convertWithStateMachine(
+      elements.filter((e): e is ILInstruction => !("kind" in e)),
+      endLabels,
+      lines,
+      names,
+      errors,
+    );
+  } else {
+    new BlockConverter(lines, names, errors, "  ").run(elements, false);
   }
-
-  pending.dropped();
+  const declared = [
+    ...(hasControlFlow ? ["    __IL_STATE : INT := 0;"] : []),
+    ...names.used.map((name) => `    ${name} : INT;`),
+  ];
   return {
     stBody: stripOrigins(lines.text.join("\n")),
     markedBody: lines.text.join("\n"),
     errors,
+    ...(declared.length > 0 ? { extraVars: declared.join("\n") } : {}),
     lineSources: lines.from,
   };
+}
+
+/** The accumulator's temporaries of one body. */
+class Temporaries {
+  readonly used: string[] = [];
+  next(): string {
+    const name = `${ACCUMULATOR_PREFIX}${this.used.length + 1}`;
+    this.used.push(name);
+    return name;
+  }
+}
+
+/** How an instruction treats the accumulator it finds. */
+function accumulatorUse(elem: ILElement): "reads" | "replaces" | "ignores" {
+  if ("kind" in elem && elem.kind === "closeParen") return "reads";
+  const instr = elem as ILInstruction;
+  switch (instr.operator) {
+    case "LD":
+    case "LDN":
+      return "replaces";
+    case "CAL":
+    case "JMP":
+    case "RET":
+      return "ignores";
+    case "FUNC_CALL":
+      return instr.formalCall === true ? "replaces" : "reads";
+    default:
+      return "reads";
+  }
+}
+
+/** Whether `elem` leaves another value in the accumulator. */
+function changesAccumulator(elem: ILElement): boolean {
+  if ("kind" in elem && elem.kind === "closeParen") return true;
+  const { operator } = elem as ILInstruction;
+  return (
+    ["LD", "LDN", "NOT", "FUNC_CALL"].includes(operator) ||
+    BINARY_OP_MAP[operator] !== undefined
+  );
+}
+
+/** `operand` is one value or access, which no operator beside it can split. */
+function isSingleTerm(operand: string): boolean {
+  let rest = operand
+    .replace(/\$./g, "")
+    .replace(/'[^']*'|"[^"]*"/g, "x")
+    // Date, time and typed literals and exponents hold signs of their own
+    .replace(/\b[A-Za-z_]\w*#[-+]?[\w.:]+(?:-\d[\w.:]*)*/g, "x")
+    .replace(/\b\d[\d_]*(?:\.\d[\d_]*)?[eE][-+]?\d+/g, "x");
+  for (let before = ""; before !== rest; ) {
+    before = rest;
+    rest = rest.replace(/\([^()[\]]*\)|\[[^()[\]]*\]/g, "");
+  }
+  return !/[-+*/=<>&]|\w\s+\w/.test(rest);
+}
+
+/** `operand` is a literal, the same at every reading. */
+function isLiteral(operand: string): boolean {
+  return /^(?:[-+]?\d[\w.]*(?:(?<=[eE])[-+]\d+)?|TRUE|FALSE|NULL|'[^']*'|"[^"]*"|[A-Za-z_]\w*#[-+]?[\w.:-]+|[A-Za-z_]\w*#'[^']*'|\d+#[0-9A-Fa-f_]+)$/i.test(
+    operand,
+  );
+}
+
+/** Converts the instructions of one basic block, all in one pass. */
+class BlockConverter {
+  private accumulator: Accumulator | undefined;
+  private readonly deferred: Deferred[] = [];
+  /** Whether the accumulator an element leaves is read after it. */
+  private readAfter: boolean[] = [];
+
+  constructor(
+    private readonly lines: SourcedLines,
+    private readonly names: Temporaries,
+    private readonly errors: ILConvertError[],
+    private readonly indent: string,
+    /** The temporary that holds the accumulator where the block starts. */
+    entry?: string,
+  ) {
+    if (entry !== undefined) this.accumulator = { text: entry, stable: true };
+  }
+
+  /** The accumulator after `elements`; `readLater` when what follows the block reads it. */
+  run(
+    elements: readonly ILElement[],
+    readLater: boolean,
+  ): Accumulator | undefined {
+    this.readAfter = [];
+    let read = readLater;
+    for (let i = elements.length - 1; i >= 0; i--) {
+      this.readAfter[i] = read;
+      const use = accumulatorUse(elements[i]!);
+      if (use !== "ignores") read = use === "reads";
+    }
+    for (const [i, elem] of elements.entries()) {
+      if ("kind" in elem && elem.kind === "closeParen") {
+        this.close(elem.sourceLine);
+      } else {
+        this.convert(elem as ILInstruction, i);
+      }
+    }
+    for (const { opening } of this.deferred) {
+      this.error(
+        `The parenthesis of ${opening.operator} is never closed`,
+        opening.sourceLine,
+      );
+    }
+    if (!readLater) this.drop();
+    return this.accumulator;
+  }
+
+  private error(message: string, line: number): void {
+    this.errors.push({ message, line, column: 1 });
+  }
+
+  /** The accumulator's text for an instruction that reads it. */
+  private value(line: number): string | undefined {
+    if (this.accumulator === undefined) this.error(NO_VALUE, line);
+    return this.accumulator?.text;
+  }
+
+  /** `held` in a temporary when reading its expression again could give another value. */
+  settled(held: Accumulator): Accumulator {
+    if (held.stable) return held;
+    const name = this.names.next();
+    this.lines.push(`${this.indent}${name} := ${held.text};`);
+    return { text: name, stable: true };
+  }
+
+  /** Write statements: values still to be read are kept first. */
+  private emit(index: number, build: (value: string) => string[]): void {
+    this.settleHeld(index);
+    this.lines.push(
+      ...build(this.accumulator?.text ?? "").map((l) => this.indent + l),
+    );
+    this.evaluated();
+  }
+
+  /** A statement evaluated the accumulator, and the calls in it. */
+  private evaluated(): void {
+    if (this.accumulator?.calls === undefined) return;
+    const { text, stable } = this.accumulator;
+    this.accumulator = { text, stable };
+  }
+
+  /** The accumulator is not read again: calls not evaluated yet become statements. */
+  private drop(): void {
+    const calls = this.accumulator?.calls ?? [];
+    if (calls.length === 0) return;
+    const at = this.lines.at;
+    this.lines.at = calls[0]!.line;
+    this.settleDeferred();
+    for (const call of calls) {
+      this.lines.at = call.line;
+      this.lines.push(`${this.indent}${call.text};`);
+    }
+    this.lines.at = at;
+    this.evaluated();
+  }
+
+  private settleDeferred(): void {
+    for (const entry of this.deferred) {
+      if (entry.held !== undefined) entry.held = this.settled(entry.held);
+    }
+  }
+
+  private settleHeld(index: number): void {
+    this.settleDeferred();
+    if (this.accumulator !== undefined && this.readAfter[index] === true) {
+      this.accumulator = this.settled(this.accumulator);
+    }
+  }
+
+  private close(line: number): void {
+    const opened = this.deferred.pop();
+    if (opened === undefined) {
+      this.error("Unexpected closing parenthesis", line);
+      return;
+    }
+    const inner = this.accumulator;
+    if (inner === undefined) {
+      this.error(
+        `The parenthesis of ${opened.opening.operator} holds no value`,
+        line,
+      );
+    }
+    this.accumulator =
+      inner === undefined || opened.held === undefined
+        ? opened.held
+        : {
+            text: `(${this.operandText(opened.held.text)} ${opened.op} (${inner.text}))`,
+            stable: opened.held.stable && inner.stable,
+            calls: [...(opened.held.calls ?? []), ...(inner.calls ?? [])],
+          };
+  }
+
+  private convert(instr: ILInstruction, index: number): void {
+    const { operator: op, operand, sourceLine } = instr;
+    this.lines.at = sourceLine;
+    const named =
+      operand === undefined
+        ? undefined
+        : markOrigin(operand, instr.operandLine ?? sourceLine);
+    // An operand that is an expression of its own stays one term
+    const term =
+      operand === undefined || named === undefined || isSingleTerm(operand)
+        ? named
+        : `(${named})`;
+
+    if (op === "FUNC_CALL") {
+      this.callFunction(instr);
+      return;
+    }
+    if (op === "LD" || op === "LDN") {
+      if (term === undefined || operand === undefined) return;
+      this.drop();
+      this.accumulator = {
+        text: op === "LD" ? named! : `${markOperator("NOT", instr)} ${term}`,
+        stable: isLiteral(operand),
+      };
+      return;
+    }
+    if (op === "CAL") {
+      if (operand === undefined) return;
+      if (this.readAfter[index] !== true) this.drop();
+      this.emit(index, () => [generateCAL(instr)]);
+      return;
+    }
+    // Handled where the block ends
+    if (["JMP", "JMPC", "JMPCN", "RET", "RETC", "RETCN"].includes(op)) {
+      if (op !== "JMP" && op !== "RET") {
+        this.value(sourceLine);
+        this.evaluated();
+      }
+      return;
+    }
+
+    const stOp = BINARY_OP_MAP[op];
+    const value = this.value(sourceLine);
+    if (stOp !== undefined && instr.openParen === true) {
+      this.deferred.push({
+        held: this.accumulator,
+        op: markOperator(stOp, instr),
+        opening: instr,
+      });
+      this.accumulator =
+        named === undefined || operand === undefined
+          ? undefined
+          : { text: named, stable: isLiteral(operand) };
+      return;
+    }
+    if (value === undefined) return;
+    if (op === "NOT") {
+      this.accumulator = {
+        text: `${markOperator("NOT", instr)} (${value})`,
+        stable: this.accumulator!.stable,
+        calls: this.accumulator!.calls ?? [],
+      };
+      return;
+    }
+    if (operand === undefined) return;
+    if (stOp !== undefined) {
+      this.accumulator = {
+        text: `(${this.operandText(value)} ${markOperator(stOp, instr)} ${term!})`,
+        stable: this.accumulator!.stable && isLiteral(operand),
+        calls: this.accumulator!.calls ?? [],
+      };
+      return;
+    }
+
+    this.emit(index, (held) => {
+      switch (op) {
+        case "ST":
+          return [`${named} := ${held};`];
+        case "ST?":
+          return [`${named} ?= ${held};`];
+        case "STN":
+          return [`${named} := ${markOperator("NOT", instr)} (${held});`];
+        case "S":
+          return [`IF ${held} THEN ${named} := TRUE; END_IF;`];
+        case "R":
+          return [`IF ${held} THEN ${named} := FALSE; END_IF;`];
+        case "CALC":
+          return [`IF ${held} THEN ${generateCAL(instr)} END_IF;`];
+        case "CALCN":
+          return [`IF NOT (${held}) THEN ${generateCAL(instr)} END_IF;`];
+        default:
+          // Implicit FB invocation: assign the accumulator to the named input,
+          // then call the FB: `IN CMD_TMR` → CMD_TMR.IN := expr; CMD_TMR();
+          return [`${named}.${op} := ${held};`, `${named}();`];
+      }
+    });
+  }
+
+  /** `value` as the left operand of an operator: a loaded expression is one term. */
+  private operandText(value: string): string {
+    const text = stripOrigins(value);
+    return isSingleTerm(text) || closingParen(text, 0) === text.length - 1
+      ? value
+      : `(${value})`;
+  }
+
+  /** `F b, c` is F(accumulator, b, c); `F(IN := b)` leaves the accumulator out. */
+  private callFunction(instr: ILInstruction): void {
+    if (instr.functionName === undefined || instr.callParams === undefined) {
+      return;
+    }
+    const args = instr.callParams.map(argumentText);
+    // The first instruction may be a function that takes no accumulator
+    if (instr.formalCall === true) this.drop();
+    else if (this.accumulator !== undefined) {
+      args.unshift(this.accumulator.text);
+    }
+    // It holds the calls made before it
+    const text = `${markOrigin(instr.functionName, instr.sourceLine)}(${args.join(", ")})`;
+    this.accumulator = {
+      text,
+      stable: false,
+      calls: [{ text, line: instr.sourceLine }],
+    };
+  }
 }
 
 // =============================================================================
@@ -354,419 +504,256 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
 
 interface BasicBlock {
   id: number;
-  label?: string;
+  labels: string[];
   instructions: ILInstruction[];
-  /** How this block exits */
-  exit:
-    | { kind: "fallthrough"; nextId: number }
-    | { kind: "jump"; target: string }
-    | {
-        kind: "conditional";
-        target: string;
-        negated: boolean;
-        fallthroughId: number;
-      }
-    | { kind: "return" }
-    | { kind: "conditionalReturn"; negated: boolean; fallthroughId: number }
-    | { kind: "end" };
 }
 
-function convertWithStateMachine(elements: ILElement[]): ILConvertResult {
-  const errors: ILConvertError[] = [];
+/**
+ * Reject parenthesized expressions when control flow is also present: a
+ * deferred operation does not survive a basic-block boundary.
+ */
+function refuseParentheses(
+  elements: readonly ILElement[],
+  errors: ILConvertError[],
+): boolean {
+  const found = elements.find((e) => "kind" in e || e.openParen === true);
+  if (found === undefined) return true;
+  errors.push({
+    message:
+      "Parenthesized expressions are not supported in IL bodies that " +
+      "also use control flow (JMP/JMPC/RET/CAL/...). Rewrite the " +
+      "expression without parentheses or split the POU.",
+    line: found.sourceLine,
+    column: 1,
+  });
+  return false;
+}
 
-  // Reject parenthesized expressions when control flow is also present.
-  // The straight-line converter handles parens via an expression stack, but
-  // that stack does not survive a basic-block boundary — propagating it
-  // through the state machine is non-trivial and a separate enhancement.
-  // Detect the combination here and surface a clear error rather than
-  // silently producing wrong ST.
-  for (const elem of elements) {
-    if ("kind" in elem && elem.kind === "closeParen") {
-      errors.push({
-        message:
-          "Parenthesized expressions are not supported in IL bodies that " +
-          "also use control flow (JMP/JMPC/RET/CAL/...). Rewrite the " +
-          "expression without parentheses or split the POU.",
-        line: elem.sourceLine,
-        column: 1,
-      });
-      return { stBody: "", errors };
-    }
-    if (!("kind" in elem) && elem.openParen) {
-      errors.push({
-        message:
-          "Parenthesized expressions are not supported in IL bodies that " +
-          "also use control flow (JMP/JMPC/RET/CAL/...). Rewrite the " +
-          "expression without parentheses or split the POU.",
-        line: elem.sourceLine,
-        column: 1,
-      });
-      return { stBody: "", errors };
-    }
-  }
-
-  // Filter to instructions only (handle close parens inline during block building)
-  const instructions = elements.filter(
-    (e): e is ILInstruction => !("kind" in e),
-  );
-
-  // Build basic blocks: split at labels and jump/ret instructions
+/** The blocks of a body: one starts at each label and after each jump or return. */
+function basicBlocks(
+  instructions: readonly ILInstruction[],
+  endLabels: readonly string[],
+): BasicBlock[] {
   const blocks: BasicBlock[] = [];
-  let currentBlock: BasicBlock = {
-    id: 0,
-    instructions: [],
-    exit: { kind: "end" },
+  const start = (labels: string[] = []): BasicBlock => {
+    const block = { id: blocks.length, labels, instructions: [] };
+    blocks.push(block);
+    return block;
   };
-  let nextId = 1;
-
+  let current = start();
   for (const instr of instructions) {
-    // Start new block at labels
-    if (instr.label && currentBlock.instructions.length > 0) {
-      currentBlock.exit = { kind: "fallthrough", nextId };
-      blocks.push(currentBlock);
-      currentBlock = {
-        id: nextId++,
-        label: instr.label,
-        instructions: [],
-        exit: { kind: "end" },
-      };
-    } else if (instr.label) {
-      currentBlock.label = instr.label;
+    if (instr.label !== undefined) {
+      const labels = [instr.label, ...(instr.moreLabels ?? [])];
+      if (current.instructions.length > 0) current = start(labels);
+      else current.labels.push(...labels);
     }
-
-    // Check for control flow instructions
-    if (instr.operator === "JMP" && instr.operand) {
-      currentBlock.instructions.push(instr);
-      currentBlock.exit = { kind: "jump", target: instr.operand };
-      blocks.push(currentBlock);
-      currentBlock = { id: nextId++, instructions: [], exit: { kind: "end" } };
-      continue;
-    }
-
-    if (
-      (instr.operator === "JMPC" || instr.operator === "JMPCN") &&
-      instr.operand
-    ) {
-      currentBlock.instructions.push(instr);
-      const fallthroughId = nextId;
-      currentBlock.exit = {
-        kind: "conditional",
-        target: instr.operand,
-        negated: instr.operator === "JMPCN",
-        fallthroughId,
-      };
-      blocks.push(currentBlock);
-      currentBlock = { id: nextId++, instructions: [], exit: { kind: "end" } };
-      continue;
-    }
-
-    if (instr.operator === "RET") {
-      currentBlock.instructions.push(instr);
-      currentBlock.exit = { kind: "return" };
-      blocks.push(currentBlock);
-      currentBlock = { id: nextId++, instructions: [], exit: { kind: "end" } };
-      continue;
-    }
-
-    if (instr.operator === "RETC" || instr.operator === "RETCN") {
-      currentBlock.instructions.push(instr);
-      const fallthroughId = nextId;
-      currentBlock.exit = {
-        kind: "conditionalReturn",
-        negated: instr.operator === "RETCN",
-        fallthroughId,
-      };
-      blocks.push(currentBlock);
-      currentBlock = { id: nextId++, instructions: [], exit: { kind: "end" } };
-      continue;
-    }
-
-    currentBlock.instructions.push(instr);
+    current.instructions.push(instr);
+    if (/^(?:JMP|RET)/.test(instr.operator)) current = start();
   }
+  // The end of the body, where the last block and a label there lead
+  if (current.instructions.length > 0) current = start();
+  current.labels.push(...endLabels);
+  return blocks;
+}
 
-  // Push the last block
-  if (currentBlock.instructions.length > 0 || currentBlock.label) {
-    blocks.push(currentBlock);
-  }
-
-  // Build label → block ID map
-  const labelMap = new Map<string, number>();
+function convertWithStateMachine(
+  instructions: readonly ILInstruction[],
+  endLabels: readonly string[],
+  lines: SourcedLines,
+  names: Temporaries,
+  errors: ILConvertError[],
+): void {
+  const blocks = basicBlocks(instructions, endLabels);
+  const exitId = blocks.length - 1;
+  const byLabel = new Map<string, number>();
   for (const block of blocks) {
-    if (block.label) {
-      labelMap.set(block.label.toUpperCase(), block.id);
+    for (const label of block.labels) {
+      if (!byLabel.has(label.toUpperCase())) {
+        byLabel.set(label.toUpperCase(), block.id);
+      }
+    }
+  }
+  const lastOf = (block: BasicBlock): ILInstruction | undefined =>
+    block.instructions[block.instructions.length - 1];
+  const targetOf = (instr: ILInstruction): number =>
+    byLabel.get(instr.operand?.toUpperCase() ?? "") ?? exitId;
+  const successors = blocks.map((block): number[] => {
+    if (block.id === exitId) return [];
+    const last = lastOf(block);
+    const next = block.id + 1;
+    switch (last?.operator) {
+      case "JMP":
+        return [targetOf(last)];
+      case "JMPC":
+      case "JMPCN":
+        return [targetOf(last), next];
+      case "RET":
+        return [];
+      default:
+        return [next];
+    }
+  });
+
+  // Which blocks read the accumulator they are entered with
+  const entered = new Set(successors.flat());
+  const startsEmpty = !entered.has(0);
+  const uses = blocks.map((block) =>
+    block.instructions
+      .map((instr, i) =>
+        // A function that starts the body takes no accumulator
+        startsEmpty &&
+        block.id === 0 &&
+        i === 0 &&
+        instr.operator === "FUNC_CALL"
+          ? "replaces"
+          : accumulatorUse(instr),
+      )
+      .find((use) => use !== "ignores"),
+  );
+  const reads = uses.map((use) => use === "reads");
+  const readsLater = (id: number): boolean =>
+    successors[id]!.some((s) => reads[s] === true);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (let id = blocks.length - 1; id >= 0; id--) {
+      if (reads[id] === true || uses[id] !== undefined || !readsLater(id)) {
+        continue;
+      }
+      reads[id] = true;
+      changed = true;
     }
   }
 
-  // Add an exit block
-  const exitId = nextId;
+  // Blocks entered with one value share its temporary
+  const parent = blocks.map((b) => b.id);
+  const root = (id: number): number => {
+    let at = id;
+    while (parent[at] !== at) {
+      parent[at] = parent[parent[at]!]!;
+      at = parent[at]!;
+    }
+    return at;
+  };
+  for (const block of blocks) {
+    const readers = successors[block.id]!.filter((s) => reads[s] === true);
+    if (
+      reads[block.id] === true &&
+      !block.instructions.some((e) => changesAccumulator(e))
+    ) {
+      readers.push(block.id);
+    }
+    for (const reader of readers) parent[root(reader)] = root(readers[0]!);
+  }
+  const temporaries = new Map<number, string>();
+  const entryOf = (id: number): string | undefined => {
+    if (reads[id] !== true) return undefined;
+    const key = root(id);
+    let name = temporaries.get(key);
+    if (name === undefined) {
+      name = names.next();
+      temporaries.set(key, name);
+    }
+    return name;
+  };
+  if (reads[0] === true) {
+    const first = blocks
+      .find((b) => reads[b.id] === true && uses[b.id] === "reads")
+      ?.instructions.find((e) => accumulatorUse(e) === "reads");
+    errors.push({
+      message: NO_VALUE,
+      line: first?.sourceLine ?? instructions[0]?.sourceLine ?? 1,
+      column: 1,
+    });
+  }
 
-  // Generate CASE statement.
-  //
   // __IL_STATE is declared as a VAR (persistent class member) because IEC ST
   // doesn't support stack-local declarations inside a body. We must reset it
   // to 0 at the top of each invocation; otherwise the second call sees the
   // exit state from the first call and skips the entire state machine.
-  const lines = new SourcedLines();
-  lines.push("  __IL_STATE := 0;");
-  lines.push("  REPEAT");
-  lines.push("    CASE __IL_STATE OF");
-
+  lines.push("  __IL_STATE := 0;", "  REPEAT", "    CASE __IL_STATE OF");
+  const go = (id: number): string => `__IL_STATE := ${id};`;
   for (const block of blocks) {
+    if (block.id === exitId) continue;
     lines.at = 0;
     lines.push(`      ${block.id}:`);
+    const last = lastOf(block);
+    const entry = entryOf(block.id);
+    const later = readsLater(block.id);
+    const converter = new BlockConverter(
+      lines,
+      names,
+      errors,
+      "        ",
+      entry,
+    );
+    let left = converter.run(block.instructions, later);
 
-    // Generate ST for non-control-flow instructions in this block
-    const blockResult = convertBlockInstructions(block.instructions);
-    for (const err of blockResult.errors) errors.push(err);
-    blockResult.lines.text.forEach((line, i) => {
-      lines.at = blockResult.lines.from[i] ?? 0;
-      lines.push(`        ${line}`);
-    });
     // The transition at the block's last instruction (its jump or return)
-    lines.at =
-      block.instructions[block.instructions.length - 1]?.sourceLine ?? 0;
-
-    // Generate exit transition
-    switch (block.exit.kind) {
-      case "fallthrough":
-        lines.push(`        __IL_STATE := ${block.exit.nextId};`);
-        break;
-      case "jump": {
-        const targetId =
-          labelMap.get(block.exit.target.toUpperCase()) ?? exitId;
-        lines.push(`        __IL_STATE := ${targetId};`);
-        break;
+    lines.at = last?.sourceLine ?? 0;
+    if (later && left !== undefined) {
+      const kept = entryOf(successors[block.id]!.find((s) => reads[s])!)!;
+      // The condition keeps its own type beside a number the label is reached with
+      if (/^(?:JMPCN?|RETCN?)$/.test(last?.operator ?? "")) {
+        left = converter.settled(left);
       }
-      case "conditional": {
-        const targetId =
-          labelMap.get(block.exit.target.toUpperCase()) ?? exitId;
-        const cond = block.exit.negated ? `NOT __IL_ACC_BOOL` : `__IL_ACC_BOOL`;
-        lines.push(`        IF ${cond} THEN __IL_STATE := ${targetId};`);
+      if (left.text !== kept) {
+        lines.push(`        ${kept} := ${left.text};`);
+      }
+    }
+    const value = left?.text ?? "FALSE";
+    const condition =
+      last?.operator === "JMPCN" || last?.operator === "RETCN"
+        ? `NOT (${value})`
+        : value;
+    switch (last?.operator) {
+      case "JMP":
+        lines.push(`        ${go(targetOf(last))}`);
+        break;
+      case "JMPC":
+      case "JMPCN":
         lines.push(
-          `        ELSE __IL_STATE := ${block.exit.fallthroughId}; END_IF;`,
+          `        IF ${condition} THEN ${go(targetOf(last))}`,
+          `        ELSE ${go(block.id + 1)} END_IF;`,
         );
         break;
-      }
-      case "return":
+      case "RET":
         lines.push("        RETURN;");
         break;
-      case "conditionalReturn": {
-        const cond = block.exit.negated ? `NOT __IL_ACC_BOOL` : `__IL_ACC_BOOL`;
-        lines.push(`        IF ${cond} THEN RETURN; END_IF;`);
-        lines.push(`        __IL_STATE := ${block.exit.fallthroughId};`);
+      case "RETC":
+      case "RETCN":
+        lines.push(
+          `        IF ${condition} THEN RETURN; END_IF;`,
+          `        ${go(block.id + 1)}`,
+        );
         break;
-      }
-      case "end":
-        lines.push(`        __IL_STATE := ${exitId};`);
+      default:
+        lines.push(`        ${go(block.id + 1)}`);
         break;
     }
   }
 
   // Exit state
   lines.at = 0;
-  lines.push(`      ${exitId}: EXIT;`);
-  lines.push("    END_CASE;");
-  lines.push("  UNTIL FALSE END_REPEAT;");
-
-  const extraVars = "    __IL_STATE : INT := 0;\n    __IL_ACC_BOOL : BOOL;";
-
-  return {
-    stBody: stripOrigins(lines.text.join("\n")),
-    markedBody: lines.text.join("\n"),
-    errors,
-    extraVars,
-    lineSources: lines.from,
-  };
-}
-
-/**
- * Convert the non-control-flow instructions within a basic block to ST lines.
- * Uses expression threading (same as straight-line), but stores to
- * __IL_ACC_BOOL when a comparison occurs (needed for JMPC transitions).
- */
-function convertBlockInstructions(instructions: ILInstruction[]): {
-  lines: SourcedLines;
-  errors: ILConvertError[];
-} {
-  const lines = new SourcedLines();
-  const errors: ILConvertError[] = [];
-  let expr = "__IL_ACC_BOOL"; // default expression is the accumulator
-  const pending = new PendingCalls(lines, "");
-
-  for (const instr of instructions) {
-    const op = instr.operator;
-    const operand = instr.operand;
-    const marked =
-      operand !== undefined ? markOrigin(operand, instr.sourceLine) : undefined;
-    lines.at = instr.sourceLine;
-    if (readsAccumulator(instr)) pending.used();
-
-    // Skip control flow instructions (handled by block exit logic)
-    if (
-      op === "JMP" ||
-      op === "JMPC" ||
-      op === "JMPCN" ||
-      op === "RET" ||
-      op === "RETC" ||
-      op === "RETCN"
-    ) {
-      // Before a conditional jump, store the expression to __IL_ACC_BOOL
-      if (op === "JMPC" || op === "JMPCN" || op === "RETC" || op === "RETCN") {
-        lines.push(`__IL_ACC_BOOL := ${expr};`);
-      }
-      continue;
-    }
-
-    switch (op) {
-      case "LD":
-        pending.dropped();
-        expr = marked ?? "";
-        break;
-      case "LDN":
-        pending.dropped();
-        expr = `${markOperator("NOT", instr)} ${marked ?? ""}`;
-        break;
-      case "ST":
-        if (operand) lines.push(`${marked} := ${expr};`);
-        break;
-      case "ST?":
-        if (operand) lines.push(`${marked} ?= ${expr};`);
-        break;
-      case "STN":
-        if (operand)
-          lines.push(`${marked} := ${markOperator("NOT", instr)} (${expr});`);
-        break;
-      case "NOT":
-        expr = `${markOperator("NOT", instr)} (${expr})`;
-        break;
-      case "S":
-        if (operand) lines.push(`IF ${expr} THEN ${marked} := TRUE; END_IF;`);
-        break;
-      case "R":
-        if (operand) lines.push(`IF ${expr} THEN ${marked} := FALSE; END_IF;`);
-        break;
-      case "S1":
-      case "R1":
-      case "CLK":
-      case "CU":
-      case "CD":
-      case "PV":
-      case "IN":
-      case "PT":
-        if (operand) {
-          lines.push(`${marked}.${op} := ${expr};`);
-          lines.push(`${marked}();`);
-        }
-        break;
-      case "CAL":
-      case "CALC":
-      case "CALCN": {
-        const callST = generateCAL(instr);
-        if (op === "CALC") {
-          lines.push(`IF ${expr} THEN ${callST} END_IF;`);
-        } else if (op === "CALCN") {
-          lines.push(`IF NOT (${expr}) THEN ${callST} END_IF;`);
-        } else {
-          lines.push(callST);
-        }
-        break;
-      }
-      case "FUNC_CALL":
-        // A list of names does not read the accumulator
-        if (instr.callParams !== undefined) pending.dropped();
-        expr = generateFunctionCall(instr, expr);
-        pending.made(expr, instr.sourceLine);
-        break;
-      default: {
-        const stOp = BINARY_OP_MAP[op];
-        if (stOp && operand) {
-          expr = `(${expr} ${markOperator(stOp, instr)} ${marked ?? ""})`;
-        } else if (!stOp) {
-          errors.push({
-            message: `Unsupported IL operator: ${op}`,
-            line: instr.sourceLine,
-            column: 1,
-          });
-        }
-        break;
-      }
-    }
-  }
-
-  pending.dropped();
-  return { lines, errors };
+  lines.push(
+    `      ${exitId}: EXIT;`,
+    "    END_CASE;",
+    "  UNTIL FALSE END_REPEAT;",
+  );
 }
 
 // =============================================================================
 // Helpers
 // =============================================================================
 
-/** IL operators whose ST statement evaluates the accumulator. */
-const ACCUMULATOR_READERS: ReadonlySet<string> = new Set([
-  "ST",
-  "ST?",
-  "STN",
-  "S",
-  "R",
-  "S1",
-  "R1",
-  "CLK",
-  "CU",
-  "CD",
-  "PV",
-  "IN",
-  "PT",
-  "CALC",
-  "CALCN",
-  "JMPC",
-  "JMPCN",
-  "RETC",
-  "RETCN",
-]);
-
-/** Whether the statement made for `instr` evaluates the accumulator. */
-function readsAccumulator(instr: ILInstruction): boolean {
-  return instr.operand !== undefined || instr.operator.startsWith("RETC")
-    ? ACCUMULATOR_READERS.has(instr.operator)
-    : false;
+/** The ST of an argument, its value marked with the IL line naming it. */
+function argumentText(p: ILCallParam): string {
+  const value = p.value === "" ? "" : markOrigin(p.value, p.line);
+  if (p.name === undefined) return value;
+  return `${p.negated === true ? "NOT " : ""}${p.name} ${p.isOutput ? "=>" : ":="} ${value}`;
 }
 
-/**
- * Generate ST for a CAL instruction.
- */
+/** Generate ST for a CAL instruction. */
 function generateCAL(instr: ILInstruction): string {
-  const fbName = instr.operand ?? "";
-  if (!instr.callParams || instr.callParams.length === 0) {
-    return `${markOrigin(fbName, instr.sourceLine)}();`;
-  }
-
-  return `${markOrigin(fbName, instr.sourceLine)}(${callArguments(instr.callParams)});`;
-}
-
-/** The ST arguments of an IL call's list. */
-function callArguments(params: readonly ILCallParam[]): string {
-  return params
-    .map((p) => {
-      const value = markOrigin(p.value, p.sourceLine);
-      return p.name === undefined
-        ? value
-        : `${p.negated === true ? "NOT " : ""}${p.name} ${p.isOutput ? "=>" : ":="} ${value}`;
-    })
-    .join(", ");
-}
-
-/**
- * The call of a function used as an instruction: the accumulator `expr` is its
- * first input and the operands the next ones, or all inputs are named in a
- * list and the accumulator is not used.
- */
-function generateFunctionCall(instr: ILInstruction, expr: string): string {
-  const name = markOrigin(instr.functionName ?? "", instr.sourceLine);
-  if (instr.callParams !== undefined) {
-    return `${name}(${callArguments(instr.callParams)})`;
-  }
-  const operands = (instr.operands ?? []).map((o) =>
-    markOrigin(o, instr.sourceLine),
-  );
-  return `${name}(${[expr, ...operands].join(", ")})`;
+  const args = (instr.callParams ?? []).map(argumentText).join(", ");
+  return `${markOrigin(instr.operand ?? "", instr.sourceLine)}(${args});`;
 }

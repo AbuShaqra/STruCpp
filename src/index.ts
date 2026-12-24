@@ -41,7 +41,11 @@ import { markGlobalScopeDots } from "./frontend/global-scope-operator.js";
 import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
 import { transpileILSource } from "./il/il-transpiler.js";
-import { buildProjectModel, type ProjectModel } from "./project-model.js";
+import {
+  buildProjectModel,
+  updateAccumulatorTypes,
+  type ProjectModel,
+} from "./project-model.js";
 import { libraryDeclarationsIn } from "./semantic/library-declarations.js";
 import { SymbolTables } from "./semantic/symbol-table.js";
 import {
@@ -3827,6 +3831,8 @@ function runPipeline(
       severity: "error",
     });
   }
+
+  if (projectModel !== undefined) updateAccumulatorTypes(projectModel, ast);
 
   if (hasFeature(dialect.features, FEATURES.repeated_named_args)) {
     dropOverriddenArguments(ast);

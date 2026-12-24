@@ -217,6 +217,7 @@ import {
   IEC_INTEGER_MAX,
 } from "../literal-utils.js";
 import type { NameLocator } from "./iec3-rules.js";
+import { ACCUMULATOR_PREFIX } from "../il/il-to-st.js";
 import {
   vendorOperatorArgumentError,
   vendorOperatorFeature,
@@ -1922,6 +1923,14 @@ interface PointerOperandInfo {
   targetSignature: string | undefined;
   chain: ReferenceKind[];
   canonicalBase: string;
+}
+
+/** What a variable is declared as to hold the value of an expression. */
+export interface HeldType {
+  type: AccessType;
+  inferred: IECType | undefined;
+  /** The value of an operation or a literal, no variable's or call's. */
+  calculated: boolean;
 }
 
 export class TypeChecker {
@@ -3899,6 +3908,20 @@ export class TypeChecker {
     if (throughPointer && !this.strict && !this.inOutErrors) {
       this.addWarning(
         `${message} (here through a pointer, which reaches it as it is)`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return true;
+    }
+    // A FUNCTION fills the block it returns (`F.q := 1`): only a warning
+    if (
+      owner.kind !== "inout" &&
+      owner.kind !== "external" &&
+      this.isOwnFunctionResultMember(expr as Expression)
+    ) {
+      this.addWarning(
+        `${message} (here in the FUNCTION's own result, which reaches it as it is)`,
         span.startLine,
         span.startCol,
         span.file,
@@ -7266,8 +7289,8 @@ export class TypeChecker {
   private listedCalls = new WeakSet<FunctionCallExpression>();
 
   /**
-   * Type the elements of a list that hold a call (`[f().m, g(1)]`): its
-   * arguments are checked, and their code depends on what it returns.
+   * Type the elements of a list that hold a call or a REF (`[f().m, g(1)]`,
+   * `[REF(s.x)]`): its arguments are checked, and their code depends on what it returns.
    */
   private resolveListedCalls(
     value: Expression,
@@ -7298,7 +7321,9 @@ export class TypeChecker {
       calls ||=
         node.kind === "CallResultAccessExpression" ||
         node.kind === "MethodCallExpression" ||
-        (listed && node.kind === "FunctionCallExpression");
+        (listed &&
+          (node.kind === "FunctionCallExpression" ||
+            node.kind === "RefExpression"));
       return calls ? false : undefined;
     });
     if (calls) this.resolveExprType(value, scope);
@@ -8215,6 +8240,10 @@ export class TypeChecker {
     expr: VariableExpression,
     scope: Scope,
   ): IECType | undefined {
+    if (expr.name.startsWith(ACCUMULATOR_PREFIX)) {
+      const held = this.declaredVariable(expr, scope)?.calculatedAs;
+      if (held !== undefined) return held;
+    }
     this.refuseInheritedPrivateProperty(expr, scope);
     this.refuseEnumValueSelection(expr, scope);
     this.checkSubscriptsBehindAddress(expr, scope);
@@ -8337,8 +8366,6 @@ export class TypeChecker {
     if (symbol.kind === "function" && this.refuseUnfitIndex(expr, symbol)) {
       return undefined;
     }
-    // A FUNCTION fills the block it returns: its outputs and variables too
-    const fillsResult = symbol.kind === "function";
     symbol = this.ownResultSymbol(expr, symbol) ?? symbol;
 
     // A value named like a FUNCTION, which has no value uncalled
@@ -8482,6 +8509,7 @@ export class TypeChecker {
         }
         if (!currentTypeName) {
           if (pointee !== undefined) continue;
+          this.refuseElementaryPointeeMember(expr, index, symbol, scope);
           break;
         }
 
@@ -8511,7 +8539,7 @@ export class TypeChecker {
             fieldType === undefined
               ? this.fbPropertyType(this.aliasBase(currentTypeName), step.name)
               : undefined;
-          if (!propertyChain && !fillsResult) {
+          if (!propertyChain) {
             this.refuseInternalMember(
               currentTypeName,
               step.name,
@@ -9817,8 +9845,8 @@ export class TypeChecker {
       this.thisOperandAsAddress(unparenthesized(expr.right));
     }
     if (STRICT_ARITHMETIC_OPS.has(expr.operator)) {
-      this.refuseOwnInstanceOperand(expr.left);
-      this.refuseOwnInstanceOperand(expr.right);
+      const left = this.refuseOwnInstanceOperand(expr.left);
+      if (this.refuseOwnInstanceOperand(expr.right) || left) return undefined;
     }
     if (STRICT_ARITHMETIC_OPS.has(expr.operator)) {
       this.settleNullOperand(expr.left);
@@ -12145,8 +12173,73 @@ export class TypeChecker {
     e: VariableExpression,
     scope: Scope,
   ): TypeReference | undefined {
-    const symbol = scope.lookup(e.name);
+    const symbol = this.accessRootSymbol(e, scope);
     return symbol?.kind === "variable" ? symbol.declaration?.type : undefined;
+  }
+
+  /** The declaration of the variable `e` names. */
+  private declaredVariable(
+    e: VariableExpression,
+    scope: Scope,
+  ): VarDeclaration | undefined {
+    const symbol = scope.lookup(e.name);
+    return symbol?.kind === "variable" ? symbol.declaration : undefined;
+  }
+
+  /** The type under the aliases and subranges `name` stands for, upper-cased. */
+  private valueBase(name: string): string {
+    let upper = this.aliasBase(name);
+    for (let depth = 0; depth < 32; depth++) {
+      const def =
+        typeNamed(this.ast, upper)?.definition ??
+        this.symbolTables.lookupType(upper)?.declaration?.definition;
+      if (def?.kind !== "SubrangeDefinition") break;
+      upper = this.aliasBase(def.baseType.name);
+    }
+    return upper;
+  }
+
+  /**
+   * The type of a variable that holds the value of `expr`, in the body of
+   * block `fbName`: a variable's and a call's as declared, any other value's
+   * as inferred. `expr` is annotated and its errors are dropped: pass a copy.
+   */
+  heldType(
+    expr: Expression,
+    scope: Scope,
+    fbName: string | undefined,
+  ): HeldType | undefined {
+    this.currentFBName = fbName;
+    try {
+      const inferred = this.resolveExprType(expr, scope);
+      const value = unparenthesized(expr);
+      let declared =
+        this.accessedDeclaredType(value, scope) ??
+        this.callResultType(value, scope);
+      if (declared?.referenceKind === "reference_to") {
+        declared = dereferenced(declared);
+      }
+      if (declared !== undefined && !/^ANY(_|$)/i.test(declared.name)) {
+        return { type: declared, inferred, calculated: false };
+      }
+      if (inferred === undefined || isGenericGroupType(inferred)) {
+        return undefined;
+      }
+      const type = this.accessTypeFromIECType(inferred);
+      // The value of a subrange or alias past an operation is its base type's
+      return {
+        type:
+          inferred.typeKind === "elementary" &&
+          type.referenceKind === "none" &&
+          type.arrayDimensions === undefined
+            ? { ...type, name: this.valueBase(type.name) }
+            : type,
+        inferred,
+        calculated: true,
+      };
+    } finally {
+      this.currentFBName = undefined;
+    }
   }
 
   /** A + / - chain's address terms: count, signed net, first address, and net sign of other __XWORD terms. */
@@ -19333,6 +19426,7 @@ export class TypeChecker {
           if (!value) continue;
           // `ADR(kc)` and `REF(kc)`, which the body checks do not reach here
           this.refuseConstantAddressesIn(value, scope);
+          this.checkGlobalRefOperand(decl, value, scope);
           let hasOperator = false;
           walkAST(value, (node) => {
             if (node.kind !== "FunctionCallExpression") return;
@@ -21015,14 +21109,14 @@ export class TypeChecker {
   }
 
   /** `THIS + 1` without pointer_to: THIS is the instance, which no arithmetic takes. */
-  private refuseOwnInstanceOperand(operand: Expression): void {
+  private refuseOwnInstanceOperand(operand: Expression): boolean {
     const bare = unparenthesized(operand);
     if (
       hasFeature(this.features, FEATURES.pointer_to) ||
       this.currentFBName === undefined ||
       !isBareThis(bare)
     ) {
-      return;
+      return false;
     }
     const { startLine, startCol, file } = bare.sourceSpan;
     this.addError(
@@ -21034,6 +21128,7 @@ export class TypeChecker {
       startCol,
       file,
     );
+    return true;
   }
 
   /** The FUNCTION_BLOCK whose instance a call, or a member of its result, gives; a pointer to one is none. */
@@ -21899,20 +21994,26 @@ export class TypeChecker {
     all: AllGlobalsOrder,
   ): void {
     for (const hit of staleFbInitReads(ast, all)) {
-      const message = hit.byFbInit
-        ? hit.prior
-          ? `The FB_init of '${hit.reader}' reads '${hit.read}', which the FB_init of '${hit.writer}' before it may not store (an index is not constant): the read may be stale`
+      const message = hit.own
+        ? `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, sets it: it reads the initial value; declare '${hit.writer}' first`
+        : hit.byFbInit
+          ? hit.prior
+            ? `The FB_init of '${hit.reader}' reads '${hit.read}', which the FB_init of '${hit.writer}' before it may not store (an index is not constant): the read may be stale`
+            : hit.wildcard
+              ? `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, which may not store it (an index is not constant): the read may be stale`
+              : hit.inexact === true
+                ? `The FB_init of '${hit.reader}' may read '${hit.read}' through a pointer or reference (or a type it cannot resolve) before the FB_init of '${hit.writer}', declared after it, stores into it: the read may be stale`
+                : `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
           : hit.wildcard
-            ? `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, which may not store it (an index is not constant): the read may be stale`
-            : hit.inexact === true
-              ? `The FB_init of '${hit.reader}' may read '${hit.read}' through a pointer or reference (or a type it cannot resolve) before the FB_init of '${hit.writer}', declared after it, stores into it: the read may be stale`
-              : `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
-        : hit.wildcard
-          ? `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', which may store into it (an index is not constant): the value may be stale; assign '${hit.reader}' in a program instead`
-          : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
+            ? `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', which may store into it (an index is not constant): the value may be stale; assign '${hit.reader}' in a program instead`
+            : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
       const span = hit.span;
-      // A read whose path is not known is only ever a warning
-      if ((!this.strict && !this.inOutErrors) || hit.inexact === true) {
+      // A read whose path is not known, or of an instance's own member, is only ever a warning
+      if (
+        (!this.strict && !this.inOutErrors) ||
+        hit.inexact === true ||
+        hit.own === true
+      ) {
         this.addWarning(message, span.startLine, span.startCol, span.file);
         continue;
       }
@@ -24200,6 +24301,43 @@ export class TypeChecker {
     );
   }
 
+  /** `p : REF_TO T := REF(x)` or `ADR(x)` of a global: x exists. */
+  private checkGlobalRefOperand(
+    decl: VarDeclaration,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    const shape = this.aliasExpandedShape(
+      referenceShapeOf(decl.type) ?? { chain: [], base: decl.type.name },
+    );
+    if (shape.chain[0] !== "ref_to") return;
+    const inner = unparenthesized(value);
+    const operand =
+      inner.kind === "RefExpression"
+        ? inner.operand
+        : isAddressOf(inner)
+          ? inner.arguments[0]?.value
+          : undefined;
+    if (operand === undefined) return;
+    // The analyzer does not resolve a CONFIGURATION global's initial value
+    if (
+      scope !== this.symbolTables.globalScope &&
+      operand.kind === "VariableExpression" &&
+      scope.lookup(operand.name) === undefined &&
+      !this.isEnumValueName(operand.name)
+    ) {
+      const { startLine, startCol, file } = operand.sourceSpan;
+      this.addError(
+        `Undeclared variable '${operand.name}'`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
+    if (inner.resolvedType === undefined) this.resolveExprType(inner, scope);
+  }
+
   /**
    * `p : REF_TO INT := Get()`, `:= REF(x)`: the initial value of a global
    * REF_TO is a reference to its declared type, as a value assigned to it is.
@@ -25672,6 +25810,17 @@ export class TypeChecker {
       }
       if (!refused) this.warnings.push(e);
     }
+  }
+
+  /** `F.x`, `F[1]`, `F^` in the body of FUNCTION F: a part of its result. */
+  private isOwnFunctionResultMember(target: Expression): boolean {
+    return (
+      target.kind === "VariableExpression" &&
+      target.globalDot === undefined &&
+      target.name.toUpperCase() === this.currentReturn?.name.toUpperCase() &&
+      this.hasMemberAccess(target) &&
+      this.lastResolvedScope?.lookup(target.name)?.kind === "function"
+    );
   }
 
   /** The declared result type when `target` is the bare FUNCTION or METHOD result. */
@@ -27806,17 +27955,31 @@ export class TypeChecker {
           this.setForComparison(stmt, controlType, scope);
         }
         // An enumeration that cannot count is refused as the control variable
-        const boundsChecked = !enumControl && controlType?.typeKind !== "enum";
+        const controlKind =
+          controlSym?.kind === "variable" || controlSym?.kind === "constant"
+            ? ((controlSym.declaration as VarDeclaration | undefined)?.type
+                .referenceKind ?? "none")
+            : undefined;
+        // The checks below see a variable, and a REFERENCE TO without BY
+        if (
+          !enumControl &&
+          controlType?.typeKind === "enum" &&
+          (controlKind === undefined ||
+            (controlKind === "reference_to" && stmt.step !== undefined))
+        ) {
+          this.addError(
+            `FOR control variable '${stmt.controlVariable}' must be an integer type, got ${typeNameUtil(controlType)}`,
+            stmt.sourceSpan.startLine,
+            stmt.sourceSpan.startCol,
+            stmt.sourceSpan.file,
+          );
+          this.hint(FEATURES.enum_as_number);
+        }
+        const boundsChecked =
+          !enumControl &&
+          (controlType?.typeKind !== "enum" || controlKind === "pointer_to");
         for (const [label, bound, boundType] of boundsChecked ? bounds : []) {
           if (bound === undefined || boundType?.typeKind !== "enum") continue;
-          // The control variable is refused below, not its own values
-          if (
-            controlType?.typeKind === "enum" &&
-            typeNameUtil(controlType).toUpperCase() ===
-              typeNameUtil(boundType).toUpperCase()
-          ) {
-            continue;
-          }
           if (relaxEnumBound) {
             const base =
               controlType === undefined
@@ -27837,7 +28000,7 @@ export class TypeChecker {
           this.addError(
             label === "step"
               ? `The step (BY) of a FOR loop must be an integer, not '${typeNameUtil(boundType)}': convert it with TO_INT or the like`
-              : `Cannot assign ${typeNameUtil(boundType)} to ${controlType ? typeNameUtil(controlType) : "the control variable"}`,
+              : `Cannot assign ${typeNameUtil(boundType)} to ${controlType ? `${controlKind === "pointer_to" ? "POINTER TO " : ""}${typeNameUtil(controlType)}` : "the control variable"}`,
             bound.sourceSpan.startLine,
             bound.sourceSpan.startCol,
             bound.sourceSpan.file,
@@ -34493,7 +34656,12 @@ export class TypeChecker {
         {
           kind: "VariableExpression",
           sourceSpan: e.sourceSpan,
-          name: target.kind === "VariableExpression" ? target.name : "",
+          // `p^ := [1, 2]` stores into what p refers to, not into p
+          name:
+            target.kind === "VariableExpression" &&
+            !this.hasMemberAccess(target)
+              ? target.name
+              : "",
           subscripts: [],
           fieldAccess: [],
           isDereference: false,
@@ -41316,6 +41484,50 @@ export class TypeChecker {
       return this.pointerAliasDefinition(reached.name) ?? reached;
     }
     return reached;
+  }
+
+  /** `p^.x` from step `from` on, where `p^` is an elementary value: no member, or a named bit. */
+  private refuseElementaryPointeeMember(
+    expr: VariableExpression,
+    from: number,
+    symbol: AnySymbol,
+    scope: Scope,
+  ): void {
+    const chain = expr.accessChain ?? [];
+    let index = from;
+    while (chain[index]?.kind === "dereference") index++;
+    const step = chain[index];
+    if (step?.kind !== "field" || chain[index - 1]?.kind !== "dereference") {
+      return;
+    }
+    const declared =
+      symbol.kind === "variable"
+        ? ((symbol.declaration as VarDeclaration | undefined)?.type ??
+          this.resultVariableType(expr.name))
+        : undefined;
+    if (declared === undefined) return;
+    const reached = resolveAccessType(
+      this.expandReferenceAliases(declared) ?? declared,
+      { ...expr, accessChain: chain.slice(0, index) },
+      this.memberOrPropertyLookup,
+    );
+    if (
+      reached === undefined ||
+      (reached.referenceKind ?? "none") !== "none" ||
+      reached.arrayDimensions !== undefined ||
+      this.elementaryTypes[
+        canonicalElementaryName(this.aliasBase(reached.name))
+      ] === undefined
+    ) {
+      return;
+    }
+    this.reportUnknownMember(
+      reached.name,
+      step.name,
+      expr,
+      scope,
+      index === chain.length - 1,
+    );
   }
 
   /** declaredPointee, counted for the statement being checked (softenTypedDereferences). */

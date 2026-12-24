@@ -14,6 +14,8 @@
  * the whole global, not known exactly (only ever a warning). Not reported where
  * the reader certainly stores there too (`n := n + 1`, a count), or an
  * earlier instance's FB_init certainly stores all it reads (it reads that).
+ * A read of a later global instance's own member, which the FB_init of that
+ * instance certainly stores, is reported as a warning.
  * An earlier store at a non-constant index is not reported either where the
  * reader first stores at that same index.
  * Under a CONFIGURATION the PROGRAM instances are created after the
@@ -28,6 +30,7 @@ import {
   type FbInitStore,
   type GlobalAccess,
   certainFbInitStores,
+  certainOwnStores,
   enumMemberSets,
   initialValueReads,
   pathsMaybeOverlap,
@@ -63,6 +66,8 @@ export interface StaleFbInitRead {
   prior?: true;
   /** A store or read has a non-constant index: the staleness is possible, not certain. */
   wildcard?: true;
+  /** The writer stores into its own member, which is what is read. */
+  own?: true;
 }
 
 /** The FB_init reads the start-up order makes stale, in source order. */
@@ -220,6 +225,27 @@ export function staleFbInitReads(
           byFbInit: true,
           inexact: true,
           wildcard: true,
+        });
+        return;
+      }
+      // A later instance's own member, which its FB_init stores
+      for (const writer of sequence.slice(i + 1)) {
+        const global = writer.global;
+        const own =
+          global === undefined
+            ? []
+            : read.filter((r) => r.global === global && r.inexact !== true);
+        if (global === undefined || own.length === 0) continue;
+        const stored = certainOwnStores(ast, writer.decl, global);
+        const hit = own.find((r) => stored.some((s) => overlaps(s, r)));
+        if (hit === undefined) continue;
+        out.push({
+          span: reader.decl.sourceSpan,
+          reader: reader.label,
+          read: `${declared.get(global) ?? writer.label}${hit.path.join("")}`,
+          writer: writer.label,
+          byFbInit: true,
+          own: true,
         });
         return;
       }

@@ -142,6 +142,7 @@ import {
   fbInstanceAt,
   isConstantSymbol,
 } from "./symbol-table.js";
+import { typeAccumulators } from "./il-accumulators.js";
 import { TypeChecker } from "./type-checker.js";
 import { TypeRegistry, isElementaryType } from "./type-registry.js";
 import {
@@ -814,6 +815,8 @@ interface SignatureMismatch {
   parameter: number;
   /** The feature differing_signatures accepts it. */
   acceptedDiffering?: boolean;
+  /** Only a VAR_OUTPUT for a VAR_IN_OUT, or the reverse. */
+  sectionOnly?: true;
 }
 
 /** The declaration block a library's variable or parameter `symbol` stands in. */
@@ -1082,6 +1085,22 @@ export class SemanticAnalyzer {
     // Before type checking, so every later pass sees the unqualified form.
     this.resolveGlobalListAccess(ast);
     this.qualifyValuesNamedAsTypes(ast);
+    typeAccumulators(
+      ast,
+      this.symbolTables,
+      () => {
+        const checker = new TypeChecker(
+          this.symbolTables,
+          this.stdRegistry,
+          false,
+          this.features,
+        );
+        checker.useUnit(ast);
+        return checker;
+      },
+      (message, span) =>
+        this.addError(message, span.startLine, span.startCol, span.file),
+    );
     this.validateProgramMethodFeature(ast);
     this.validateInterfaceProperties(ast);
     this.validateVendorFormFeatures(ast);
@@ -1408,6 +1427,8 @@ export class SemanticAnalyzer {
           decl.names.forEach((n, i) => {
             const upper = n.toUpperCase();
             if (upper === "EN" || upper === "ENO") return;
+            // Each block's IL body has its own state and accumulator
+            if (upper.startsWith("__IL_")) return;
             const from = inherited.get(upper);
             if (from === undefined) return;
             const at = decl.nameSpans?.[i] ?? decl.sourceSpan;
@@ -2803,19 +2824,23 @@ export class SemanticAnalyzer {
    */
   private validateNoGlobalPrograms(ast: CompilationUnit): void {
     const programs = new Set(ast.programs.map((p) => p.name.toUpperCase()));
+    const held = typesHoldingFunctionBlocks(ast.types, (n) => programs.has(n));
     for (const block of [
       ...ast.globalVarBlocks,
       ...ast.configurations.flatMap((c) => c.varBlocks),
     ]) {
       if (block.blockType !== "VAR_GLOBAL") continue;
       for (const decl of block.declarations) {
-        const held = typeNamesHeldByValue(decl.type).find((n) =>
-          programs.has(n.toUpperCase()),
+        const type = typeNamesHeldByValue(decl.type).find(
+          (n) => programs.has(n.toUpperCase()) || held.has(n.toUpperCase()),
         );
-        if (held === undefined) continue;
+        if (type === undefined) continue;
+        const what = programs.has(type.toUpperCase())
+          ? `the PROGRAM '${type}'`
+          : `the type '${type}', which holds a PROGRAM`;
         for (const name of decl.names) {
           this.addError(
-            `VAR_GLOBAL '${name}' cannot hold the PROGRAM '${held}'; a PROGRAM is instantiated in a RESOURCE`,
+            `VAR_GLOBAL '${name}' cannot hold ${what}; a PROGRAM is instantiated in a RESOURCE`,
             decl.sourceSpan.startLine,
             decl.sourceSpan.startCol,
             decl.sourceSpan.file,
@@ -7353,15 +7378,18 @@ export class SemanticAnalyzer {
         parameter: 0,
       };
     }
+    // A VAR_OUTPUT for a VAR_IN_OUT: one C++ signature, reported after any other
+    let section: SignatureMismatch | undefined;
     for (const [i, a] of own.entries()) {
       const b = matched[i];
       if (b === undefined) continue;
       const byRef = a.blockType !== "VAR_INPUT";
-      if (byRef !== (b.blockType !== "VAR_INPUT")) {
-        return {
-          detail: `parameter ${i + 1} '${a.name}' is ${a.blockType}, ${other}'s '${b.name}' is ${b.blockType}`,
-          parameter: i,
-        };
+      if (a.blockType !== b.blockType) {
+        const detail = `parameter ${i + 1} '${a.name}' is ${a.blockType}, ${other}'s '${b.name}' is ${b.blockType}`;
+        if (byRef !== (b.blockType !== "VAR_INPUT")) {
+          return { detail, parameter: i };
+        }
+        section ??= { detail, parameter: own.length, sectionOnly: true };
       }
       if (
         !sameCppType(
@@ -7380,7 +7408,7 @@ export class SemanticAnalyzer {
         };
       }
     }
-    return undefined;
+    return section;
   }
 
   /**
@@ -7410,7 +7438,10 @@ export class SemanticAnalyzer {
       const check = <T extends MethodDeclaration | PropertyDeclaration>(
         what: string,
         members: (i: InterfaceDeclaration) => readonly T[],
-        differs: (a: T, b: T) => string | undefined,
+        differs: (
+          a: T,
+          b: T,
+        ) => { detail: string; sectionOnly?: true } | undefined,
       ): void => {
         const nearest = new Map<
           string,
@@ -7430,15 +7461,12 @@ export class SemanticAnalyzer {
             ) {
               continue;
             }
-            const detail = differs(first.member, member);
-            if (detail === undefined) continue;
-            const span =
-              first.of === iface ? first.member.sourceSpan : iface.sourceSpan;
-            this.addError(
-              `${what} '${first.member.name}' of INTERFACE '${first.of.name}' does not match the one of ${first.of === iface ? "its base" : "the other base"} '${of.name}': ${detail}`,
-              span.startLine,
-              span.startCol,
-              span.file,
+            const mismatch = differs(first.member, member);
+            if (mismatch === undefined) continue;
+            this.reportSignatureMismatch(
+              mismatch,
+              `${what} '${first.member.name}' of INTERFACE '${first.of.name}' does not match the one of ${first.of === iface ? "its base" : "the other base"} '${of.name}'`,
+              first.of === iface ? first.member.sourceSpan : iface.sourceSpan,
             );
           }
         }
@@ -7446,7 +7474,7 @@ export class SemanticAnalyzer {
       check(
         "Method",
         (i) => i.methods.filter((m) => m.name !== ""),
-        (a, b) => this.signatureMismatch(a, b, "the other")?.detail,
+        (a, b) => this.signatureMismatch(a, b, "the other"),
       );
       check(
         "Property",
@@ -7454,8 +7482,29 @@ export class SemanticAnalyzer {
         (a, b) =>
           sameCppType(this.signatureKey(a.type), this.signatureKey(b.type))
             ? undefined
-            : `it is ${typeText(a.type)}, the other ${typeText(b.type)}`,
+            : {
+                detail: `it is ${typeText(a.type)}, the other ${typeText(b.type)}`,
+              },
       );
+    }
+  }
+
+  /** An error; of a VAR_OUTPUT for a VAR_IN_OUT alone, which runs, a warning but under iec-3 and --strict. */
+  private reportSignatureMismatch(
+    mismatch: { detail: string; sectionOnly?: true },
+    where: string,
+    span: ASTNode["sourceSpan"],
+  ): void {
+    const { startLine, startCol, file } = span;
+    const message = `${where}: ${mismatch.detail}`;
+    if (
+      mismatch.sectionOnly === true &&
+      !this.iec3Rules &&
+      this.options.strict !== true
+    ) {
+      this.addWarning(message, startLine, startCol, file);
+    } else {
+      this.addError(message, startLine, startCol, file);
     }
   }
 
@@ -7491,13 +7540,6 @@ export class SemanticAnalyzer {
           inherited && !parentMethods.has(upper)
             ? fb.sourceSpan
             : method.sourceSpan;
-        const fail = (detail: string): void =>
-          this.addError(
-            `${where}: ${detail}`,
-            span.startLine,
-            span.startCol,
-            span.file,
-          );
         // A block's own METHOD must match; TwinCAT takes more of an inherited one
         const mismatch = this.signatureMismatch(
           method,
@@ -7506,7 +7548,7 @@ export class SemanticAnalyzer {
           inherited,
         );
         if (mismatch !== undefined) {
-          fail(mismatch.detail);
+          this.reportSignatureMismatch(mismatch, where, span);
           if (mismatch.acceptedDiffering === true) {
             this.hint(FEATURES.differing_signatures);
           }
@@ -9974,6 +10016,20 @@ export class SemanticAnalyzer {
       const kind = typeRef.referenceKind === "ref_to" ? "REF_TO" : "POINTER TO";
       message = `${kind} ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
     } else if (
+      typeRef.elementTypeName !== undefined &&
+      (typeRef.elementReferenceChain?.length ?? 0) > 0 &&
+      // One written in place is refused where it is written
+      this.symbolTables.lookupType(typeRef.elementTypeName)?.declaration
+        ?.inlineElement === undefined &&
+      vlaAlias(typeRef.elementTypeName)
+    ) {
+      // `ARRAY[0..1] OF POINTER TO T`, T an ARRAY[*]
+      const kind =
+        typeRef.elementReferenceChain?.at(-1) === "ref_to"
+          ? "REF_TO"
+          : "POINTER TO";
+      message = `${kind} ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
+    } else if (
       (typeRef.referenceKind ?? "none") === "none" &&
       typeRef.arrayDimensions === undefined &&
       typeRef.referenceChain === undefined &&
@@ -11358,8 +11414,8 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * A TYPE that names itself through aliases, or a STRUCT, ARRAY type or
-   * FUNCTION_BLOCK that holds itself by value (not through a POINTER TO or
+   * A TYPE that names itself through aliases, or a STRUCT, ARRAY type,
+   * FUNCTION_BLOCK or PROGRAM that holds itself by value (not through a POINTER TO or
    * REFERENCE TO), has no size: one error per cycle, at the first of its types
    * declared. A cycle of EXTENDS alone is refuseCircularExtends's.
    */
@@ -11371,14 +11427,17 @@ export class SemanticAnalyzer {
         .map((t) => [t.name.toUpperCase(), t]),
     );
     const blocks = new Map(
-      ast.functionBlocks
+      [...ast.functionBlocks, ...ast.programs]
         .filter((fb) => !types.has(fb.name.toUpperCase()))
         .map((fb) => [fb.name.toUpperCase(), fb]),
     );
     const declared = (
       name: string,
-    ): TypeDeclaration | FunctionBlockDeclaration | undefined =>
-      types.get(name) ?? blocks.get(name);
+    ):
+      | TypeDeclaration
+      | FunctionBlockDeclaration
+      | ProgramDeclaration
+      | undefined => types.get(name) ?? blocks.get(name);
     const held = (type: {
       name: string;
       referenceKind?: string;
@@ -11417,7 +11476,7 @@ export class SemanticAnalyzer {
             .filter((b) => kinds.includes(b.blockType) && b.isStatic !== true)
             .flatMap((b) => heldBy(b.declarations));
         return [
-          ...(fb.extends !== undefined
+          ...(fb.kind === "FunctionBlockDeclaration" && fb.extends !== undefined
             ? [{ type: fb.extends.toUpperCase(), via: " EXTENDS" }]
             : []),
           ...members(fb.varBlocks, ["VAR", "VAR_INPUT", "VAR_OUTPUT"]),
@@ -11514,7 +11573,7 @@ export class SemanticAnalyzer {
     };
     report(holds, (name, steps) =>
       blocks.has(name.toUpperCase())
-        ? `FUNCTION_BLOCK '${name}' holds an instance of itself (${name}${steps}); a block may refer to its own type only through REF_TO, POINTER TO, REFERENCE TO or an interface`
+        ? `${blocks.get(name.toUpperCase())!.kind === "ProgramDeclaration" ? "PROGRAM" : "FUNCTION_BLOCK"} '${name}' holds an instance of itself (${name}${steps}); a block may refer to its own type only through REF_TO, POINTER TO, REFERENCE TO or an interface`
         : `TYPE '${name}' holds itself (${name}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
     );
     report(
@@ -11531,7 +11590,8 @@ export class SemanticAnalyzer {
    */
   private validateStructDefaultSizeofs(ast: CompilationUnit): void {
     const isFunctionBlock = (name: string): boolean =>
-      this.symbolTables.lookupFunctionBlock(name) !== undefined;
+      this.symbolTables.lookupFunctionBlock(name) !== undefined ||
+      this.symbolTables.lookupProgram(name) !== undefined;
     const lateTypes = typesHoldingFunctionBlocks(ast.types, isFunctionBlock);
     const typesByName = new Map(
       ast.types.map((t) => [t.name.toUpperCase(), t]),
@@ -11599,7 +11659,8 @@ export class SemanticAnalyzer {
    */
   private validateGlobalSizeofs(ast: CompilationUnit): void {
     const isFunctionBlock = (name: string): boolean =>
-      this.symbolTables.lookupFunctionBlock(name) !== undefined;
+      this.symbolTables.lookupFunctionBlock(name) !== undefined ||
+      this.symbolTables.lookupProgram(name) !== undefined;
     const lateTypes = typesHoldingFunctionBlocks(ast.types, isFunctionBlock);
     // An INTERFACE is measured as its reference, which needs no class
     const unitTypes = new Set([

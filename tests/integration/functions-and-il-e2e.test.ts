@@ -137,6 +137,16 @@ ST r8`,
     ).toBe("50 43 5 123 124 27 3 11 3000");
   });
 
+  it("takes named inputs and outputs after the operands", () => {
+    const src = `FUNCTION H : INT
+VAR_INPUT a, b : INT; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+H := a * 10 + b; q := b + 1;
+END_FUNCTION
+${il("LD 1\nH 2, q => s\nST r\nST t\nLD 3\nH b := 4\nST u", "r, s, t, u : INT;")}`;
+    expect(run(src, ["R", "S", "T", "U"])).toBe("12 3 12 34");
+  });
+
   it("passes them in a body with jumps and in a FUNCTION", () => {
     const src = `FUNCTION G : INT
 VAR_INPUT a : INT; END_VAR
@@ -175,6 +185,22 @@ describe("calls in IL that are refused", () => {
     expect(errorsOf(il("CAL b(a := 1,\nLD r"))).toEqual([
       "13: Missing ')' of the call: CAL b(a := 1,",
     ]);
+  });
+  it("leaves a trailing comma to the dialect, as in ST", () => {
+    for (const body of [
+      "CAL b(1, 3,)",
+      "LD 1\nF 2, 3,\nST r",
+      "LD 1\nF(a := 1, b := 2, c := 3,)\nST r",
+    ]) {
+      expect(errorsOf(il(body))).toEqual([]);
+      const strict = errorsOf(il(body), SETS.iec3);
+      expect(strict).toHaveLength(1);
+      expect(strict[0]).toContain("needs the feature trailing_call_commas");
+    }
+    expect(errorsOf(il("CAL b(,)"))).toEqual([
+      "13: Invalid CAL syntax: CAL b(,)",
+    ]);
+    expect(errorsOf(il("CAL b()\nCAL b( )"), SETS.iec3)).toEqual([]);
   });
   it("counts the operands", () => {
     expect(errorsOf(il("LD 1\nF 2\nST r"))).toEqual([
