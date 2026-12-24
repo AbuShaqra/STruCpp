@@ -399,7 +399,7 @@ describe("Standard FB Library", () => {
     });
 
     it("should contain all 36 standard FBs", () => {
-      // 35 = 2 bistables (SR/RS) + 1 SEMA + 2 edge detectors (R_TRIG/F_TRIG)
+      // 36 = 2 bistables (SR/RS) + 1 SEMA + 3 edge detectors (F_TRIG in two forms)
       // + 18 counter variants (CTU/CTD/CTUD × 6 value types) + 3 timers
       // (TP/TON/TOF), their LTIME variants (LTP/LTON/LTOF) and the Table 46
       // typed names (TP_TIME/TON_TIME/TOF_TIME, TP_LTIME/TON_LTIME/TOF_LTIME).

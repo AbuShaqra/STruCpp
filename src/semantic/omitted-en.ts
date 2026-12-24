@@ -27,8 +27,16 @@ interface InstanceUse {
   indirect: boolean;
 }
 
+/** An instance whose EN a library gives: its block and last name, upper-cased; `*` for any block, `THIS` for any instance. */
+export interface GivenEn {
+  block: string;
+  instance: string;
+}
+
 export class OmittedEnCalls {
   private readonly given: InstanceUse[] = [];
+  /** What the libraries give. */
+  private readonly givenByLibraries: InstanceUse[] = [];
   private readonly calls: Array<InstanceUse & { warning: CompileError }> = [];
   private readonly methods: CompileError[] = [];
   /** Names some declaration makes a reference, pointer or in-out. */
@@ -68,6 +76,25 @@ export class OmittedEnCalls {
     this.given.push(this.use(owner, path));
   }
 
+  /** A library's own code gives the EN of `instance`. */
+  giveByLibrary({ block, instance }: GivenEn): void {
+    this.givenByLibraries.push(this.use(block, instance));
+  }
+
+  /** The EN given so far, for the archive of the library. */
+  givenEn(): GivenEn[] {
+    const all = new Map<string, GivenEn>();
+    const add = (block: string, instance: string): void => {
+      all.set(`${block}.${instance}`, { block, instance });
+    };
+    if (this.typeGivesEn) add("*", "THIS");
+    for (const name of this.initialized) add("*", name);
+    for (const g of this.given) {
+      add(g.owner, this.indirect(g) ? "THIS" : g.name);
+    }
+    return [...all.values()];
+  }
+
   /** A call of the instance `path` of `type` leaves EN out. */
   callInstance(
     owner: string,
@@ -94,9 +121,9 @@ export class OmittedEnCalls {
         (call) =>
           !this.typeGivesEn &&
           !this.initialized.has(call.name) &&
-          !this.given.some(
+          ![...this.given, ...this.givenByLibraries].some(
             (g) =>
-              g.owner === call.owner &&
+              (g.owner === call.owner || g.owner === "*") &&
               (g.name === call.name || this.indirect(g) || this.indirect(call)),
           ),
       );

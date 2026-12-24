@@ -49,6 +49,7 @@ import { addReexports } from "./library-merged-declarations.js";
 import { compileLibraryGroup } from "./library-group-compiler.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
 import { type ConstantLookup, withConstantValues } from "./constant-values.js";
+import { givenEnOf } from "../semantic/standard-parameter-names.js";
 import { archivedFunctionName } from "../semantic/bit-conversions.js";
 import { isElementaryType } from "../semantic/type-registry.js";
 import {
@@ -1613,6 +1614,7 @@ function buildLibraryManifest(
   // Leaves another library's constant by its name, where its value has no text
   const ownLookup = constantLookupOf(ast, input, ownPath);
   const listVariableNames = plainListVariableNames(ast);
+  const givenEn = givenEnOf(input.emittedAst);
   const manifest: LibraryManifest = {
     name: input.identity.name,
     version: input.identity.version,
@@ -2166,6 +2168,7 @@ function buildLibraryManifest(
           });
         }),
     ),
+    ...(givenEn.length > 0 ? { givenEn } : {}),
     headers: [headerFileName],
     isBuiltin: false,
     sourceFiles: input.sources.map((s) => s.fileName),
@@ -2320,6 +2323,11 @@ function buildFBEntry(
   return {
     name: fb.name,
     inputs: varsOfBlock("VAR_INPUT"),
+    initialInputs: fb.varBlocks
+      .filter((b) => b.blockType === "VAR_INPUT")
+      .flatMap((b) => b.declarations)
+      .filter((d) => d.initialValue !== undefined)
+      .flatMap((d) => d.names.map((n) => declaredName?.(n) ?? n)),
     outputs: varsOfBlock("VAR_OUTPUT"),
     inouts: varsOfBlock("VAR_IN_OUT"),
     ...(inoutPositions !== undefined ? { inoutPositions } : {}),
