@@ -15100,6 +15100,12 @@ export class TypeChecker {
       expr.arguments,
       binding,
     );
+    this.refuseArgumentsOutsideSubrange(
+      inputs ?? this.argumentInputs(expr, scope),
+      expr.arguments,
+      scope,
+      binding,
+    );
     this.validateReferenceToArguments(
       inputs ?? this.argumentInputs(expr, scope),
       expr.arguments,
@@ -15606,6 +15612,12 @@ export class TypeChecker {
       );
       this.validateStructArguments(chainInputs, expr.arguments, chainBinding);
       this.validateEnumArguments(chainInputs, expr.arguments, chainBinding);
+      this.refuseArgumentsOutsideSubrange(
+        chainInputs,
+        expr.arguments,
+        scope,
+        chainBinding,
+      );
       this.validateReferenceToArguments(
         chainInputs,
         expr.arguments,
@@ -15706,6 +15718,12 @@ export class TypeChecker {
     );
     this.validateStructArguments(methodInputs, expr.arguments, methodBinding);
     this.validateEnumArguments(methodInputs, expr.arguments, methodBinding);
+    this.refuseArgumentsOutsideSubrange(
+      methodInputs,
+      expr.arguments,
+      scope,
+      methodBinding,
+    );
     this.validateReferenceToArguments(
       methodInputs,
       expr.arguments,
@@ -18487,24 +18505,6 @@ export class TypeChecker {
     );
   }
 
-  /** Operands of ADR and REF refused as a PROPERTY's value, reported once. */
-  private refusedPropertyAddresses = new WeakSet<Expression>();
-
-  /** `ADR(fb.P)`, `REF(fb.P.x)`: a getter's value is a copy with no address. True when refused. */
-  private refusePropertyAddress(
-    operand: Expression,
-    what: string,
-    scope: Scope,
-  ): boolean {
-    const taken = unparenthesized(operand);
-    if (this.refusedPropertyAddresses.has(taken)) return true;
-    if (taken.kind !== "VariableExpression") return false;
-    const property = this.copiedPropertyValue(taken, scope, false, true, true);
-    if (property === undefined) return false;
-    this.refusedPropertyAddresses.add(taken);
-    this.addError(
-      `${what} needs a variable, not the value PROPERTY '${property}' gives: its getter returns a copy; assign it to a variable first`,
-      taken.sourceSpan.startLine,
   /** Positions of the REF= targets refused by {@link refuseGlobalRefToRebind}. */
   private refusedRefToRebinds = new Set<string>();
 
@@ -18539,6 +18539,24 @@ export class TypeChecker {
     );
   }
 
+  /** Operands of ADR and REF refused as a PROPERTY's value, reported once. */
+  private refusedPropertyAddresses = new WeakSet<Expression>();
+
+  /** `ADR(fb.P)`, `REF(fb.P.x)`: a getter's value is a copy with no address. True when refused. */
+  private refusePropertyAddress(
+    operand: Expression,
+    what: string,
+    scope: Scope,
+  ): boolean {
+    const taken = unparenthesized(operand);
+    if (this.refusedPropertyAddresses.has(taken)) return true;
+    if (taken.kind !== "VariableExpression") return false;
+    const property = this.copiedPropertyValue(taken, scope, false, true, true);
+    if (property === undefined) return false;
+    this.refusedPropertyAddresses.add(taken);
+    this.addError(
+      `${what} needs a variable, not the value PROPERTY '${property}' gives: its getter returns a copy; assign it to a variable first`,
+      taken.sourceSpan.startLine,
       taken.sourceSpan.startCol,
       taken.sourceSpan.file,
     );
@@ -24849,6 +24867,8 @@ export class TypeChecker {
                 stmt.target.sourceSpan.startCol,
                 stmt.target.sourceSpan.file,
               );
+            } else if (refKind === "ref_to") {
+              this.refuseGlobalRefToRebind(stmt.target, scope);
             }
           }
         }
@@ -24867,8 +24887,6 @@ export class TypeChecker {
         }
         this.checkStatements(stmt.elseStatements, scope);
         break;
-            } else if (refKind === "ref_to") {
-              this.refuseGlobalRefToRebind(stmt.target, scope);
       }
 
       case "CaseStatement": {
@@ -27385,10 +27403,41 @@ export class TypeChecker {
     return this.resolveNamedType(this.aliasBase(alias.target.name));
   }
 
-  /** `s := 9`, `s : INT(1..5)`: a constant outside the target's subrange. */
+  /** Arguments refused by {@link refuseArgumentsOutsideSubrange}. */
+  private outsideSubrangeReported = new WeakSet<Expression>();
+
+  /** `F(9)` with an input of `INT(1..5)`: a constant outside it, as in an assignment. */
+  private refuseArgumentsOutsideSubrange(
+    inputs: CallInput[] | undefined,
+    args: readonly Argument[],
+    scope: Scope,
+    binding?: Map<Argument, CallParameter>,
+  ): void {
+    if (!inputs) return;
+    stripEnEno([...args]).forEach((arg, i) => {
+      if (arg.isOutput || this.outsideSubrangeReported.has(arg.value)) return;
+      const input = boundArgumentInput(inputs, arg, i, binding);
+      if (!input || input.inOut) return;
+      const errors = this.errors.length;
+      this.refuseOutsideSubrange(
+        input.type,
+        ` of input '${input.name}'`,
+        arg.value,
+        scope,
+      );
+      if (this.errors.length > errors) {
+        this.outsideSubrangeReported.add(arg.value);
+      }
+    });
+  }
+
+  /**
+   * `s := 9`, `s : INT(1..5)`: a constant outside the target's subrange. The
+   * target is the expression stored into, or the words that name it.
+   */
   private refuseOutsideSubrange(
     type: AccessType | undefined,
-    target: Expression,
+    target: Expression | string,
     value: Expression,
     scope: Scope,
   ): void {
@@ -27409,9 +27458,11 @@ export class TypeChecker {
     const v = foldIntegerConstant(value, scope, true);
     if (v === undefined || (v >= range.lo && v <= range.hi)) return;
     const stored =
-      target.kind === "VariableExpression"
-        ? ` of '${[target.name, ...target.fieldAccess].join(".")}'`
-        : " it is stored in";
+      typeof target === "string"
+        ? target
+        : target.kind === "VariableExpression"
+          ? ` of '${[target.name, ...target.fieldAccess].join(".")}'`
+          : " it is stored in";
     const span = value.sourceSpan;
     this.addError(
       `The value ${v} is outside the subrange ${range.lo}..${range.hi}${stored}`,
@@ -38210,6 +38261,7 @@ export class TypeChecker {
     this.refuseInstanceArguments(inputs, args, scope, binding);
     this.validateStructArguments(inputs, args, binding);
     this.validateEnumArguments(inputs, args, binding);
+    this.refuseArgumentsOutsideSubrange(inputs, args, scope, binding);
     this.validateReferenceToArguments(inputs, args, scope, binding);
     this.validateInOutArguments(inputs, args, scope, true, call, binding);
     this.checkStrictArguments(inputs, args, scope, false, binding);
