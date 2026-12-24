@@ -218,7 +218,7 @@ describe("a value two enumerations share, no target to settle it", () => {
       { features: FEATURES },
     );
     expect(errors.map((e) => e.message)).toEqual([
-      "Ambiguous enum member 'Aa': it is a value of 'E' and of the inline enumeration of 'Main.k'; rename one of the values, or write E#AA.",
+      "Ambiguous enum member 'Aa': it is a value of 'E' and of the inline enumeration of 'Main.k'; rename one of the values, or write E#Aa.",
     ]);
   });
 });
