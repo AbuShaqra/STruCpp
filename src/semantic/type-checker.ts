@@ -5749,8 +5749,14 @@ export class TypeChecker {
         this.refuseValuelessMethodCall(expr, scope);
         return type;
       }
-      case "CallResultAccessExpression":
-        return this.inferCallResultAccessType(expr, scope);
+      case "CallResultAccessExpression": {
+        const before = this.errors.length;
+        const type = this.inferCallResultAccessType(expr, scope);
+        if (this.errors.length === before) {
+          this.checkSubscriptsBehindAddress(expr, scope);
+        }
+        return type;
+      }
       case "ParenthesizedExpression": {
         const { expression } = expr;
         // `(K)` in a STRUCT default: K's folded value keeps its declared type
@@ -7598,7 +7604,6 @@ export class TypeChecker {
         this.refuseEnumIndex(idx, scope);
       }
     }
-    this.checkSubscriptsBehindAddress(expr, scope);
     const written = this.writeTargets.has(expr);
     // After `^` the selectors name the memory the result points to, not the temporary.
     const throughPointer =
@@ -20732,7 +20737,7 @@ export class TypeChecker {
 
   /**
    * Where variables are created one after another (the locals of a FUNCTION
-   * or METHOD), `p : POINTER TO T := ADR(x);` cannot take the address of a
+   * or METHOD), `p : POINTER TO T := ADR(x);` or `REF(x)` cannot take the address of a
    * variable of the same blocks declared after `p`. Parameters exist before
    * any local. Members of a PROGRAM or FB are not checked: a member's address
    * is known before the member is initialised. Globals are ordered instead.
@@ -20756,11 +20761,15 @@ export class TypeChecker {
       for (const decl of block.declarations) {
         const value = decl.initialValue;
         const operand =
-          value !== undefined &&
-          decl.type.referenceKind === "pointer_to" &&
-          isAddressOf(value)
-            ? value.arguments[0]?.value
-            : undefined;
+          value?.kind === "RefExpression" &&
+          decl.type.referenceKind !== "reference_to" &&
+          !this.isReferenceToAlias(decl.type)
+            ? value.operand
+            : value !== undefined &&
+                decl.type.referenceKind === "pointer_to" &&
+                isAddressOf(value)
+              ? value.arguments[0]?.value
+              : undefined;
         const target =
           operand?.kind === "VariableExpression"
             ? operand.name.toUpperCase()
@@ -20832,7 +20841,9 @@ export class TypeChecker {
           continue;
         }
         const outerKind = decl.type.referenceKind;
-        // A TYPE alias of a REF_TO: its initial value is refused as an inline one's
+        if (this.checkRefToInitialValue(decl, decl.initialValue, scope)) {
+          continue;
+        }
         if (
           (outerKind ?? "none") === "none" &&
           !isNullInitializer(decl.initialValue)
@@ -20843,15 +20854,6 @@ export class TypeChecker {
               base: decl.type.name,
             },
           );
-          if (aliasShape.chain[0] === "ref_to") {
-            this.addError(
-              `REF_TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
-              decl.initialValue.sourceSpan.startLine,
-              decl.initialValue.sourceSpan.startCol,
-              decl.initialValue.sourceSpan.file,
-            );
-            continue;
-          }
           if (
             aliasShape.chain[0] === "pointer_to" &&
             aliasShape.arrayKey !== undefined &&
@@ -20868,23 +20870,17 @@ export class TypeChecker {
           }
         }
         if (
-          (outerKind === "ref_to" || outerKind === "pointer_to") &&
+          outerKind === "pointer_to" &&
           !isNullInitializer(decl.initialValue) &&
-          !(outerKind === "pointer_to" && isAddressOf(decl.initialValue))
+          !isAddressOf(decl.initialValue)
         ) {
-          if (
-            outerKind === "pointer_to" &&
-            this.startsAtInteger(decl.initialValue, scope)
-          ) {
-            continue;
-          }
-          if (outerKind === "pointer_to" && !block.isConstant) {
+          if (this.startsAtInteger(decl.initialValue, scope)) continue;
+          if (!block.isConstant) {
             this.checkPointerInitialValue(decl, decl.initialValue, scope);
             continue;
           }
-          const kindText = outerKind === "ref_to" ? "REF_TO" : "POINTER TO";
           this.addError(
-            `${kindText} initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
+            `POINTER TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
             decl.initialValue.sourceSpan.startLine,
             decl.initialValue.sourceSpan.startCol,
             decl.initialValue.sourceSpan.file,
@@ -20999,6 +20995,43 @@ export class TypeChecker {
         );
       }
     }
+  }
+
+  /**
+   * The initial value of a REF_TO, or a TYPE alias of one: `REF(x)` or NULL
+   * (IEC 61131-3 Ref_Value). False when `decl` is no REF_TO or starts as NULL.
+   */
+  private checkRefToInitialValue(
+    decl: VarDeclaration,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    if (isNullInitializer(value) || decl.type.arrayDimensions !== undefined) {
+      return false;
+    }
+    const shape = this.aliasExpandedShape(
+      referenceShapeOf(decl.type) ?? { chain: [], base: decl.type.name },
+    );
+    if (shape.chain[0] !== "ref_to") return false;
+    const name = decl.names[0] ?? "";
+    if (value.kind !== "RefExpression") {
+      this.addError(
+        `The initial value of the REF_TO '${name}' is REF(...) of a variable or NULL; assign '${name}' in the body instead`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return true;
+    }
+    this.resolveExprType(value, scope);
+    if (
+      value.operand.kind === "VariableExpression" &&
+      this.refuseReferenceToBit(value.operand, `REF_TO '${name}'`)
+    ) {
+      return true;
+    }
+    this.validateReferenceValue(shape, value, scope);
+    return true;
   }
 
   /** `[REF(x)]`, `(r := REF(x))`: x is of the type the REFERENCE TO names. True when refused. */
@@ -21201,7 +21234,15 @@ export class TypeChecker {
     scope: Scope,
   ): boolean {
     const value = decl.initialValue;
-    if (value === undefined || value.kind === "RefExpression") return false;
+    if (
+      value === undefined ||
+      // The REF= source of a REFERENCE TO is checked as such
+      (value.kind === "RefExpression" &&
+        (decl.type.referenceKind === "reference_to" ||
+          this.isReferenceToAlias(decl.type)))
+    ) {
+      return false;
+    }
     const fb = blockNamed(this.ast, this.currentFBName?.toUpperCase());
     if (fb === undefined || fb.varBlocks !== blocks) return false;
     let found: VariableExpression | undefined;

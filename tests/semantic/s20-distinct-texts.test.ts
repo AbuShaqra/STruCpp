@@ -66,9 +66,9 @@ PROGRAM M
 VAR x : INT; ${decl} END_VAR
 END_PROGRAM`);
     const message =
-      "REF_TO initializers are not supported; assign 'r' in the body instead";
-    expect(local("r : REF_TO INT := REF(x);")).toEqual([message]);
-    expect(local("r : RI := REF(x);")).toEqual([message]);
+      "The initial value of the REF_TO 'r' is REF(...) of a variable or NULL; assign 'r' in the body instead";
+    expect(local("r : REF_TO INT := 5;")).toEqual([message]);
+    expect(local("r : RI := 5;")).toEqual([message]);
   });
 });
 

@@ -235,6 +235,53 @@ p := MUX(1, p, q, NULL);
 p := SEL(g, p, 5);
 END_PROGRAM`,
   },
+  {
+    name: "refuses initial values of a REF_TO that are no reference to its type",
+    options: [DEFAULT, IEC3, TWINCAT],
+    errors: [
+      "4: Cannot assign REF_TO DINT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "5: Cannot assign REF_TO DINT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "6: REF() cannot take the constant 'c': a write through the address would change it",
+      "7: REF_TO 'p4' cannot be bound to a bit of a variable: a bit has no address of its own",
+      "8: The initial value of the REF_TO 'p5' is REF(...) of a variable or NULL; assign 'p5' in the body instead",
+      "9: The initial value of the REF_TO 'p6' is REF(...) of a variable or NULL; assign 'p6' in the body instead",
+    ],
+    source: `TYPE LP : REF_TO INT; END_TYPE
+PROGRAM Main
+VAR CONSTANT c : INT := 4; END_VAR VAR d : DINT; w : WORD; i : INT;
+p1 : REF_TO INT := REF(d);
+p2 : LP := REF(d);
+p3 : REF_TO INT := REF(c);
+p4 : REF_TO BOOL := REF(w.1);
+p5 : REF_TO INT := 5;
+p6 : LP := i;
+END_VAR
+END_PROGRAM`,
+  },
+  {
+    name: "refuses REF of a local declared later in a FUNCTION",
+    options: [DEFAULT, IEC3, TWINCAT],
+    errors: [
+      "3: The initial value of 'p' takes the address of 'x', which is declared after it; declare 'x' first or assign 'p' in the body",
+    ],
+    source: `FUNCTION F : INT
+VAR
+p : REF_TO INT := REF(x);
+x : INT;
+END_VAR
+F := p^;
+END_FUNCTION`,
+  },
+  {
+    name: "refuses REF of a VAR_IN_OUT as an initial value",
+    options: [DEFAULT, IEC3],
+    errors: [
+      "2: The initial value of 'p' cannot use the VAR_IN_OUT 'x': it is bound only by a call; assign it in the body",
+    ],
+    source: `FUNCTION_BLOCK FB VAR_IN_OUT x : INT; END_VAR
+VAR p : REF_TO INT := REF(x); END_VAR
+END_FUNCTION_BLOCK`,
+  },
 ];
 
 describe("pointer and reference refusals", () => {

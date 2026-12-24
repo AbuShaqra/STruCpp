@@ -6346,7 +6346,7 @@ export class CodeGenerator {
    * These become name-mangled class members: __MethodName__varName
    */
   /**
-   * The REFERENCE TO and POINTER TO members of an FB, when one of them is bound
+   * The REFERENCE TO, REF_TO and POINTER TO members of an FB, when one of them is bound
    * by its initial value to a member of the same instance (`REF(y)`,
    * `ADR(arr[1])`): a copy rebinds each one that points into the original to
    * the same place in the copy. Empty when none is so bound.
@@ -6382,7 +6382,7 @@ export class CodeGenerator {
       }
       for (const decl of block.declarations) {
         const kind = decl.type.referenceKind ?? "none";
-        // A pointer or reference at any level, or an ARRAY OF POINTER TO.
+        // A pointer or reference at any level, or an ARRAY of them.
         const levels = [
           kind,
           ...this.aliasReferenceLevels(decl.type.name),
@@ -6391,10 +6391,7 @@ export class CodeGenerator {
             ? (decl.type.elementReferenceChain ?? [])
             : []),
         ];
-        if (
-          !levels.includes("reference_to") &&
-          !levels.includes("pointer_to")
-        ) {
+        if (levels.every((level) => level === "none")) {
           continue;
         }
         const value = decl.initialValue;

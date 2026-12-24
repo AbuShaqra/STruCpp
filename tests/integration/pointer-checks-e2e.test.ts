@@ -685,6 +685,217 @@ r := l^;
 END_PROGRAM
 `,
   },
+  {
+    name: "binds a REF_TO in its declaration in a PROGRAM",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "7",
+    source: `
+PROGRAM Main
+VAR x : INT := 7; p : REF_TO INT := REF(x); r : INT; END_VAR
+r := p^; p^ := 8; IF x <> 8 THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds a REF_TO in its declaration in a block, its arrays and copies",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "7",
+    source: `
+FUNCTION_BLOCK FB
+VAR_INPUT a : INT; END_VAR
+VAR x : INT := 7; p : REF_TO INT := REF(x); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+x := x + a; o := p^;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; g : ARRAY[0..1] OF FB; h : FB; r : INT; END_VAR
+f(a := 1); g[1](a := 2); h := f; h(a := 10); f(a := 0);
+r := 7; IF f.o <> 8 OR g[1].o <> 9 OR h.o <> 18 THEN r := f.o * 100 + g[1].o * 10 + h.o; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds a REF_TO in its declaration in a FUNCTION and a METHOD",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "28",
+    source: `
+FUNCTION F : INT
+VAR_INPUT i : INT; END_VAR
+VAR x : INT := 7; p : REF_TO INT := REF(x); q : REF_TO INT := REF(i); n : REF_TO INT := NULL; END_VAR
+F := p^ + q^; IF n <> NULL THEN F := 0; END_IF; p^ := 100;
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR k : INT := 3; END_VAR
+METHOD PUBLIC M : INT
+VAR x : INT := 7; p : REF_TO INT := REF(x); q : REF_TO INT := REF(k); END_VAR
+VAR_TEMP t : REF_TO INT := REF(k); END_VAR
+M := p^ + q^ + t^; q^ := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f1 : FB; r : INT; END_VAR
+r := F(1); r := F(1) + f1.M() + 7;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds a REF_TO in its declaration to every kind of type",
+    options: [DEFAULT, TWINCAT],
+    result: "7",
+    source: `
+TYPE S : STRUCT a : INT := 2; b : ARRAY[0..1] OF INT := [3, 4]; END_STRUCT; E : (A, B); A2 : ARRAY[0..1] OF INT; LP : REF_TO INT; SR : INT(0..9); END_TYPE
+FUNCTION_BLOCK N VAR_INPUT i : INT := 5; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main
+VAR s : S; ps : REF_TO S := REF(s); pm : REF_TO INT := REF(s.b[1]); e : E := B; pe : REF_TO E := REF(e); a : A2 := [1, 2]; pa : REF_TO A2 := REF(a); pel : REF_TO INT := REF(a[1]); l : LP := REF(s.a); n : N; pn : REF_TO N := REF(n); st : STRING := 'abc'; pst : REF_TO STRING := REF(st); sr : SR := 4; psr : REF_TO SR := REF(sr); pp : REF_TO REF_TO INT := REF(pel); rl : LREAL := 1.5; prl : REF_TO LREAL := REF(rl); r : INT; END_VAR
+IF ps^.a = 2 AND pm^ = 4 AND pe^ = B AND pa^[1] = 2 AND pel^ = 2 AND l^ = 2 AND pn^.i = 5 AND pst^ = 'abc' AND psr^ = 4 AND pp^^ = 2 AND prl^ = 1.5 THEN r := 7; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds a REF_TO in its declaration to a global",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "9",
+    source: `
+VAR_GLOBAL g : INT := 9; END_VAR
+FUNCTION_BLOCK FB VAR_EXTERNAL g : INT; END_VAR VAR p : REF_TO INT := REF(g); END_VAR VAR_OUTPUT o : REF_TO INT := REF(g); END_VAR VAR_INPUT i : REF_TO INT := REF(g); END_VAR END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL g : INT; END_VAR
+VAR p : REF_TO INT := REF(g); f : FB; r : INT; END_VAR
+r := p^; IF f.o^ <> 9 THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds several REF_TO in one declaration",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "3",
+    source: `
+PROGRAM Main
+VAR x : INT := 3; p, q : REF_TO INT := REF(x); r : INT; END_VAR
+IF p = q THEN r := q^; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds a REF_TO in its declaration to an inherited variable",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "3",
+    source: `
+FUNCTION_BLOCK B VAR x : INT := 3; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B VAR p : REF_TO INT := REF(x); END_VAR VAR_OUTPUT o : INT; END_VAR o := p^; END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d : D; r : INT; END_VAR
+d(); r := d.o;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds a constant REF_TO",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "3",
+    source: `
+PROGRAM Main
+VAR x : INT := 3; END_VAR
+VAR CONSTANT p : REF_TO INT := REF(x); END_VAR
+VAR r : INT; END_VAR
+r := p^;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds a VAR_TEMP REF_TO in its declaration",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "3",
+    source: `
+PROGRAM Main
+VAR x : INT := 3; r : INT; END_VAR
+VAR_TEMP p : REF_TO INT := REF(x); END_VAR
+r := p^;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds a VAR_STAT and a VAR_INST REF_TO in its declaration",
+    options: [TWINCAT],
+    result: "3",
+    source: `
+FUNCTION_BLOCK FB
+VAR_STAT x : INT := 3; p : REF_TO INT := REF(x); END_VAR VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC M : INT VAR_INST y : INT := 2; q : REF_TO INT := REF(y); END_VAR M := q^; END_METHOD
+o := p^;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; r : INT; END_VAR
+f(); r := f.o; IF f.M() <> 2 THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds an ARRAY OF REF_TO in its declaration, also in a copy",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "4",
+    source: `
+FUNCTION_BLOCK FB
+VAR a : ARRAY[0..1] OF INT := [3, 4]; p : ARRAY[0..1] OF REF_TO INT := [REF(a[0]), REF(a[1])]; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := p[1]^;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f, h : FB; r : INT; END_VAR
+f(); h := f; h(); r := h.o;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds a REF_TO in its declaration in a PROPERTY",
+    options: [DEFAULT, TWINCAT],
+    result: "5",
+    source: `
+FUNCTION_BLOCK FB
+VAR x : INT := 5; END_VAR
+PROPERTY PUBLIC P : INT
+GET
+VAR q : REF_TO INT := REF(x); END_VAR
+P := q^;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; r : INT; END_VAR
+r := f.P;
+END_PROGRAM
+`,
+  },
+  {
+    name: "binds a REF_TO in its declaration to a member block",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "5",
+    source: `
+FUNCTION_BLOCK N VAR_OUTPUT i : INT := 5; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB
+VAR n : N; p : REF_TO N := REF(n); q : REF_TO INT := REF(n.i); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := p^.i + q^ - 5;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; r : INT; END_VAR
+f(); r := f.o;
+END_PROGRAM
+`,
+  },
+  {
+    name: "starts a REF_TO as NULL",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "1",
+    source: `
+TYPE LP : REF_TO INT; END_TYPE
+FUNCTION F : INT VAR q : REF_TO INT := NULL; l : LP := NULL; END_VAR IF q = NULL AND l = NULL THEN F := 1; END_IF; END_FUNCTION
+PROGRAM Main
+VAR p : REF_TO INT := NULL; l : LP := NULL; r : INT; END_VAR
+IF p = NULL AND l = NULL THEN r := F(); END_IF;
+END_PROGRAM
+`,
+  },
 ];
 
 describe.skipIf(!hasGpp)("pointers and references", () => {
