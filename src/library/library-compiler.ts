@@ -104,6 +104,7 @@ import type {
   InterfaceDeclaration,
   Expression,
   FunctionBlockDeclaration,
+  FunctionCallExpression,
   MethodDeclaration,
   PropertyDeclaration,
   TypeDeclaration,
@@ -176,6 +177,7 @@ function serializeInitialValue(
       // the library's FUNCTION of a default (lower-input-defaults.ts)
       if (
         expr.instance !== undefined ||
+        takesAddress(expr) ||
         expr.arguments.some((a) => a.name !== undefined || a.isOutput) ||
         (!isInputDefaultFunction(expr.functionName) &&
           STD_FUNCTIONS.lookup(expr.functionName) === undefined &&
@@ -248,13 +250,22 @@ function containsArrayLiteral(expr: Expression): boolean {
   }
 }
 
+/** The name a global is declared by, where one past a local of its name was given its list's (`GVL__Z`). */
+function globalName(expr: VariableExpression): string {
+  const prefix = `${expr.globalList?.toUpperCase()}__`;
+  return expr.globalList !== undefined &&
+    expr.name.toUpperCase().startsWith(prefix)
+    ? expr.name.slice(prefix.length)
+    : expr.name;
+}
+
 /** The declaration a global's name or member path (`lg.q`) ends at. */
 function globalMemberDeclaration(
   expr: VariableExpression,
   ast: CompilationUnit,
 ): VarDeclaration | undefined {
   if (expr.subscripts.length > 0 || expr.isDereference) return undefined;
-  let declaration = globalDeclaration(expr.name, ast);
+  let declaration = globalDeclaration(globalName(expr), ast);
   if (declaration === undefined) return undefined;
   for (const field of expr.fieldAccess) {
     const next = memberDeclaration(declaration.type, field, ast);
@@ -271,7 +282,7 @@ function isGlobalReference(expr: Expression, ast: CompilationUnit): boolean {
       return (
         expr.subscripts.length === 0 &&
         !expr.isDereference &&
-        globalDeclaration(expr.name, ast) !== undefined
+        globalDeclaration(globalName(expr), ast) !== undefined
       );
     case "ParenthesizedExpression":
       return isGlobalReference(expr.expression, ast);
@@ -357,6 +368,7 @@ function foldLiteralValue(
     case "FunctionCallExpression": {
       if (
         expr.instance !== undefined ||
+        takesAddress(expr) ||
         expr.arguments.some((a) => a.name !== undefined || a.isOutput) ||
         (STD_FUNCTIONS.lookup(expr.functionName) === undefined &&
           STD_FUNCTIONS.resolveConversion(expr.functionName) === undefined)
@@ -377,6 +389,11 @@ function foldLiteralValue(
 }
 
 const STD_FUNCTIONS = new StdFunctionRegistry();
+
+/** `ADR(g)`: its operand is a variable, which no value or bare name stands for in a consumer. */
+function takesAddress(call: FunctionCallExpression): boolean {
+  return /^(ADR|BITADR)$/i.test(call.functionName);
+}
 
 /**
  * An LTIME constant expression, also through the library's own LTIME

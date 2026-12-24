@@ -15287,7 +15287,11 @@ export class CodeGenerator {
     while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
     return this.returnsReference(inner)
       ? this.refTarget(`(${code})`, this.callResultName(inner), inner)
-      : code;
+      : inner.kind === "VariableExpression" &&
+          /^this->(\w+::)*get_\w+\(\)$/.test(code) &&
+          this.ownPropertyIsReference(inner.name)
+        ? this.refTarget(code, inner.name, inner)
+        : this.referencePropertyTarget(inner, code);
   }
 
   /** The call written in a reference call-result fault (`FR()`, `GetParam()`). */
