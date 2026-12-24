@@ -151,6 +151,8 @@ class Folder {
   private readonly evaluating = new Set<string>();
   /** The fields of the STRUCT being folded: a bare name naming one is no global. */
   shadowed: ReadonlySet<string> = new Set();
+  /** Whether a path with members or elements can be read on the field it starts with. */
+  readsField: (expr: VariableExpression) => boolean = () => true;
   /** The names of the field whose default is folded: `K : INT := K` reads the global K. */
   own: ReadonlySet<string> = new Set();
   /** Leave a constant whose value is a structure or an array by its name. */
@@ -392,6 +394,7 @@ class Folder {
         }
         // Named in the STRUCT, it would be the field
         if (
+          !this.globals.fieldsFirst &&
           expr.globalDot === undefined &&
           !this.own.has(expr.name.toUpperCase()) &&
           this.shadowed.has(expr.name.toUpperCase()) &&
@@ -486,6 +489,11 @@ class Folder {
             } else {
               return this.constantAccess(root, expr, field);
             }
+          } else if (
+            this.globals.constants.has(root) ||
+            this.globals.libraryConstants.has(root)
+          ) {
+            this.refuseHiddenConstant(expr, field);
           }
           return expr;
         }
@@ -631,6 +639,20 @@ class Folder {
       value: set,
       rawValue: set ? "TRUE" : "FALSE",
     };
+  }
+
+  /** Refuse `CP[1]` where the field CP, which has no element, hides a constant CP. */
+  private refuseHiddenConstant(expr: VariableExpression, field: string): void {
+    if (this.readsField(expr)) return;
+    this.errors.push({
+      message: `The default of STRUCT field '${field}' reads a member or element of the field '${expr.name}'; write '.${expr.name}' for the global constant`,
+      line: expr.sourceSpan.startLine,
+      column: expr.sourceSpan.startCol,
+      severity: "error",
+      ...(expr.sourceSpan.file !== undefined
+        ? { file: expr.sourceSpan.file }
+        : {}),
+    });
   }
 
   /** A source constant read through a member or element: its value, or refused when it has none. */
@@ -970,6 +992,7 @@ export function foldStructFieldDefaults(
     // A default may name another field of the STRUCT (own or inherited,
     // including a library base): that is no global.
     const fields = new Set<string>();
+    const fieldTypes = new Map<string, FieldType>();
     const seenTypes = new Set<string>();
     let currentName: string | undefined = type.name.toUpperCase();
     while (currentName !== undefined && !seenTypes.has(currentName)) {
@@ -978,7 +1001,10 @@ export function foldStructFieldDefaults(
       if (current !== undefined) {
         if (current.definition.kind === "StructDefinition") {
           for (const f of current.definition.fields) {
-            for (const n of f.names) fields.add(n.toUpperCase());
+            for (const n of f.names) {
+              fields.add(n.toUpperCase());
+              fieldTypes.set(n.toUpperCase(), f.type);
+            }
           }
         }
         currentName = current.extends?.name.toUpperCase();
@@ -989,13 +1015,46 @@ export function foldStructFieldDefaults(
         library !== undefined &&
         (library.kind === "struct" || library.kind === "union")
       ) {
-        for (const f of library.fields ?? []) fields.add(f.name.toUpperCase());
+        for (const f of library.fields ?? []) {
+          fields.add(f.name.toUpperCase());
+          fieldTypes.set(f.name.toUpperCase(), { ...f, name: f.type });
+        }
         currentName = library.extends?.toUpperCase();
         continue;
       }
       currentName = undefined;
     }
     folder.shadowed = fields;
+    folder.readsField = (expr): boolean => {
+      const type = fieldTypes.get(expr.name.toUpperCase());
+      const member =
+        expr.accessChain !== undefined
+          ? expr.accessChain[0]?.kind === "field"
+          : expr.subscripts.length === 0;
+      if (
+        type === undefined ||
+        expr.isDereference ||
+        (type.referenceKind ?? "none") !== "none" ||
+        (member && /^\d+$/.test(expr.fieldAccess[0] ?? ""))
+      ) {
+        return true;
+      }
+      const name = member ? expr.fieldAccess[0] : undefined;
+      const base = aliasBaseOf(unit, type.name);
+      // A block's members are checked where the default is typed
+      if (
+        ELEMENTARY_TYPES[base] === undefined &&
+        typeNamed(unit, base) === undefined &&
+        !libraryTypes.has(base) &&
+        type.elementTypeName === undefined
+      ) {
+        return true;
+      }
+      return (
+        (!member && /^W?STRING$/.test(base)) ||
+        partType(type, name, unit, libraryTypes) !== undefined
+      );
+    };
     const order = new FieldOrder(type, unit, globals, folder, (name) =>
       libraryTypes.has(name),
     );

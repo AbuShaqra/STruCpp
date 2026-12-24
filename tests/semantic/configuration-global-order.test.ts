@@ -73,7 +73,9 @@ describe("CONFIGURATION and RESOURCE globals", () => {
         expect(result.headerCode.indexOf("GlobalVar<IEC_INT> B{")).toBeLessThan(
           result.headerCode.indexOf("GlobalVar<IEC_INT> R{"),
         );
-        expect(result.headerCode).toContain("R{B.value + 1}");
+        expect(result.headerCode).toContain(
+          "R{strucpp::iec_add<DINT_t>({B.value, 1})}",
+        );
       });
 
       it("reports a cycle", () => {

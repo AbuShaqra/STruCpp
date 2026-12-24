@@ -4727,10 +4727,16 @@ export class TypeChecker {
       );
     }
     // The other fields of a STRUCT, inherited ones too, hide global variables in
-    // a field's default, but no constant
+    // a field's default, and constants with the feature sibling_field_defaults
+    const fieldsFirst = hasFeature(
+      this.features,
+      FEATURES.sibling_field_defaults,
+    );
     const hides = (name: string): boolean => {
       const sym = this.symbolTables.globalScope.lookup(name);
-      return !isConstantSymbol(sym) && sym?.kind !== "enumValue";
+      return (
+        (fieldsFirst || !isConstantSymbol(sym)) && sym?.kind !== "enumValue"
+      );
     };
     for (const { definition } of ast.types) {
       if (definition.kind !== "StructDefinition") continue;
@@ -4755,14 +4761,30 @@ export class TypeChecker {
         if (value === undefined || value.kind === "LiteralExpression") continue;
         const own = new Set(field.names.map((n) => n.toUpperCase()));
         let namesOwn = false;
+        // `E.e1` names the enumeration E, also beside a field E
+        const enumerations = new Set<string>();
         walkAST(value, (node) => {
-          namesOwn ||=
-            node.kind === "VariableExpression" &&
-            own.has((node as VariableExpression).name.toUpperCase());
+          if (node.kind !== "VariableExpression") return;
+          const { name, fieldAccess } = node as VariableExpression;
+          const upper = name.toUpperCase();
+          namesOwn ||= own.has(upper);
+          if (fieldAccess.length === 1 && this.isEnumerationTypeName(upper)) {
+            enumerations.add(upper);
+          }
         });
-        const scope = namesOwn
-          ? scopeOf(fields.filter((f) => f !== field))
-          : (all ??= scopeOf(fields));
+        const scope =
+          namesOwn || enumerations.size > 0
+            ? scopeOf(
+                fields
+                  .filter((f) => f !== field)
+                  .map((f) => ({
+                    ...f,
+                    names: f.names.filter(
+                      (n) => !enumerations.has(n.toUpperCase()),
+                    ),
+                  })),
+              )
+            : (all ??= scopeOf(fields));
         inScope(scope, () => visit(field, undefined));
       }
     }
@@ -19849,7 +19871,12 @@ export class TypeChecker {
           try {
             // A VAR_GLOBAL CONSTANT is a constant here, as in a POU's scope
             const alias = this.aliasBase(decl.type.name);
+            const single =
+              this.elementaryTypes[alias.toUpperCase()] !== undefined &&
+              decl.type.arrayDimensions === undefined &&
+              (decl.type.referenceKind ?? "none") === "none";
             const type =
+              single ||
               this.isStructType(alias) ||
               this.isLibraryStructType(alias) ||
               this.isUnionType(alias)
