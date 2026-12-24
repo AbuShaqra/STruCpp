@@ -333,3 +333,73 @@ END_PROGRAM
     ]);
   });
 });
+
+describe("a structure or a list for a single value", () => {
+  const structure = (what: string): string =>
+    `(name := value, ...) initialises a STRUCT or FUNCTION_BLOCK, not ${what}`;
+  const LIST = "Cannot assign an array to a single value";
+  const TYPES = `TYPE E1 : (e0, e1); SR : INT(0..5); AL : INT; S1 : STRUCT f : INT; END_STRUCT; END_TYPE
+INTERFACE IQ END_INTERFACE
+FUNCTION_BLOCK G VAR_INPUT i : INT; END_VAR END_FUNCTION_BLOCK
+`;
+  const main = (declaration: string): string =>
+    `${TYPES}PROGRAM Main VAR ${declaration} END_VAR END_PROGRAM\n`;
+
+  it.each([
+    ["INT", "INT"],
+    ["AL", "INT"],
+    ["STRING", "STRING"],
+    ["TIME", "TIME"],
+    ["E1", "E1"],
+    ["SR", "SR"],
+  ])("is refused for %s", (type, shown) => {
+    const message = structure(`a value of type '${shown}'`);
+    expect(refused(main(`x : ${type} := (a := 1);`))).toEqual([message]);
+    expect(refused(main(`x : ARRAY[0..1] OF ${type} := [(a := 1)];`))).toEqual([
+      message,
+    ]);
+    expect(refused(main(`x : ${type} := [1];`))).toEqual([LIST]);
+  });
+
+  it("is refused for an interface and a POINTER TO", () => {
+    expect(refused(main("x : IQ := (a := 1); y : IQ := [1];"))).toEqual([
+      structure("a variable of INTERFACE 'IQ'"),
+      LIST,
+    ]);
+    expect(
+      errorsOf(
+        main("x : POINTER TO INT := (a := 1); y : POINTER TO INT := [1];"),
+      ),
+    ).toEqual([structure("a POINTER TO"), LIST]);
+  });
+
+  it("is refused in members, inputs, TYPE defaults, locals and globals", () => {
+    const INT = structure("a value of type 'INT'");
+    expect(refused(main("x : S1 := (f := (a := 1));"))).toEqual([INT]);
+    expect(refused(main("x : S1 := (f := [1, 2]);"))).toEqual([LIST]);
+    expect(refused(main("x : G := (i := (a := 1));"))).toEqual([INT]);
+    expect(refused(main("x : ARRAY[0..1] OF INT := [2((a := 1))];"))).toEqual([
+      INT,
+    ]);
+    const used = "PROGRAM Main VAR x : T; i : INT; END_VAR END_PROGRAM\n";
+    expect(refused(`TYPE T : INT := (a := 1); END_TYPE ${used}`)).toEqual([
+      INT,
+    ]);
+    expect(
+      refused(
+        `TYPE T : STRUCT f : INT := (a := 1); g : INT := [4]; END_STRUCT; END_TYPE ${used}`,
+      ),
+    ).toEqual([LIST, INT]);
+    expect(
+      errorsOf(
+        `VAR_GLOBAL g : INT := [4]; END_VAR FUNCTION F : INT VAR x : INT := (a := 1); END_VAR END_FUNCTION ${main("i : INT;")}`,
+      ).sort(),
+    ).toEqual([INT, LIST].sort());
+  });
+
+  it("one list too many keeps its own message", () => {
+    expect(refused(main("x : ARRAY[0..1] OF INT := [[1], [2]];"))).toEqual([
+      expect.stringContaining("is nested 2 levels deep"),
+    ]);
+  });
+});

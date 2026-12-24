@@ -4000,7 +4000,9 @@ export class TypeChecker {
       !block &&
       (this.isStructType(base) || this.isLibraryStructType(base));
     const union = !array && !struct && this.isLibraryUnion(base);
-    if (!array && !block && !struct && !union) return false;
+    if (!array && !block && !struct && !union) {
+      return this.refuseUnfitSingle(base, value);
+    }
     const inner = unparenthesized(value);
     let message: string | undefined;
     if (
@@ -4032,6 +4034,63 @@ export class TypeChecker {
       }
     }
     if (message === undefined) return false;
+    const span = value.sourceSpan;
+    this.addError(message, span.startLine, span.startCol, span.file);
+    return true;
+  }
+
+  /** A list or a structure given for the elementary or enumeration type `base`. True when it was refused. */
+  private refuseUnfitSingle(base: string, value: Expression): boolean {
+    const name = canonicalElementaryName(this.aliasBase(base));
+    return (
+      (this.elementaryTypes[name] !== undefined ||
+        this.isEnumerationTypeName(name) ||
+        typeNamed(this.ast, name)?.definition.kind === "SubrangeDefinition") &&
+      this.refuseCompositeFor(`a value of type '${name}'`, value)
+    );
+  }
+
+  /** A list or a structure given for an interface or a POINTER TO; a REF_TO or REFERENCE TO has its own messages. */
+  private refuseUnfitReference(
+    type: AccessType,
+    value: Expression,
+    nested: boolean,
+    fieldDefault: boolean,
+  ): boolean {
+    const inlineArray =
+      type.arrayDimensions !== undefined &&
+      (type.referenceKind ?? "none") === "none";
+    if (inlineArray || fieldDefault) return false;
+    if (this.isInterfaceDeclType(type)) {
+      return this.refuseCompositeFor(
+        `a variable of INTERFACE '${this.aliasBase(type.name)}'`,
+        value,
+      );
+    }
+    if (nested) return false;
+    const kind =
+      this.referenceKindOfIECType(this.accessTypeToIECType(type)) ??
+      this.referenceShapeOfType(type)?.chain[0];
+    return (
+      kind === "pointer_to" && this.refuseCompositeFor("a POINTER TO", value)
+    );
+  }
+
+  /** Refuse the list or structure `value` for `what`, one single value. */
+  private refuseCompositeFor(what: string, value: Expression): boolean {
+    const inner = unparenthesized(value);
+    let message: string;
+    if (inner.kind === "StructInitializerExpression") {
+      message = `(name := value, ...) initialises a STRUCT or FUNCTION_BLOCK, not ${what}`;
+    } else if (
+      inner.kind === "ArrayLiteralExpression" &&
+      // One list too many inside an ARRAY's: validateInitializerShapes
+      value !== this.checkedListElement
+    ) {
+      message = "Cannot assign an array to a single value";
+    } else {
+      return false;
+    }
     const span = value.sourceSpan;
     this.addError(message, span.startLine, span.startCol, span.file);
     return true;
@@ -4145,6 +4204,7 @@ export class TypeChecker {
       );
     }
     if (type !== undefined) {
+      if (this.refuseUnfitReference(type, value, nested, fieldDefault)) return;
       const scope = this.initializerScope ?? this.symbolTables.globalScope;
       if (nested && this.isInterfaceDeclType(type)) {
         this.checkInterfaceInitializer(type, value, scope);
