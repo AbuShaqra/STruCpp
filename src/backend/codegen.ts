@@ -6697,6 +6697,40 @@ export class CodeGenerator {
     );
   }
 
+  /**
+   * The VAR_EXTERNALs a METHOD's body sees: its owner's, less the names the
+   * METHOD declares itself, and its own, each a local pointer to the GlobalVar.
+   * Returns what restores the owner's.
+   */
+  private enterMethodExternals(method: MethodDeclaration): () => void {
+    const { programExternals, compositeExternals } = this;
+    const restore = (): void => {
+      this.programExternals = programExternals;
+      this.compositeExternals = compositeExternals;
+    };
+    this.programExternals = new Set(programExternals);
+    this.compositeExternals = new Set(compositeExternals);
+    for (const name of method.varBlocks.flatMap((b) =>
+      b.declarations.flatMap((d) => d.names),
+    )) {
+      this.programExternals.delete(name.toUpperCase());
+      this.compositeExternals.delete(name.toUpperCase());
+    }
+    const own = this.collectFBExternals(method);
+    const ns = this.projectModel
+      ? getProjectNamespace(this.projectModel)
+      : "strucpp";
+    for (const { name, typeName, cppType } of own) {
+      const upper = name.toUpperCase();
+      this.programExternals.add(upper);
+      if (!isElementaryType(typeName)) this.compositeExternals.add(upper);
+      this.emit(
+        `    GlobalVar<${cppType}>* const ${this.externalPointer(name)} = &${ns}::${globalCppName(name)};`,
+      );
+    }
+    return restore;
+  }
+
   private generateMethodImplementationBody(
     method: MethodDeclaration,
     className: string,
@@ -6750,6 +6784,7 @@ export class CodeGenerator {
       ),
     );
 
+    const restoreExternals = this.enterMethodExternals(method);
     const outputs = this.emitLocalsAndOutputs(method.varBlocks);
     this.emitSubrangeInputChecks(method.varBlocks);
 
@@ -6757,6 +6792,7 @@ export class CodeGenerator {
     if (method.body.length > 0) {
       this.generateStatements(method.body);
     }
+    restoreExternals();
     if (outputs) this.emit("    }");
 
     // Return if method has return type

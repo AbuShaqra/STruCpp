@@ -644,6 +644,11 @@ export class ProjectModelBuilder {
   private fileScopeGlobals: Map<string, ProjectVarDeclaration> = new Map();
   /** Each FUNCTION's VAR_EXTERNAL references to CONFIGURATION globals (validated, not in the model). */
   private functionExternals: Map<string, VarExternalDeclaration[]> = new Map();
+  /** The VAR_EXTERNALs of each METHOD, with how messages name it. */
+  private methodExternals: Array<{
+    label: string;
+    externals: VarExternalDeclaration[];
+  }> = [];
   /** Globals of the loaded libraries, by upper-case name. */
   private libraryGlobals = new Map<
     string,
@@ -682,6 +687,7 @@ export class ProjectModelBuilder {
     this.programs = new Map();
     this.functions = new Map();
     this.functionExternals = new Map();
+    this.methodExternals = [];
     this.functionBlocks = new Map();
     this.configurations = [];
     this.fileScopeGlobals = collectFileScopeGlobals(ast);
@@ -765,12 +771,36 @@ export class ProjectModelBuilder {
       }
     }
 
+    this.processMethodExternals(prog);
     this.programs.set(name, {
       name: prog.name,
       varDeclarations,
       varExternal,
       hasBody: prog.body.length > 0,
     });
+  }
+
+  /** Collect the VAR_EXTERNALs the methods of a PROGRAM or FUNCTION_BLOCK declare. */
+  private processMethodExternals(
+    pou: ProgramDeclaration | FunctionBlockDeclaration,
+  ): void {
+    for (const method of pou.methods) {
+      const label = `method '${pou.name}.${method.name}'`;
+      const externals: VarExternalDeclaration[] = [];
+      for (const block of method.varBlocks) {
+        if (block.blockType !== "VAR_EXTERNAL") continue;
+        for (const decl of block.declarations) {
+          for (const varName of decl.names) {
+            this.addVarExternal(
+              externals,
+              this.convertVarExternal(varName, decl, block.isConstant === true),
+              label,
+            );
+          }
+        }
+      }
+      if (externals.length > 0) this.methodExternals.push({ label, externals });
+    }
   }
 
   /**
@@ -926,6 +956,7 @@ export class ProjectModelBuilder {
       }
     }
 
+    this.processMethodExternals(fb);
     this.functionBlocks.set(name, {
       name: fb.name,
       inputs,
@@ -1104,7 +1135,21 @@ export class ProjectModelBuilder {
     for (const resource of config.resources) {
       for (const instance of resource.programInstances) {
         const prog = this.programs.get(instance.programType.toUpperCase());
-        for (const ext of prog?.varExternal ?? []) {
+        const progAst = declarationNamed(
+          this.unit?.programs,
+          instance.programType.toUpperCase(),
+        );
+        const externals = new Map<string, { name: string }>();
+        for (const name of [
+          ...(prog?.varExternal ?? []).map((ext) => ext.name),
+          ...(progAst?.methods ?? [])
+            .flatMap((m) => m.varBlocks)
+            .filter((b) => b.blockType === "VAR_EXTERNAL")
+            .flatMap((b) => b.declarations.flatMap((d) => d.names)),
+        ]) {
+          externals.set(name.toUpperCase(), { name });
+        }
+        for (const ext of externals.values()) {
           const owner = declaredBy.get(ext.name.toUpperCase());
           if (
             owner === undefined ||
@@ -1120,12 +1165,12 @@ export class ProjectModelBuilder {
           );
         }
         // Through the function blocks the program holds
-        const progAst = declarationNamed(
-          this.unit?.programs,
-          instance.programType.toUpperCase(),
-        );
         const reported = new Set<string>();
-        for (const ext of this.externalsReachedBy(progAst?.varBlocks ?? [])) {
+        const held = [
+          ...(progAst?.varBlocks ?? []),
+          ...(progAst?.methods.flatMap((m) => m.varBlocks) ?? []),
+        ];
+        for (const ext of this.externalsReachedBy(held)) {
           const owner = declaredBy.get(ext.name.toUpperCase());
           const key = `${ext.fb}.${ext.name}`.toUpperCase();
           if (
@@ -1528,6 +1573,9 @@ export class ProjectModelBuilder {
         `function block '${fb.name}'`,
         globalVarMap,
       );
+    }
+    for (const { label, externals } of this.methodExternals) {
+      this.checkVarExternalReferences(externals, label, globalVarMap);
     }
     // A FUNCTION reaching a CONFIGURATION global through VAR_EXTERNAL (a vendor form) is built as a pointer to it too.
     for (const func of this.functions.values()) {
