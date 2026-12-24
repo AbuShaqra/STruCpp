@@ -4,7 +4,8 @@
  * Test files: a bare value an inline enumeration shares with a declared one
  * (of the sources or a library) is its target's, in assertions, mocks,
  * selections and PROPERTY stores, as in a POU. A test names a library's
- * declaration past another of its name and passes a `__SYSTEM.AnyType` value.
+ * declaration past another of its name, passes a `__SYSTEM.AnyType` value on
+ * and is warned of a BOOL given to ADVANCE_TIME.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "child_process";
@@ -362,4 +363,48 @@ END_TEST`,
       "Argument 'v' of 'MK' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT",
     ]);
   });
+});
+describe("a BOOL given to ADVANCE_TIME", () => {
+  const analyse = (
+    operand: string,
+    options: { dialect?: string; features?: string[] },
+  ): { errors: string[]; warnings: string[] } => {
+    const { symbolTables, ast } = compile(
+      "FUNCTION FT : BOOL FT := TRUE; END_FUNCTION PROGRAM Main VAR i : INT; END_VAR i := 1; END_PROGRAM",
+      { ...options, isTestBuild: true },
+    );
+    const { testFile } = parseTestFile(
+      `TEST 'a' VAR b : BOOL; i : INT; w : WORD; t : TIME; END_VAR IF b THEN ADVANCE_TIME(${operand}); END_IF; END_TEST`,
+      "t.st",
+      options,
+    );
+    const found = analyzeTestFile(testFile!, symbolTables!, ast);
+    return {
+      errors: found.errors.map((e) => e.message),
+      warnings: found.warnings.map((e) => e.message),
+    };
+  };
+  const MESSAGE =
+    "ADVANCE_TIME takes a TIME, an LTIME or a number of nanoseconds (an integer), not BOOL";
+
+  it.each([
+    ...["TRUE", "b", "FT()", "i > 1", "NOT b", "b AND TRUE", "w.0"],
+    "SEL(TRUE, b, b)",
+  ])("%s warns, and is an error under iec-3", (operand) => {
+    expect(analyse(operand, { features: FEATURES })).toEqual({
+      errors: [],
+      warnings: [MESSAGE],
+    });
+    expect(analyse(operand, { dialect: "iec-3" }).errors).toContain(MESSAGE);
+  });
+
+  it.each(["i", "i + 1", "t", "T#1ms * 2", "SEL(b, T#1ms, t)", "w"])(
+    "%s is a time or a number",
+    (operand) => {
+      expect(analyse(operand, { features: FEATURES })).toEqual({
+        errors: [],
+        warnings: [],
+      });
+    },
+  );
 });

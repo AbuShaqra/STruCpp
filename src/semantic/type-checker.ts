@@ -22756,6 +22756,11 @@ export class TypeChecker {
           return;
         case "AdvanceTimeStatement":
           this.resolveExprType(test.duration, scope);
+          this.refuseAdvanceTimeOperand(
+            test.duration,
+            scope,
+            this.strict || this.inOutErrors,
+          );
           return;
         case "MockFunctionStatement":
           this.checkMockedResult(test, scope);
