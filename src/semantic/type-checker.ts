@@ -1643,6 +1643,9 @@ export class TypeChecker {
     return { errors: [...this.errors], warnings: [...this.warnings] };
   }
 
+  /** Comparisons assertions make: `ASSERT_EQ(itf, fb)` asks which instance `itf` refers to. */
+  private readonly assertedComparisons = new WeakSet<BinaryExpression>();
+
   /** The values of an assertion: a condition, or two values compared as `=` or `<` compares them. */
   private checkAssertion(assert: AssertCall, scope: Scope): void {
     const [first, second] = assert.args;
@@ -1656,6 +1659,7 @@ export class TypeChecker {
         left: first,
         right: second,
       };
+      this.assertedComparisons.add(assert.comparison);
       this.resolveExprType(assert.comparison, scope);
       return;
     }
@@ -26742,7 +26746,10 @@ export class TypeChecker {
     const mismatch = this.interfaceMismatch(target, source);
     if (mismatch !== undefined) {
       fail(`${source}${mismatch}`);
-    } else if (this.isFbTypeName(this.aliasBase(source))) {
+    } else if (
+      this.isFbTypeName(this.aliasBase(source)) &&
+      !this.assertedComparisons.has(expr)
+    ) {
       fail(
         `an instance of ${source}; store the instance in a variable of interface ${target} and compare that`,
       );
