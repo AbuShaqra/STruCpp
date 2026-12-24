@@ -17365,7 +17365,12 @@ export class TypeChecker {
     if (this.refuseNullCompareArgument(expr, scope)) return undefined;
     this.refuseNarrowAddressArguments(expr, scope);
     this.markAddressValueArguments(expr, scope);
-    this.refuseValueViewArguments(expr, scope);
+    this.refuseValueViewArguments(
+      expr,
+      this.argumentInputs(expr, scope),
+      this.argumentBinding(expr, scope),
+      scope,
+    );
     this.warnUnboundOutputView(expr);
     if (
       addressed !== undefined &&
@@ -18041,6 +18046,7 @@ export class TypeChecker {
         expr.arguments,
         scope,
       );
+      this.refuseValueViewArguments(expr, chainInputs, chainBinding, scope);
       this.adaptCharArguments(chainInputs, expr.arguments, chainBinding);
       this.refuseEndedArguments(expr, chainBinding, scope);
       this.validateInterfaceArguments(
@@ -18138,6 +18144,16 @@ export class TypeChecker {
     this.refusePositionalOutputPropertyStores(
       methodBinding,
       expr.arguments,
+      scope,
+    );
+    this.refuseValueViewArguments(
+      expr,
+      methodInputs ??
+        (methodOwner !== undefined
+          ? (this.interfaceMethodInputs(methodOwner, expr.methodName) ??
+            this.libraryMethodInputs(methodOwner, expr.methodName))
+          : undefined),
+      methodBinding,
       scope,
     );
     this.adaptCharArguments(
@@ -21849,12 +21865,12 @@ export class TypeChecker {
    * result is no array it can refer to.
    */
   private refuseValueViewArguments(
-    expr: FunctionCallExpression,
+    expr: FunctionCallExpression | MethodCallExpression,
+    inputs: readonly CallInput[] | undefined,
+    binding: ReadonlyMap<Argument, CallParameter> | undefined,
     scope: Scope,
   ): void {
-    const inputs = this.argumentInputs(expr, scope);
     if (!inputs) return;
-    const binding = this.argumentBinding(expr, scope);
     let positional = 0;
     for (const arg of stripEnEno(expr.arguments)) {
       if (arg.isOutput) continue;
@@ -21879,6 +21895,7 @@ export class TypeChecker {
         continue;
       }
       if (value.kind === "VariableExpression") {
+        value.viewedVariable = true;
         const errors = this.errors.length;
         this.refuseArrayBinding(
           `VAR_INPUT '${input.name}'`,
@@ -21926,7 +21943,10 @@ export class TypeChecker {
         continue;
       }
       // A library's archive keeps no spelling: as the call writes the name
-      const callee = scope.lookup(expr.functionName);
+      const callee =
+        expr.kind === "FunctionCallExpression"
+          ? scope.lookup(expr.functionName)
+          : undefined;
       const shown =
         callee?.kind === "function" &&
         callee.libraryName !== undefined &&

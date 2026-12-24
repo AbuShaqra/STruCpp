@@ -1424,6 +1424,8 @@ export interface VariableExpression extends TypedNode {
   kind: "VariableExpression";
   /** Set by the type checker: the ARRAY value of a PROPERTY a VAR_INPUT ARRAY[*] views, held for the enclosing call. */
   viewedResult?: true;
+  /** Set by the type checker: given to a VAR_INPUT ARRAY[*], where the copy of a shared global is held for the call. */
+  viewedVariable?: true;
   /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type, or base STRUCT. */
   boundAs?: string;
   name: string;
