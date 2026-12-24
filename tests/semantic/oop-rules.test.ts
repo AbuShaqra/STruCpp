@@ -137,3 +137,94 @@ ${main("x : FB;")}`;
     ).toEqual([]);
   });
 });
+
+describe("wording", () => {
+  it("names a structure initializer given as an FB_init argument", () => {
+    const source = (args: string): string => `
+TYPE ST : STRUCT a : INT; b : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FA
+VAR s : ST; END_VAR
+METHOD PUBLIC FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; t : ST; END_VAR
+s := t;
+END_METHOD
+END_FUNCTION_BLOCK
+${main(`k : ST := (a := 1); x1 : FA(${args});`)}`;
+    expect(errorsOf(source("t := (a := 3, b := 4)"), TC)).toEqual([
+      "FB_init argument 't' cannot be a structure initializer '(NAME := value, ...)': pass a variable or constant of the STRUCT that has the values.",
+    ]);
+    expect(errorsOf(source("(a := 3, b := 4)"), TC)[0]).toMatch(
+      /^(An FB_init argument|FB_init argument 't') cannot be a structure/,
+    );
+    expect(errorsOf(source("t := k"), TC)).toEqual([]);
+  });
+
+  const PROP = `
+TYPE ST : STRUCT a : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FA
+VAR v : INT := 7; w : ST; END_VAR
+PROPERTY PUBLIC P : INT
+GET
+P := v;
+END_GET
+SET
+v := P;
+END_SET
+END_PROPERTY
+PROPERTY PUBLIC Q : ST
+GET
+Q := w;
+END_GET
+END_PROPERTY
+METHOD PUBLIC M : INT
+M := F(P);
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_IN_OUT i : INT; END_VAR
+i := i + 1;
+END_FUNCTION
+FUNCTION_BLOCK FC
+VAR_IN_OUT i : INT; END_VAR
+END_FUNCTION_BLOCK
+`;
+  const value =
+    "VAR_IN_OUT 'i' must be bound to a variable, not the value of PROPERTY 'P': its getter returns a copy";
+  it("names the VAR_IN_OUT a PROPERTY is given to", () => {
+    expect(errorsOf(PROP + main("y : FA; r : INT;", "r := F(y.P);"))).toEqual([
+      value,
+      value,
+    ]);
+    expect(errorsOf(PROP + main("y : FA; c : FC;", "c(i := y.P);"))).toEqual([
+      value,
+      value,
+    ]);
+    expect(errorsOf(PROP + main("y : FA; r : INT;", "r := F(y.Q.a);"))).toEqual(
+      [
+        "VAR_IN_OUT 'i' must be bound to a variable, not a member of the value of PROPERTY 'Q': its getter returns a copy",
+        value,
+      ],
+    );
+  });
+
+  it.each(ALL)("spells SUPER as written (%s)", (_name, options) => {
+    const source = (call: string): string => `
+FUNCTION_BLOCK ABSTRACT FA
+METHOD PUBLIC ABSTRACT M : INT
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FA
+METHOD PUBLIC OVERRIDE M : INT
+M := ${call};
+END_METHOD
+END_FUNCTION_BLOCK
+${main("y : FB;")}`;
+    expect(errorsOf(source("SUPER.M()"), options)).toEqual([
+      "SUPER.M has nothing to run: 'M' is ABSTRACT in 'FA'",
+    ]);
+    if (options === IEC) return;
+    expect(errorsOf(source("SUPER^.M()"), options)).toEqual([
+      "SUPER^.M has nothing to run: 'M' is ABSTRACT in 'FA'",
+    ]);
+  });
+});

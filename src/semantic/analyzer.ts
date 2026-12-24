@@ -4721,10 +4721,22 @@ export class SemanticAnalyzer {
     // Identity set rather than a node-kind test: only the initializer's own root
     // is legal, and pruning there covers everything beneath it.
     const declarationInitializers = new Set<Expression>();
+    const initArguments = new Map<Expression, string>();
     walkRoots(roots, (node) => {
       if (node.kind === "VarDeclaration") {
         const decl = node as VarDeclaration;
         if (decl.initialValue) declarationInitializers.add(decl.initialValue);
+        for (const arg of decl.fbInitArguments ?? []) {
+          const what =
+            arg.name === undefined
+              ? "An FB_init argument"
+              : `FB_init argument '${arg.name}'`;
+          walkAST(arg.value, (inner) => {
+            if (inner.kind === "StructInitializerExpression") {
+              initArguments.set(inner as Expression, what);
+            }
+          });
+        }
       } else if (node.kind === "TypeDeclaration") {
         const type = node as TypeDeclaration;
         if (type.defaultValue) declarationInitializers.add(type.defaultValue);
@@ -4735,10 +4747,14 @@ export class SemanticAnalyzer {
       if (declarationInitializers.has(node as Expression)) return false;
       if (node.kind !== "StructInitializerExpression") return;
       const span = node.sourceSpan;
+      const argument = initArguments.get(node as Expression);
       this.addError(
-        "A structure initializer '(NAME := value, ...)' is only valid as a " +
-          "variable's initial value in a declaration, not inside a statement. " +
-          "Assign the elements individually instead.",
+        argument !== undefined
+          ? `${argument} cannot be a structure initializer '(NAME := value, ...)': ` +
+              "pass a variable or constant of the STRUCT that has the values."
+          : "A structure initializer '(NAME := value, ...)' is only valid as a " +
+              "variable's initial value in a declaration, not inside a statement. " +
+              "Assign the elements individually instead.",
         span.startLine,
         span.startCol,
         span.file,
@@ -6334,6 +6350,7 @@ export class SemanticAnalyzer {
     const check = (
       name: string | undefined,
       span: SourceSpan,
+      caret: boolean,
       accessor: "getter" | "setter" = "getter",
     ): void => {
       const upper = name?.toUpperCase();
@@ -6350,7 +6367,7 @@ export class SemanticAnalyzer {
         }
         if (member.isAbstract === true) {
           this.addError(
-            `SUPER^.${member.name} has nothing to run: '${member.name}' is ABSTRACT in '${base.name}'`,
+            `SUPER${caret ? "^" : ""}.${member.name} has nothing to run: '${member.name}' is ABSTRACT in '${base.name}'`,
             span.startLine,
             span.startCol,
             span.file,
@@ -6373,7 +6390,7 @@ export class SemanticAnalyzer {
         const call = node as FunctionCallExpression;
         const [self, name, ...rest] = call.functionName.split(".");
         if (self?.toUpperCase() === "SUPER" && rest.length === 0) {
-          check(name, call.sourceSpan);
+          check(name, call.sourceSpan, call.bareCaret === true);
         }
       } else if (node.kind === "MethodCallExpression") {
         const call = node as MethodCallExpression;
@@ -6383,7 +6400,7 @@ export class SemanticAnalyzer {
           object.name.toUpperCase() === "SUPER" &&
           object.fieldAccess.length === 0
         ) {
-          check(call.methodName, call.sourceSpan);
+          check(call.methodName, call.sourceSpan, object.bareCaret === true);
         }
       } else if (node.kind === "VariableExpression") {
         const read = node as VariableExpression;
@@ -6391,6 +6408,7 @@ export class SemanticAnalyzer {
           check(
             read.fieldAccess[0],
             read.sourceSpan,
+            read.bareCaret === true,
             stored.has(read) ? "setter" : "getter",
           );
         }
