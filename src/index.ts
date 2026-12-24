@@ -3903,6 +3903,7 @@ function compileOnce(
         md5: pipeline.mergedOptions.md5 ?? "",
         stringDefaultLength: pipeline.stringDefaultLength,
         primaryFile: pipeline.mergedOptions.fileName ?? "main.st",
+        libraryGlobals: codeResult.retainedLibraryGlobals ?? [],
         ...(pipeline.mergedOptions.globalConstants !== undefined
           ? { globalConstants: pipeline.mergedOptions.globalConstants }
           : {}),

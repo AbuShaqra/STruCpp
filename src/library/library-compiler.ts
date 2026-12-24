@@ -81,6 +81,7 @@ import {
   memberFunctionNamesByFB,
   typeShadowingMemberNames,
   userDefinedTypeNames,
+  methodVariablesOf,
 } from "../backend/member-mangling.js";
 import {
   nativeLanguageFor,
@@ -1176,6 +1177,19 @@ function serializeTemps(fb: FunctionBlockDeclaration): {
   return temps.length > 0 ? { temps } : {};
 }
 
+/** The VAR_INST variables of `fb`'s methods, which each instance holds. */
+function serializeMethodVariables(fb: FunctionBlockDeclaration): {
+  methodVariables?: LibraryVarType[];
+} {
+  const methodVariables = methodVariablesOf(fb)
+    .filter(({ block }) => !block.isNonRetain)
+    .map(({ key, cppName, decl }) => ({
+      ...serializeVarType(key, decl.type),
+      cppName,
+    }));
+  return methodVariables.length > 0 ? { methodVariables } : {};
+}
+
 /** A method of a library FB for the manifest: its signature, no body, and its C++ name when another. */
 function serializeMethod(
   method: MethodDeclaration,
@@ -1591,6 +1605,7 @@ function buildLibraryManifest(
                   // state that makes them mean anything.
                   properties: fb.properties.map(serializeProperty),
                   ...serializeTemps(fb),
+                  ...serializeMethodVariables(fb),
                   ...fbInitFields(input.result.fbInitBlocks, fb.name),
                   ...(fb.isFinal ? { isFinal: true as const } : {}),
                   ...(fb.isAbstract ? { isAbstract: true as const } : {}),
@@ -1997,6 +2012,9 @@ function buildLibraryManifest(
                     }
                   : {}),
                 ...(block.isConstant ? { constant: true } : {}),
+                ...(block.isRetain && !block.isConstant
+                  ? { retain: true as const }
+                  : {}),
                 ...(value !== undefined ? { value } : {}),
                 ...(input.result.fbInitGlobals?.has(name.toUpperCase()) === true
                   ? { fbInit: true as const }

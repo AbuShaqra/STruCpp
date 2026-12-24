@@ -150,7 +150,11 @@ import {
   libraryFunctionDeclaration,
   libraryMethodDeclarations,
 } from "../library/library-methods.js";
-import { buildLibraryTypeDefinition } from "../library/library-loader.js";
+import type { RetainedLibraryGlobal } from "./debug-table-gen.js";
+import {
+  buildLibraryTypeDefinition,
+  libraryGlobalType,
+} from "../library/library-loader.js";
 import {
   headerSubrangeBoundTexts,
   headerSubrangeLow,
@@ -192,6 +196,7 @@ import {
   collisionsIn,
   needsMemberMangling,
   typeShadowingMemberNames,
+  varInstMemberName,
 } from "./member-mangling.js";
 import { globalCppName, globalIsRenamed } from "./global-naming.js";
 import {
@@ -966,6 +971,9 @@ export interface CodeGenResult {
 
   /** With emitChunkMarkers: libraries whose synthesized global FB_init chunk was emitted, in order. */
   libraryGlobalsFbInitLibraries?: string[];
+
+  /** The RETAIN globals of the libraries this program emits, for its retain table. */
+  retainedLibraryGlobals?: RetainedLibraryGlobal[];
 
   /** Warnings emitted during code generation */
   warnings: Array<{
@@ -4141,6 +4149,17 @@ export class CodeGenerator {
             ],
           }
         : {}),
+      retainedLibraryGlobals: this.libraryEmissions.flatMap(
+        ({ archive: { manifest }, reachable }) =>
+          (manifest.globals ?? [])
+            .filter((g) => g.retain === true && reachable.has(g.name))
+            .map((g) => ({
+              library: manifest.name,
+              name: g.name,
+              cppName: g.cppName ?? g.name,
+              type: libraryGlobalType(g, manifest.stringDefaultLength),
+            })),
+      ),
       cppFiles,
       // Legacy concatenation — preserves the historical single-blob
       // shape for callers (CLI single-file output, library compiler,
@@ -6481,7 +6500,7 @@ export class CodeGenerator {
       for (const { name: upper } of ordered) {
         const { name, decl } = byName.get(upper)!;
         const cppType = this.mapTypeRefToCpp(decl.type);
-        const mangledName = `__${method.name}__${name}`;
+        const mangledName = varInstMemberName(method.name, name);
         const value = decl.initialValue
           ? this.generateInitializer(
               decl.initialValue,
@@ -6518,7 +6537,7 @@ export class CodeGenerator {
         for (const name of decl.names) {
           this.varInstMangledNames.set(
             name.toUpperCase(),
-            `__${method.name}__${name}`,
+            varInstMemberName(method.name, name),
           );
         }
       }
@@ -7495,7 +7514,7 @@ export class CodeGenerator {
       this.nameVarInst(method);
       for (const decl of declared) {
         for (const name of decl.names) {
-          const member = `__${method.name}__${name}`;
+          const member = varInstMemberName(method.name, name);
           for (const line of this.fbInitInstanceLines(decl, member)) {
             this.emit(`    ${line}`);
           }

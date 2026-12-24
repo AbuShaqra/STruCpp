@@ -309,6 +309,13 @@ export interface LibraryFBEntry {
    */
   locals?: LibraryVarType[];
   /**
+   * The VAR_INST variables of the block's methods, as `METHOD.VARIABLE` with
+   * the C++ member as `cppName`: state of the instance, which a RETAINed one
+   * retains. Those of a NON_RETAIN block are left out. Absent without any and
+   * in older archives.
+   */
+  methodVariables?: LibraryVarType[];
+  /**
    * The block's own methods (ACTIONs included). Present, possibly empty, on
    * an archive that lists methods: a consumer then binds named arguments and
    * fills omitted inputs of `inst.M(...)` from it. Absent on an older archive,
@@ -532,6 +539,8 @@ export interface LibraryGlobalEntry {
    * in older archives and for any other global.
    */
   value?: number;
+  /** True for a RETAIN global: a consumer lists it in its retain table. Absent in older archives. */
+  retain?: true;
   /**
    * The library's global FB_init function (chunk `__FB_INIT_GLOBALS_<LIB>`)
    * runs its FB_init work (the library was compiled with the feature
