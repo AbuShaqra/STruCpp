@@ -486,7 +486,7 @@ const METHOD_CASES: Case[] = [
     vars: `f : Ft${i}; r : INT;`,
     body: "f(); r := f.o;",
     want: { r: 41 },
-    sets: VENDOR_SETS,
+    sets: body.includes("THIS") ? ["TwinCAT"] : VENDOR_SETS,
   })),
 ];
 
@@ -569,6 +569,8 @@ const CASES: Case[] = [
   ...LITERAL_CASES,
   ...NUMBER_CASES,
   ...INSTANCE_CASES,
+  ...METHOD_CASES,
+  ...FORMAL_CASES,
 ];
 
 /** The declarations and one PROGRAM for each of `cases`. */
@@ -709,6 +711,39 @@ describe("an instance changed after it was loaded", () => {
   ])("%j is accepted", (body) => {
     for (const options of Object.values(SETS)) {
       expect(run(VARS, body, options)).toEqual([]);
+    }
+  });
+});
+
+describe("the callee of an instruction", () => {
+  it.each([
+    [
+      "LD 3\nf[1 2].M",
+      "2:5 Unexpected '2' in the operand of f[1 2].M: an IL instruction has one operand and a line of its own",
+    ],
+    ["LD 3\nf[1]", "2:1 Unexpected IL syntax: f[1]"],
+    [
+      "LD 3\nf[1].M(4)\nST i",
+      "2:1 'f[1].M(...)' names each input ('IN := value'); by position the accumulator is the first input and the others follow without parentheses: 'f[1].M value'",
+    ],
+    ["LD 3\nADD(IN1 := zz, IN2 := 4)\nST i", "2:12 Undeclared variable 'zz'"],
+  ])("%j", (body, message) => {
+    for (const options of Object.values(SETS)) {
+      expect(
+        errorsOf("f : ARRAY[0..1] OF Fm; i : INT;", body, options),
+      ).toEqual([message]);
+    }
+  });
+
+  it("an ST call by a path stays ST", () => {
+    for (const options of Object.values(SETS)) {
+      expect(
+        errorsOf(
+          "f : ARRAY[0..1] OF Fm; i : INT;",
+          "f[1].M(\nx := 4\n);\ni := f[1].M(x := 4);",
+          options,
+        ),
+      ).toEqual([]);
     }
   });
 });

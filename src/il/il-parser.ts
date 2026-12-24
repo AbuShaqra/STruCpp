@@ -17,6 +17,7 @@ import type {
 } from "./il-types.js";
 import { IL_OPERATORS } from "./il-types.js";
 import {
+  calleeLength,
   closingParen,
   commentLineEnds,
   isILBody,
@@ -75,9 +76,24 @@ const CALLS: ReadonlySet<ILOperator> = new Set<ILOperator>([
   "CALCN",
 ]);
 
-/** An IL operator, a function (`F`, `NS.F`) or a method (`fb.M`). */
-const OPERATOR_TOKEN =
-  /^(ST\?(?=$|[\s(])|&N(?=$|[\s(])|&|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?=$|[\s(]))/i;
+/** An operator with a sign in it. */
+const SIGN_TOKEN = /^(?:ST\?(?=$|[\s(])|&N(?=$|[\s(])|&)/i;
+
+/** The operator, function or method `line` starts with; undefined for none. */
+function operatorToken(line: string): string | undefined {
+  const sign = SIGN_TOKEN.exec(line)?.[0];
+  if (sign !== undefined) return sign;
+  const length = calleeLength(line);
+  return length > 0 && /^(?:$|[\s(])/.test(line.slice(length))
+    ? line.slice(0, length)
+    : undefined;
+}
+
+/** The operators whose name is a standard function's too. */
+const FUNCTION_NAMES: ReadonlySet<string> = new Set([
+  ...["AND", "OR", "XOR", "NOT", "ADD", "SUB", "MUL", "DIV", "MOD"],
+  ...["EQ", "NE", "GT", "GE", "LT", "LE"],
+]);
 
 /** The operators written as signs. */
 const SIGNS: ReadonlyMap<string, ILOperator> = new Map([
@@ -314,6 +330,13 @@ function commentLines(text: string): Set<number> {
   );
 }
 
+/** Whether one of the arguments in `text` is named: `x := v`, `q => v`. */
+function namesArguments(text: string): boolean {
+  return splitCallParams(text).some((p) =>
+    /^\s*(?:NOT\s+)?\w+\s*(?::=|=>)/i.test(p.text),
+  );
+}
+
 /** Whether a `(` of `text` is not closed in it (`open`) or a `)` closes none (`close`). */
 function unbalanced(text: string): "open" | "close" | undefined {
   const at = text.search(/\S/);
@@ -457,10 +480,24 @@ export function parseILBody(
     }
     const { line: sourceLine } = placeOf(offsetOf(line));
 
-    const tokenMatch = OPERATOR_TOKEN.exec(line);
-    const token = tokenMatch?.[1] ?? "";
+    const found = operatorToken(line);
+    const token = found ?? "";
+    let rest = line.substring(token.length).trim();
+    /** The call whose `(` starts `text`, the end part of the line. */
+    const callAt = (text: string): CallText | undefined => {
+      const { line, column } = placeOf(offsetOf(text));
+      return body.call(line - startLine, column - 1);
+    };
     const sign = SIGNS.get(token.toUpperCase());
-    const known = sign !== undefined || IL_OPERATORS.has(token.toUpperCase());
+    const known =
+      sign !== undefined ||
+      (IL_OPERATORS.has(token.toUpperCase()) &&
+        // `ADD(IN1 := a, IN2 := b)` is the call of the function ADD
+        !(
+          FUNCTION_NAMES.has(token.toUpperCase()) &&
+          rest.startsWith("(") &&
+          namesArguments(callAt(rest)?.inner ?? "")
+        ));
 
     // The operand of `AND(` on the line below it
     if (opened !== undefined && !labelMatch && !known) {
@@ -486,7 +523,7 @@ export function parseILBody(
     }
     opened = undefined;
 
-    if (tokenMatch === null) {
+    if (found === undefined) {
       errorAt(`Unexpected IL syntax: ${line}`);
       continue;
     }
@@ -510,13 +547,6 @@ export function parseILBody(
     }
     // Kept also after an error, so that the labels stay where they are
     instructions.push(instr);
-
-    let rest = line.substring(token.length).trim();
-    /** The call whose `(` starts `text`, the end part of the line. */
-    const callAt = (text: string): CallText | undefined => {
-      const { line, column } = placeOf(offsetOf(text));
-      return body.call(line - startLine, column - 1);
-    };
 
     if (CALLS.has(operator)) {
       const open = instanceEnd(rest);
@@ -552,6 +582,12 @@ export function parseILBody(
     }
 
     if (operator === "FUNC_CALL") {
+      if (
+        /[[^]/.test(token) &&
+        !isOperand(token, token, "instance", offsetOf(line))
+      ) {
+        continue;
+      }
       instr.functionName = token;
       const from = offsetOf(rest);
       let at: PositionAt = (offset) => placeOf(from + offset);
