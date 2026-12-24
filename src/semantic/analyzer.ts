@@ -2280,6 +2280,7 @@ export class SemanticAnalyzer {
     ifaceDecls: Map<string, InterfaceDeclaration>,
   ): void {
     if (!hasFeature(this.features, FEATURES.property) || !fb.implements) return;
+    const refusedAccess = new Set<string>();
     // Own properties, then each base FB's (nearest wins)
     const provided = new Map<string, PropertyDeclaration>();
     const seen = new Set<string>();
@@ -2320,6 +2321,26 @@ export class SemanticAnalyzer {
         // An unnamed property prototype is refused by the parser already.
         if (req.name === "") continue;
         const property = provided.get(key);
+        if (
+          property !== undefined &&
+          (property.visibility === "PRIVATE" ||
+            property.visibility === "PROTECTED")
+        ) {
+          if (refusedAccess.has(key)) continue;
+          refusedAccess.add(key);
+          const at = fb.properties.includes(property)
+            ? property.sourceSpan
+            : fb.sourceSpan;
+          this.addError(
+            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but its property '${property.name}' is ${property.visibility}, an interface's is PUBLIC`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+          continue;
+        }
+        // An ABSTRACT block may leave the rest to a derived one
+        if (fb.isAbstract) continue;
         if (!property) {
           if (unrecorded) continue;
           this.addError(
@@ -6167,8 +6188,10 @@ export class SemanticAnalyzer {
       }
 
       // IMPLEMENTS contract validation: check all interface methods are provided
-      if (fb.implements && !fb.isAbstract) {
+      if (fb.implements) {
         this.validateImplementedProperties(fb, fbMap, ifaceDecls);
+      }
+      if (fb.implements && !fb.isAbstract) {
         // A lowered ACTION (fromAction) never implements an interface method.
         const fbMethodNames = new Set<string>();
         for (const m of fb.methods) {
