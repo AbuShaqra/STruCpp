@@ -127,6 +127,51 @@ END_PROGRAM
 `,
     expected: "79 3 791232 468 458",
   },
+  {
+    name: "a FOR end of 2**63 and above",
+    shared: `FUNCTION F : INT
+VAR u : ULINT; n : INT; END_VAR
+FOR u := 0 TO 18446744073709551615 DO n := n + 1; IF n = 3 THEN EXIT; END_IF; END_FOR;
+F := n;
+END_FUNCTION
+`,
+    program: main(
+      "u : ULINT;",
+      `r[0] := F();
+FOR u := 0 TO 9223372036854775808 DO r[1] := r[1] + 1; IF r[1] = 4 THEN EXIT; END_IF; END_FOR;
+FOR u := 0 TO 9223372036854775807 + 1 DO r[2] := r[2] + 1; IF r[2] = 4 THEN EXIT; END_IF; END_FOR;
+FOR u := 9223372036854775806 TO 9223372036854775810 DO r[3] := r[3] + 1; END_FOR;
+FOR u := 18446744073709551615 TO 18446744073709551612 BY -1 DO r[4] := r[4] + 1; END_FOR;
+FOR u := 3 TO 0 BY -1 DO r[5] := r[5] + 1; IF r[5] = 4 THEN EXIT; END_IF; END_FOR;
+`,
+    ),
+    expected: "3 4 4 5 4 4",
+  },
+  {
+    name: "a FOR end of 2**63 and above for an LWORD",
+    program: main(
+      "w : LWORD;",
+      `FOR w := 0 TO 18446744073709551615 DO r[0] := r[0] + 1; IF r[0] = 4 THEN EXIT; END_IF; END_FOR;
+FOR w := 0 TO 16#8000_0000_0000_0000 DO r[1] := r[1] + 1; IF r[1] = 4 THEN EXIT; END_IF; END_FOR;`,
+    ),
+    expected: "4 4",
+    only: ["default", "TwinCAT"],
+  },
+  {
+    name: "a comparison or a logic operation as the end of a FOR",
+    program: main(
+      "i, n : INT := 1; b : BOOL; w : WORD; six : WORD := 6; three : WORD := 3;",
+      `FOR i := 0 TO n = 1 DO r[0] := r[0] + 1; END_FOR;
+FOR i := 0 TO n = 0 DO r[1] := r[1] + 1; END_FOR;
+FOR i := 1 TO n > 1 BY -1 DO r[2] := r[2] + 1; END_FOR;
+FOR i := 0 TO (n = 1) OR b DO r[3] := r[3] + 1; END_FOR;
+FOR w := 0 TO six AND three DO r[4] := r[4] + 1; END_FOR;
+FOR w := 0 TO six XOR three DO r[5] := r[5] + 1; END_FOR;
+FOR w := 0 TO six OR three BY 2 DO r[6] := r[6] + 1; END_FOR;`,
+    ),
+    expected: "2 1 2 2 3 6 4",
+    only: ["default", "TwinCAT"],
+  },
 ];
 
 describe.skipIf(!hasGpp)("Powers, loop ends and addresses (g++)", () => {

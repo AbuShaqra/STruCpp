@@ -15731,7 +15731,9 @@ export class CodeGenerator {
     const end =
       this.isAddressOperand(stmt.end) && !this.isAddressOperand(variable)
         ? `strucpp::address_bits(${endValue})`
-        : endValue;
+        : this.bindsLoosely(stmt.end)
+          ? `(${endValue})`
+          : endValue;
 
     const forLine = this.currentLine;
     // The source name: a renamed `<name>_result` is no member's name
@@ -15849,6 +15851,20 @@ export class CodeGenerator {
     return `[&]() { ${type} ${tmp} = ${value}; ${step}${store} }()`;
   }
 
+  /** Whether the C++ of `value` may be an operator that binds no tighter than `<=` and `+` do. */
+  private bindsLoosely(value: Expression): boolean {
+    if (value.kind === "FunctionCallExpression") {
+      return (
+        value.comparisonOperator !== undefined &&
+        this.bindsLoosely(value.comparisonOperator)
+      );
+    }
+    return (
+      value.kind === "BinaryExpression" &&
+      !["+", "-", "*", "/", "MOD", "**"].includes(value.operator)
+    );
+  }
+
   /** Whether `value` has a signed integer type. */
   private isSignedInteger(value: Expression): boolean {
     const type = value.enumBaseCast ?? this.inferExprType(value);
@@ -15875,7 +15891,8 @@ export class CodeGenerator {
     // A constant end from 0 up converts to an unsigned variable's type
     if (
       /^U|WORD$/.test(types[0]!) &&
-      (this.evaluateLiteralInt(end) ?? -1) >= 0
+      (exactIntegerValue(end) ?? untypedIntegerConstant(end)?.value ?? -1n) >=
+        0n
     ) {
       return false;
     }
