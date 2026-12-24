@@ -20187,6 +20187,46 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * `p : REF_TO INT := Get()`, `:= REF(x)`: the initial value of a global
+   * REF_TO is a reference to its declared type, as a value assigned to it is.
+   */
+  private validateGlobalReferenceValue(
+    decl: VarDeclaration,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    const inner = unparenthesized(value);
+    if (
+      (inner.kind === "FunctionCallExpression" ||
+        inner.kind === "MethodCallExpression") &&
+      this.addressSelectionInputs(inner, scope) === undefined &&
+      addressSource(
+        inner,
+        (name) => this.findUserFunction(name) !== undefined,
+        this.isPointerRead,
+      ) === undefined &&
+      this.comparedAddressShape(inner, scope)?.chain[0] !== "ref_to"
+    ) {
+      this.addError(
+        `A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type; assign '${decl.names[0] ?? ""}' in the body instead`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return;
+    }
+    const declared = this.referenceShapeOfType(decl.type);
+    if (declared === undefined) return;
+    this.validateReferenceValue(
+      declared.chain.length === 0
+        ? this.aliasExpandedShape(declared)
+        : declared,
+      value,
+      scope,
+    );
+  }
+
   /** Top-level and CONFIGURATION globals: a REFERENCE TO bound by a non-REF value. */
   private refuseGlobalReferenceToValues(ast: CompilationUnit): void {
     const lists: Array<{ blocks: readonly VarBlock[]; scope: Scope }> = [
@@ -20269,6 +20309,12 @@ export class TypeChecker {
             decl.initialValue.sourceSpan.startCol,
             decl.initialValue.sourceSpan.file,
           );
+        } else if (
+          shape.chain[0] === "ref_to" &&
+          decl.initialValue !== undefined &&
+          !isNullInitializer(decl.initialValue)
+        ) {
+          this.validateGlobalReferenceValue(decl, decl.initialValue, scope);
         }
         if (
           shape.chain[0] === "pointer_to" &&
@@ -30855,7 +30901,10 @@ export class TypeChecker {
         upper = canonicalElementaryName(this.aliasBase(def.baseType.name));
         continue;
       }
-      return upper;
+      // A library's subrange is recorded as an alias of its base
+      return def === undefined && this.subrangeThroughAliases(upper) === upper
+        ? canonicalElementaryName(this.aliasBase(upper))
+        : upper;
     }
     return upper;
   }
@@ -32294,8 +32343,15 @@ export class TypeChecker {
   private comparedTargetKey(
     shape: ReferenceShape,
   ): { storage: string; exact: string } | undefined {
-    if (shape.arrayKey !== undefined) {
-      return { storage: shape.arrayKey, exact: shape.arrayKey };
+    const identity =
+      shape.arrayKey ??
+      this.arrayStorageIdentityFromType({
+        name: shape.base,
+        referenceKind: "none",
+      });
+    if (identity !== undefined) {
+      const key = this.comparedArrayIdentity(identity);
+      return key === undefined ? undefined : { storage: key, exact: key };
     }
     const subrange = this.subrangeThroughAliases(shape.base);
     if (subrange !== undefined) {
@@ -32305,9 +32361,13 @@ export class TypeChecker {
       return { storage: canonical, exact: `RAW ${canonical}` };
     }
     const name = this.aliasBase(shape.base);
-    const array = this.arrayTargetKey(name);
-    if (array !== undefined) return { storage: array, exact: array };
-    if (!this.isExactlyKnownType(name)) return undefined;
+    if (
+      !this.isExactlyKnownType(name) &&
+      !this.isEnumerationTypeName(name) &&
+      !this.isLibraryStructType(name)
+    ) {
+      return undefined;
+    }
     const canonical = canonicalElementaryName(name).toUpperCase();
     // A pointer-sized integer's width is the target's
     if (XWORD_NAMES.includes(canonical)) return undefined;
@@ -32315,30 +32375,26 @@ export class TypeChecker {
   }
 
   /**
-   * `ARRAY[1..3] OF INT` for an ARRAY TYPE of this unit with literal bounds
-   * and an elementary or STRING(n) element; undefined for anything else.
+   * The storage identity of an ARRAY for comparing addresses: a subrange
+   * element is held raw, whatever its bounds. Undefined for an element whose
+   * width or length is not known here.
    */
-  private arrayTargetKey(name: string): string | undefined {
-    const upper = name.toUpperCase();
-    const def = typeNamed(this.ast, upper)?.definition;
-    if (def?.kind !== "ArrayDefinition") return undefined;
-    if (accessLevels(def.elementType).length > 0) return undefined;
-    const bounds = def.dimensions.map((d) => {
-      const lo = literalBound(d.start);
-      const hi = literalBound(d.end);
-      return lo === undefined || hi === undefined ? undefined : `${lo}..${hi}`;
-    });
-    if (bounds.some((x) => x === undefined)) return undefined;
-    const element = this.arrayElementKey(
-      def.elementType.name,
-      def.elementType.maxLength,
-    );
-    return element === undefined
-      ? undefined
-      : `ARRAY[${bounds.join(", ")}] OF ${element}`;
+  private comparedArrayIdentity(identity: string): string | undefined {
+    const at = identity.lastIndexOf(" ") + 1;
+    const element = identity.slice(at);
+    if (
+      XWORD_NAMES.includes(element) ||
+      /^W?STRING\((?!\d+\)$)/.test(element)
+    ) {
+      return undefined;
+    }
+    const subrange = this.subrangeThroughAliases(element);
+    if (subrange === undefined) return identity;
+    const base = this.subrangeBase(subrange).toUpperCase();
+    return `${identity.slice(0, at)}RAW ${base}`;
   }
 
-  /** An array element's key for {@link arrayTargetKey}; undefined when not elementary. */
+  /** An ARRAY element's elementary type; undefined when not elementary. */
   private arrayElementKey(
     name: string,
     maxLength: number | string | undefined,
@@ -32452,9 +32508,15 @@ export class TypeChecker {
       level = "ref_to";
     }
     if (operand !== undefined && level !== undefined) {
-      const arrayKey = this.inlineArrayKey(operand, scope);
-      if (arrayKey !== undefined) {
-        return { chain: [level], base: arrayKey, arrayKey };
+      const type = this.accessedType(operand, scope);
+      if (
+        type?.arrayDimensions !== undefined &&
+        (type.referenceKind ?? "none") === "none"
+      ) {
+        const keys = this.arrayStorageKeys(type);
+        return keys === undefined
+          ? undefined
+          : { chain: [level], base: keys.display, arrayKey: keys.identity };
       }
       // `ADR(THIS)` is the own instance's address, as `ADR(THIS^)` is
       if (
@@ -32506,28 +32568,6 @@ export class TypeChecker {
         (a) => a.addressInto !== undefined || this.selectsAddressBits(a),
       )
     );
-  }
-
-  /** `ARRAY[1..4] OF INT` for a variable of an inline ARRAY with literal bounds. */
-  private inlineArrayKey(e: Expression, scope: Scope): string | undefined {
-    const type = this.accessedType(e, scope);
-    if (
-      type?.arrayDimensions === undefined ||
-      type.elementTypeName === undefined ||
-      type.elementReferenceChain !== undefined ||
-      (type.referenceKind ?? "none") !== "none"
-    ) {
-      return undefined;
-    }
-    const element = this.arrayElementKey(
-      type.elementTypeName,
-      type.elementMaxLength,
-    );
-    if (element === undefined) return undefined;
-    const bounds = type.arrayDimensions
-      .map((d) => `${d.start}..${d.end}`)
-      .join(", ");
-    return `ARRAY[${bounds}] OF ${element}`;
   }
 
   /** Whether `expr` denotes a POINTER TO or REF_TO variable, not its target. */
@@ -34432,7 +34472,9 @@ export class TypeChecker {
     const inner = unparenthesized(value);
     if (
       inner.kind !== "RefExpression" &&
-      inner.kind !== "FunctionCallExpression"
+      inner.kind !== "FunctionCallExpression" &&
+      inner.kind !== "MethodCallExpression" &&
+      inner.kind !== "VariableExpression"
     ) {
       return;
     }
@@ -34441,7 +34483,10 @@ export class TypeChecker {
     const held = (s: ReferenceShape): boolean =>
       s.arrayKey !== undefined ||
       this.subrangeThroughAliases(s.base) !== undefined ||
-      this.arrayTargetKey(this.aliasBase(s.base)) !== undefined;
+      this.arrayStorageIdentityFromType({
+        name: s.base,
+        referenceKind: "none",
+      }) !== undefined;
     if (!held(t) && !held(v)) return;
     const kt = this.comparedTargetKey(t);
     const kv = this.comparedTargetKey(v);
@@ -34788,28 +34833,30 @@ export class TypeChecker {
         t.arrayKey === v.arrayKey;
       return sameLevels && same ? undefined : v;
     }
-    const enumeration = (name: string): string | undefined => {
-      const base = this.aliasBase(name).toUpperCase();
-      return this.isEnumerationTypeName(base) ? base : undefined;
-    };
-    const known = [t.base, v.base].every(
+    // An alias is the type it names; a subrange is not its base
+    const bases = [t.base, v.base].map((name) =>
+      this.subrangeThroughAliases(name) !== undefined
+        ? name
+        : this.aliasBase(name),
+    );
+    const known = bases.every(
       (name) =>
-        this.isExactlyKnownType(name) ||
-        enumeration(name) !== undefined ||
-        this.isLibraryStructType(name.toUpperCase()),
+        this.subrangeThroughAliases(name) === undefined &&
+        (this.isExactlyKnownType(name) ||
+          this.isEnumerationTypeName(name.toUpperCase()) ||
+          this.isLibraryStructType(name.toUpperCase())),
     );
     if (!known) {
       return undefined;
     }
+    const [tBase, vBase] = bases as [string, string];
     const sameLevels =
       t.chain.length === v.chain.length &&
       t.chain.every((kind, i) => kind === v.chain[i]);
     const sameBase =
-      canonicalElementaryName(t.base.toUpperCase()) ===
-        canonicalElementaryName(v.base.toUpperCase()) ||
-      (enumeration(t.base) !== undefined &&
-        enumeration(t.base) === enumeration(v.base)) ||
-      this.fbReferenceDerived(t.base, v.base);
+      canonicalElementaryName(tBase.toUpperCase()) ===
+        canonicalElementaryName(vBase.toUpperCase()) ||
+      this.fbReferenceDerived(tBase, vBase);
     return sameLevels && sameBase && !stringLengthsDiffer(t, v) ? undefined : v;
   }
 
@@ -35101,7 +35148,9 @@ export class TypeChecker {
     }
     const canonical = canonicalElementaryName(upper).toUpperCase();
     if (canonical === "STRING" || canonical === "WSTRING") {
-      const resolved = len ?? 254;
+      const resolved =
+        len ??
+        (hasFeature(this.features, FEATURES.string_default_80) ? 80 : 254);
       const key = `${canonical}(${String(resolved).toUpperCase()})`;
       return aliased && !underReference ? `RAW ${key}` : key;
     }
