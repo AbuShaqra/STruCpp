@@ -3826,6 +3826,7 @@ function runPipeline(
         .archives,
       parseErrorsByFile.size > 0,
       mergedOptions.globalConstants,
+      stringDefaultLength,
     );
     projectModel = projectModelResult.model;
     for (const err of projectModelResult.errors) {
