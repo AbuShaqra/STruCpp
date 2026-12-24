@@ -438,7 +438,13 @@ export function parseILBody(
     const labelMatch = /^(\w+)\s*:(?!=)\s*/.exec(line);
     if (labelMatch) {
       const name = labelMatch[1]!;
-      if (labels.some((l) => l.name.toUpperCase() === name.toUpperCase())) {
+      if (/^\d/.test(name)) {
+        errorAt(
+          `'${name}' is no label: a label is an identifier, not a number`,
+        );
+      } else if (
+        labels.some((l) => l.name.toUpperCase() === name.toUpperCase())
+      ) {
         errorAt(`Label '${name}' is already declared in this body`);
       }
       const place = placeOf(offsetOf(line));

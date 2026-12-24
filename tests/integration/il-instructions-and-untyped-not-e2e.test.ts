@@ -514,6 +514,15 @@ describe("refused", () => {
 
   it.each([
     ["LD a\n&N\nST r", "2:1 &N needs an operand"],
+    [
+      "JMP 10\n10: LD a\nST r",
+      "2:1 '10' is no label: a label is an identifier, not a number",
+    ],
+    [
+      "LD a\n1a:\nST r",
+      "2:1 '1a' is no label: a label is an identifier, not a number",
+    ],
+    ["LD a\nJMP 10\nST r", "2:5 Undefined label '10'"],
     ["LD a\nOR (* x\ny *) zz\nST r", "3:6 Undeclared variable 'zz'"],
     [
       "LD a\nOR (* x\ny *) b c\nST r",
