@@ -1776,6 +1776,141 @@ END_PROGRAM
   },
 ];
 
+/** Lists of structure initializers beside a variable named like the STRUCT. */
+const NAMED_AS_STRUCT: Case[] = [
+  {
+    name: "in a PROGRAM",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+TYPE T : STRUCT k : INT := 1; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR t : INT; v : ARRAY[0..1] OF T := [2((k := 3))]; r : INT; END_VAR
+r := v[1].k;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "3",
+  },
+  {
+    name: "in a block, a STRUCT, a METHOD and a FUNCTION",
+    sets: ["default", "twincat"],
+    libraries: {},
+    program: `
+TYPE T : STRUCT k : INT := 1; END_STRUCT; TT : ARRAY[0..1] OF T; S : STRUCT t : INT; v : TT := [2((k := 3))]; w : ARRAY[0..1] OF T := [(k := 4), (k := 5)]; END_STRUCT;
+END_TYPE
+FUNCTION_BLOCK F
+VAR t : INT; v : TT := [2((k := 3))]; s : S; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+METHOD M : INT
+VAR t : INT; v : ARRAY[0..1] OF T := [2((k := 3))]; END_VAR
+M := v[1].k;
+END_METHOD
+q := v[1].k*1000 + s.v[1].k*100+s.w[1].k*10+M();
+END_FUNCTION_BLOCK
+FUNCTION H : INT
+VAR_INPUT t : INT; END_VAR
+VAR v : ARRAY[0..1] OF T := [2((k := 3))]; END_VAR
+H := v[1].k;
+END_FUNCTION
+PROGRAM Main
+VAR f : F; r : INT; END_VAR
+f(); r := f.q + H(1);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "3356",
+  },
+  {
+    name: "in a library",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE T : STRUCT k : INT := 1; END_STRUCT; TT : ARRAY[0..1] OF T;
+END_TYPE
+FUNCTION_BLOCK F
+VAR t : INT; v : TT := [2((k := 3))]; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+q := v[1].k;
+END_FUNCTION_BLOCK
+`,
+    },
+    program: `
+FUNCTION_BLOCK G
+VAR t : INT; tt : INT; v : TT := [2((k := 3))]; w : ARRAY[0..1] OF T := [2((k := 4))]; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+q := v[1].k*10 + w[1].k;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : F; g : G; r : INT; END_VAR
+f(); g(); r := f.q*100+g.q;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "334",
+  },
+  {
+    name: "lists in structure initializers",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+TYPE T : STRUCT k : INT := 1; END_STRUCT; U : STRUCT x : ARRAY[0..1] OF T; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR t, u : INT; v : ARRAY[0..1] OF U := [2((x := [2((k := 3))]))]; z : U := (x := [(k := 5), (k := 6)]); r : INT; END_VAR
+r := v[1].x[1].k*10+z.x[1].k;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "36",
+  },
+  {
+    name: "a global and a VAR_TEMP",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+TYPE T : STRUCT k : INT := 1; END_STRUCT;
+END_TYPE
+VAR_GLOBAL g : ARRAY[0..1] OF T := [2((k := 3))]; END_VAR
+PROGRAM Main
+VAR_EXTERNAL g : ARRAY[0..1] OF T; END_VAR
+VAR_TEMP t : INT; v : ARRAY[0..1] OF T := [2((k := 4))]; END_VAR
+VAR r : INT; END_VAR
+r := g[1].k*10+v[1].k;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "34",
+  },
+  {
+    name: "a FUNCTION_BLOCK's instances and inherited names",
+    sets: ["default", "twincat"],
+    libraries: {},
+    program: `
+TYPE T : STRUCT k : INT := 1; END_STRUCT; TT : ARRAY[0..1] OF T; R : ARRAY[0..1] OF TT;
+END_TYPE
+FUNCTION_BLOCK A
+VAR t, tt, r, a2 : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK A2
+VAR_INPUT i : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK B EXTENDS A
+VAR v : TT := [2((k := 3))]; w : R := [[(k := 4)], [(k := 5), (k := 6)]]; x : ARRAY[0..1] OF A2 := [2((i := 7))]; y : ARRAY[0..1, 0..1] OF T := [(k := 8), (k := 9)]; END_VAR
+VAR_OUTPUT q : DINT; END_VAR
+q := v[1].k*10000 + w[1][1].k*1000 + x[1].i*100 + y[0,1].k*10 + w[0][1].k;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR b : B; r : DINT; END_VAR
+b(); r := b.q;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "36791",
+  },
+];
+
 const GROUPS: Array<[string, Case[]]> = [
   ["A constant of another library in a TYPE's default", LIBRARY_CONSTANTS],
   ["A TYPE's default where its constant's name is hidden", HIDDEN_CONSTANTS],
@@ -1784,6 +1919,7 @@ const GROUPS: Array<[string, Case[]]> = [
   ["A TYPE named like a runtime name in a second library", RENAMED_TYPES],
   ["A result or input of a renamed enumeration's alias", RESULTS],
   ["A list of structures in a STRUCT field", FIELD_LISTS],
+  ["A list of structures beside a variable of their name", NAMED_AS_STRUCT],
 ];
 
 function optionsOf(set: DialectSet): {
