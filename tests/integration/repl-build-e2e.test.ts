@@ -335,4 +335,23 @@ END_RESOURCE END_CONFIGURATION`;
     expect(out).toMatch(/C\.N : INT = 3\s/);
     expect(out).toContain("Cycle: 50ms");
   });
+
+  it("runs the tasks that are due together by their PRIORITY", () => {
+    const bin = build(
+      "priority",
+      `PROGRAM P1 g := g * 10 + 1; END_PROGRAM
+PROGRAM P2 g := g * 10 + 2; END_PROGRAM
+PROGRAM P3 g := g * 10 + 3; END_PROGRAM
+PROGRAM P4 VAR n : DINT; END_VAR g := g * 10 + 4; n := g; END_PROGRAM
+VAR_GLOBAL g : DINT; END_VAR
+CONFIGURATION C RESOURCE R ON PLC
+TASK slow(INTERVAL := T#10ms, PRIORITY := 5); TASK fast(INTERVAL := T#20ms, PRIORITY := 1);
+TASK mid(INTERVAL := T#10ms, PRIORITY := 3); TASK last(INTERVAL := T#10ms, PRIORITY := 5);
+PROGRAM a WITH slow : P1; PROGRAM b WITH fast : P2; PROGRAM c WITH mid : P3; PROGRAM d WITH last : P4;
+END_RESOURCE END_CONFIGURATION`,
+    );
+    const out = run(bin, "run 1", "get d.n", "run 1", "get d.n");
+    expect(out).toMatch(/d\.n : DINT = 2314\s/);
+    expect(out).toMatch(/d\.n : DINT = 2314314\s/);
+  });
 });

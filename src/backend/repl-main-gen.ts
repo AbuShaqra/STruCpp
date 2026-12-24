@@ -418,7 +418,11 @@ function generateWithConfiguration(
   // Collect all program instances from resources/tasks
   const programs: ProgramInfo[] = [];
   for (const resource of config.resources) {
-    for (const task of resource.tasks) {
+    // Of the tasks due together the one with the lowest PRIORITY number runs first
+    const byPriority = [...resource.tasks].sort(
+      (a, b) => (a.priority ?? 0) - (b.priority ?? 0),
+    );
+    for (const task of byPriority) {
       const intervalNs = task.interval?.nanoseconds ?? 0;
       for (const inst of task.programInstances) {
         const astProg = declarationNamed(
