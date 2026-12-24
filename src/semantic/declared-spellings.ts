@@ -111,7 +111,7 @@ function memberSpelling(
 ): string | undefined {
   for (const { pous, sources, recorded } of libraries) {
     if (!pous.has(pou)) continue;
-    for (const source of sources) {
+    for (const source of sourcesWith(sources, pou)) {
       const text = declarationText(source, pou);
       if (text === undefined) continue;
       const own = sourceIdentifierSpellings(text).get(member);
@@ -119,8 +119,8 @@ function memberSpelling(
     }
     // An inherited member, or an archive without sources
     const any = mergedSpellings(
-      sources.map(sourceIdentifierSpellings),
-      (upper) => upper === member,
+      sourcesWith(sources, member).map(sourceIdentifierSpellings),
+      [member],
     ).get(member);
     return any ?? recorded?.[member];
   }
@@ -269,6 +269,24 @@ function sourceIdentifierSpellings(
   return out;
 }
 
+/** Upper-cased library sources, by source. */
+const upperSources = new Map<string, string>();
+
+/**
+ * Those of `sources` that hold the upper-cased `upper`: no other can spell it,
+ * and reading the identifiers of a source is slow.
+ */
+function sourcesWith(sources: readonly string[], upper: string): string[] {
+  return sources.filter((source) => {
+    let text = upperSources.get(source);
+    if (text === undefined) {
+      text = source.toUpperCase();
+      upperSources.set(source, text);
+    }
+    return text.includes(upper);
+  });
+}
+
 /** The spellings a library manifest records, as {@link sourceIdentifierSpellings} gives a source's. */
 function recordedIdentifierSpellings(
   recorded: Readonly<Record<string, string>>,
@@ -287,12 +305,13 @@ function recordedIdentifierSpellings(
  */
 function mergedSpellings(
   sources: ReadonlyArray<ReadonlyMap<string, SourceSpelling>>,
-  wanted: (upper: string) => boolean,
+  wanted: Iterable<string>,
 ): ReadonlyMap<string, string | null> {
   const merged = new Map<string, SourceSpelling | null>();
-  for (const source of sources) {
-    for (const [upper, info] of source) {
-      if (!wanted(upper)) continue;
+  for (const upper of wanted) {
+    for (const source of sources) {
+      const info = source.get(upper);
+      if (info === undefined) continue;
       const known = merged.get(upper);
       if (known === undefined) {
         merged.set(upper, info);
@@ -324,7 +343,7 @@ export function manifestSpellings(
 ): Record<string, string> {
   const spellings = mergedSpellings(
     sources.map(sourceIdentifierSpellings),
-    (upper) => names.has(upper),
+    names,
   );
   const out: Record<string, string> = {};
   for (const upper of [...names].sort()) {
@@ -400,15 +419,21 @@ export function declaredSpellings(
   for (const members of libraryMembers.values()) {
     for (const member of members) libraryMemberNames.add(member);
   }
-  let librarySpellings: ReadonlyMap<string, string | null> | undefined;
-  const librarySpellingMap = (): ReadonlyMap<string, string | null> =>
-    (librarySpellings ??= mergedSpellings(
+  let recordedMaps: Array<ReadonlyMap<string, SourceSpelling>> | undefined;
+  const foundSpellings = new Map<string, string | null | undefined>();
+  const librarySpelling = (upper: string): string | null | undefined => {
+    if (foundSpellings.has(upper)) return foundSpellings.get(upper);
+    recordedMaps ??= recordedSpellings.map(recordedIdentifierSpellings);
+    const found = mergedSpellings(
       [
-        ...librarySources.map(sourceIdentifierSpellings),
-        ...recordedSpellings.map(recordedIdentifierSpellings),
+        ...sourcesWith(librarySources, upper).map(sourceIdentifierSpellings),
+        ...recordedMaps,
       ],
-      (upper) => isLibraryName(upper) || libraryMemberNames.has(upper),
-    ));
+      [upper],
+    ).get(upper);
+    foundSpellings.set(upper, found);
+    return found;
+  };
   const allSpellings = once(() => {
     const out = new Map<string, string | null>();
     addSpellings(names, sources, out);
@@ -431,7 +456,7 @@ export function declaredSpellings(
       if (!isLibraryName(upper) && !libraryMemberNames.has(upper)) {
         return undefined;
       }
-      return librarySpellingMap().get(upper);
+      return librarySpelling(upper);
     },
     libraryMemberSpelling: (pou, member) =>
       memberSpelling(libraries, pou, member),
