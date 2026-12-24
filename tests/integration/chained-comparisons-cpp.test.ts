@@ -23,7 +23,7 @@ const describeIfGpp = hasGpp ? describe : describe.skip;
  *   R4 bf OR j5 = k3 < i1         5 = (F)  -> 0     (5 = 3) < 1 -> 1
  *   R5 k3 > j5 = bf               (F) = F  -> 1     same
  *   R6 j5 > k3 > i1               (T) > 1  -> 0     same (a math chain gives 1)
- *   R7 bt = j5 = j5               (F) = 5  -> 0     same (right-assoc gives 1)
+ *   R7 i1 = j5 = j5               (F) = 5  -> 0     same (right-assoc gives 1)
  *   R8 i1 < j5 = bt AND k3 <> j5 >= i1   (T = T) AND (3 <> T) -> 1
  *   R9 IF j5 > k3 > i1 THEN 10 ELSE 20   -> 20
  *   R10 initial value 3 > 2 > 1           (T) > 1 -> 0
@@ -45,7 +45,7 @@ END_VAR
   R4 := bf OR j5 = k3 < i1;
   R5 := k3 > j5 = bf;
   R6 := j5 > k3 > i1;
-  R7 := bt = j5 = j5;
+  R7 := i1 = j5 = j5;
   R8 := i1 < j5 = bt AND k3 <> j5 >= i1;
   IF j5 > k3 > i1 THEN
     R9 := 10;

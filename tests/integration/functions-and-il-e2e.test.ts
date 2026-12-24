@@ -293,3 +293,60 @@ END_PROGRAM
     expect(run(src, ["OK"], SETS[set])).toBe("1116");
   });
 });
+
+describe("a BOOL beside a number in an operator", () => {
+  const program = (body: string): string => `TYPE AB : BOOL; END_TYPE
+TYPE S : STRUCT b : BOOL; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR b, c : BOOL; ab : AB; s : S; i : INT; x : REAL; w : WORD; r : BOOL; p : REF_TO BOOL; n : INT; END_VAR
+${body}
+END_PROGRAM
+`;
+  const compared = (op: string, type = "INT"): string =>
+    `5: '${op}' compares values of one type, and a BOOL is no ${type}; convert it with BOOL_TO_${type}`;
+  const calculated = (op: string, type = "INT"): string =>
+    `5: '${op}' takes numbers, and a BOOL is none; convert it with BOOL_TO_${type}`;
+
+  it.each([
+    ["r := b > i;", compared(">")],
+    ["r := i = ab;", compared("=")],
+    ["r := s.b <> i;", compared("<>")],
+    ["r := p^ <= i;", compared("<=")],
+    ["r := b = 5;", compared("=")],
+    ["r := x < b;", compared("<", "REAL")],
+    ["n := i + b;", calculated("+")],
+    ["n := p^ * i;", calculated("*")],
+    ["n := i MOD b;", calculated("MOD")],
+    ["n := b - c;", calculated("-")],
+    ["n := (b + c) + i;", calculated("+")],
+    ["n := b + 1;", calculated("+")],
+    ["n := w + b;", calculated("+", "WORD")],
+    ["n := ADD(b, i);", calculated("ADD")],
+    ["n := MUL(i, b);", calculated("MUL")],
+  ])("%s warns, and is an error under iec-3", (body, message) => {
+    const src = program(body);
+    expect(errorsOf(src)).toEqual([]);
+    expect(warningsOf(src)).toContain(message);
+    expect(errorsOf(src, SETS.iec3)).toEqual([message]);
+    expect(errorsOf(src, SETS.twincat)).toEqual([message]);
+    expect(errorsOf(src, { strict: true }).length).toBeGreaterThan(0);
+  });
+
+  it("warns of a chain of comparisons in every set", () => {
+    const src = program("r := i < n < i; r := (i > 0) = i;");
+    for (const set of Object.values(SETS)) {
+      expect(errorsOf(src, set)).toEqual([]);
+      expect(warningsOf(src, set)).toEqual([compared("<"), compared("=")]);
+    }
+  });
+
+  it("takes a BOOL beside a BOOL, an untyped 0 or 1, or a bit", () => {
+    const src = program(
+      "r := b = c; r := b > p^; r := b = 1; r := 0 <> b; r := (i > 0) = b;\nr := w.0 = b; r := (w AND 1) = 1; r := b = (i < 3) AND c; w := w OR 1;",
+    );
+    for (const set of Object.values(SETS)) {
+      expect(errorsOf(src, set)).toEqual([]);
+      expect(warningsOf(src, set)).toEqual([]);
+    }
+  });
+});

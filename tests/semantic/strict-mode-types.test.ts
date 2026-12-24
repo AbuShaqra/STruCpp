@@ -259,7 +259,9 @@ describe("strict mode: rows d and e, arithmetic", () => {
       pin(
         prog(DECLS, `i := i ${op} b;`),
         [],
-        [],
+        [
+          `6: '${op}' takes numbers, and a BOOL is none; convert it with BOOL_TO_INT`,
+        ],
         ["6: Arithmetic on BOOL is not allowed"],
         op,
       );

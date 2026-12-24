@@ -1500,6 +1500,14 @@ function isLongFormOf(to: string, from: string): boolean {
   );
 }
 
+/** Whether an operand of a comparison is itself one (`a < b` in `a < b < c`). */
+function isChainedComparison(operand: Expression): boolean {
+  const inner = unparenthesized(operand);
+  return (
+    inner.kind === "BinaryExpression" && COMPARISON_OPS.has(inner.operator)
+  );
+}
+
 function strictConversionMessage(from: string, to: string): string {
   return `Implicit conversion from ${from} to ${to} is not allowed; use ${conversionFunctionFor(from, to)}`;
 }
@@ -8711,6 +8719,7 @@ export class TypeChecker {
       ) {
         this.checkStrictArithmetic(expr, l, r);
       }
+      this.checkBoolOperand(expr, l, r);
       return undefined;
     }
 
@@ -8749,6 +8758,7 @@ export class TypeChecker {
     ) {
       this.checkStrictArithmetic(expr, leftType, rightType);
     }
+    this.checkBoolOperand(expr, leftType, rightType);
     if (expr.operator === "**")
       this.checkPowerOperands(expr, leftType, rightType);
     // TwinCAT/CODESYS relax enumeration arithmetic and comparisons with
@@ -41853,8 +41863,16 @@ export class TypeChecker {
           this.containsFunctionCall(arg.value) ||
           this.isComputedIntegerValue(arg.value)),
     );
-    if (safe) return false;
     const arg = args[boolIndex]!;
+    if (safe) {
+      const number = bases.find((b) => b !== "BOOL");
+      if (number === undefined) return false;
+      return this.reportBoolBesideNumber(
+        arg.value,
+        `'${nameUpper}' takes numbers, and a BOOL is none`,
+        number,
+      );
+    }
     const named =
       arg.name === undefined
         ? undefined
@@ -43239,6 +43257,99 @@ export class TypeChecker {
   }
 
   /** Strict arithmetic: rows d and e. One diagnostic per operation. */
+  /** BOOL operands already reported by {@link reportBoolBesideNumber}. */
+  private boolOperandReported = new WeakSet<Expression>();
+
+  /**
+   * A BOOL used as a number of type `number`: a warning, an error under iec-3
+   * and --strict unless `chained`. True for an error.
+   */
+  private reportBoolBesideNumber(
+    operand: Expression,
+    what: string,
+    number: string,
+    chained = false,
+  ): boolean {
+    const error = !chained && (this.strict || this.inOutErrors);
+    if (this.boolOperandReported.has(operand)) return error;
+    this.boolOperandReported.add(operand);
+    const message = `${what}; convert it with BOOL_TO_${number}`;
+    const { startLine, startCol, file } = operand.sourceSpan;
+    if (error) this.addError(message, startLine, startCol, file);
+    else this.addWarning(message, startLine, startCol, file);
+    return error;
+  }
+
+  /**
+   * `b > i`, `b + i`: BOOL converts to no number (Ed. 3 Figure 11), so an
+   * operator refuses the pair as GT and ADD do. An untyped 0 or 1 compared
+   * with a BOOL is a BOOL. --strict has its own message for arithmetic. A
+   * chain (`a < b < c`) stays accepted in every set, with the warning.
+   */
+  private checkBoolOperand(
+    expr: BinaryExpression,
+    leftType: IECType | undefined,
+    rightType: IECType | undefined,
+  ): void {
+    const compares = COMPARISON_OPS.has(expr.operator);
+    if (
+      !compares &&
+      (this.strict ||
+        expr.addressArithmetic === true ||
+        !STRICT_ARITHMETIC_OPS.has(expr.operator))
+    ) {
+      return;
+    }
+    const kindOf = (
+      operand: Expression,
+      type: IECType | undefined,
+    ): string | undefined => {
+      if (type?.typeKind !== "elementary") return undefined;
+      // `b + c`, typed BOOL, was reported at its own operand
+      const inner = unparenthesized(operand);
+      if (
+        inner.kind === "BinaryExpression" &&
+        STRICT_ARITHMETIC_OPS.has(inner.operator) &&
+        this.boolOperandReported.has(inner.left)
+      ) {
+        return undefined;
+      }
+      // `(w AND 1)`, an untyped bit constant, is a BOOL by context only
+      if (this.isUntypedBitConstant(operand)) {
+        const value = untypedIntegerConstant(operand)?.value;
+        if (value === undefined || (compares && (value === 0n || value === 1n)))
+          return undefined;
+      }
+      return canonicalElementaryName(
+        this.subrangeBase(this.aliasBase((type as ElementaryType).name)),
+      ).toUpperCase();
+    };
+    const left = kindOf(expr.left, leftType);
+    const right = kindOf(expr.right, rightType);
+    const [bool, number] =
+      left === "BOOL" ? [expr.left, right] : [expr.right, left];
+    if (left !== "BOOL" && right !== "BOOL") return;
+    if (
+      number === undefined ||
+      (number !== "REAL" &&
+        number !== "LREAL" &&
+        INTEGER_STORAGE[number] === undefined &&
+        (compares || number !== "BOOL"))
+    ) {
+      return;
+    }
+    // A bit string takes a BOOL (Figure 12)
+    if (compares && BIT_STRING_BITS[number] !== undefined) return;
+    this.reportBoolBesideNumber(
+      bool,
+      compares
+        ? `'${expr.operator}' compares values of one type, and a BOOL is no ${number}`
+        : `'${expr.operator}' takes numbers, and a BOOL is none`,
+      number === "BOOL" ? "INT" : number,
+      compares && isChainedComparison(bool),
+    );
+  }
+
   private checkStrictArithmetic(
     expr: BinaryExpression,
     leftType: IECType,
