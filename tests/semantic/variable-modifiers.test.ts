@@ -302,7 +302,7 @@ describe("Phase 2.6 - Variable Modifiers", () => {
       const result = compile(source, { headerFileName: "generated.hpp" });
       expect(result.success).toBe(true);
       expect(result.debugTableCpp).toContain(
-        "const uint16_t retain_var_count = 1;",
+        "const uint32_t retain_var_count = 1;",
       );
       expect(result.debugTableCpp).toContain("INSTANCE0.COUNTER");
       expect(result.debugTableCpp).toContain("retain_layout_hash");
@@ -329,7 +329,7 @@ describe("Phase 2.6 - Variable Modifiers", () => {
       const result = compile(source, { headerFileName: "generated.hpp" });
       expect(result.success).toBe(true);
       expect(result.debugTableCpp).toContain(
-        "const uint16_t retain_var_count = 2;",
+        "const uint32_t retain_var_count = 2;",
       );
       expect(result.debugTableCpp).toContain("INSTANCE0.TOTAL_COUNT");
       expect(result.debugTableCpp).toContain("INSTANCE0.LAST_STATE");
@@ -348,7 +348,7 @@ describe("Phase 2.6 - Variable Modifiers", () => {
       // The table is still emitted (with a placeholder) so the runtime links
       // unconditionally; the COUNT is what says nothing is retained.
       expect(result.debugTableCpp).toContain(
-        "const uint16_t retain_var_count = 0;",
+        "const uint32_t retain_var_count = 0;",
       );
       expect(result.headerCode).not.toContain("__retain_vars");
     });

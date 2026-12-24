@@ -219,10 +219,23 @@ struct RetainVar {
 };
 
 extern const RetainVar retain_vars[]      STRUCPP_DEBUG_FLASH;
-extern const uint16_t  retain_var_count;
+extern const uint32_t  retain_var_count;
 
-// Identity of the retain LAYOUT (ordered path|typeTag), not of the program: a
-// body edit keeps retained values, a declaration change invalidates them.
+// The storage of a retained STRING(n) or WSTRING(n): n characters of `unit`
+// bytes and a terminating NUL at `ptr`.
+struct RetainString {
+    void*    ptr;
+    uint16_t capacity;
+    uint8_t  unit;
+};
+
+// The string retain_vars[i] is; `ptr` is null for a leaf of another type.
+// Generated beside the tables as code, so it needs no flash-table accessor.
+RetainString debug_retain_string(uint32_t i) noexcept;
+
+// Identity of the retain LAYOUT (ordered path|type, with string lengths,
+// subrange bounds and enumeration values), not of the program: a body edit
+// keeps retained values, a declaration change invalidates them.
 extern const uint32_t  retain_layout_hash;
 
 } } // namespace strucpp::debug
