@@ -348,4 +348,75 @@ FUNCTION Fb : INT Fb := LA.F(1); END_FUNCTION`,
       );
     },
   );
+
+  it.each(["default", "iec3", "namespaces", "twincat"] as const)(
+    "an input's default is one FUNCTION in each build (%s)",
+    (set) => {
+      same(
+        set,
+        [
+          `VAR_GLOBAL CONSTANT K : INT := 7; END_VAR
+TYPE E : (P1, P2, P3) := P2; END_TYPE
+FUNCTION F : INT VAR_INPUT a : INT := K; END_VAR F := a; END_FUNCTION
+FUNCTION_BLOCK C METHOD PUBLIC M : INT VAR_INPUT a : INT := K + 1; END_VAR M := a; END_METHOD END_FUNCTION_BLOCK`,
+          `TYPE EB : E; END_TYPE
+FUNCTION G : INT G := F(); END_FUNCTION
+FUNCTION_BLOCK D VAR c : C; END_VAR METHOD PUBLIC N : INT N := c.M(); END_METHOD END_FUNCTION_BLOCK
+FUNCTION H : INT VAR_INPUT e : EB; END_VAR IF e = E#P2 THEN H := 2; END_IF; END_FUNCTION`,
+        ],
+        "d : D;",
+        "o := G() * 100 + d.N() * 10 + H();",
+        "782",
+      );
+    },
+  );
+
+  it.each(["namespaces", "twincat"] as const)(
+    "the defaults of two libraries' FUNCTIONs of one name (%s)",
+    (set) => {
+      same(
+        set,
+        [
+          `VAR_GLOBAL CONSTANT K : INT := 3; END_VAR
+FUNCTION F : INT VAR_INPUT a : INT := K; END_VAR F := a; END_FUNCTION`,
+          `VAR_GLOBAL CONSTANT K2 : INT := 9; END_VAR
+FUNCTION F : INT VAR_INPUT a : INT := K2; END_VAR F := a; END_FUNCTION
+FUNCTION G : INT G := F() * 10 + LA.F(); END_FUNCTION`,
+        ],
+        "",
+        "o := G();",
+        "93",
+      );
+    },
+  );
+
+  it("a library made with an enumeration default joins a later group", () => {
+    const options = SETS.default;
+    const la = alone(
+      0,
+      `TYPE E : (P1, P2, P3) := P2; END_TYPE
+FUNCTION F : INT VAR_INPUT e : E; END_VAR F := TO_INT(e); END_FUNCTION`,
+      [],
+      options,
+    );
+    const r = compileLibraries(
+      { libraries: [{ name: "LB", files: ["LB.st"] }] },
+      [
+        {
+          library: "LB",
+          fileName: "LB.st",
+          source: `TYPE EB : E; END_TYPE
+FUNCTION G : INT VAR_INPUT e : EB; END_VAR G := TO_INT(e) * 10 + F(); END_FUNCTION`,
+        },
+      ],
+      { ...options, dependencies: [la, ...BUNDLED] },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    const program = compile(
+      `PROGRAM Main VAR_OUTPUT o : LREAL; END_VAR o := G(); END_PROGRAM`,
+      { libraries: [la, ...r.archives.map(reloaded), ...BUNDLED] },
+    );
+    expect(program.errors).toEqual([]);
+    expect(run(program.headerCode, program.cppCode)).toBe("11");
+  });
 });

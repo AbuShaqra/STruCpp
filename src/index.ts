@@ -140,6 +140,7 @@ import { lowerEdgeInputs } from "./semantic/lower-edge-inputs.js";
 import {
   isInputDefaultFunction,
   lowerInputDefaults,
+  type DeclaringLibrary,
 } from "./semantic/lower-input-defaults.js";
 import { lowerAccessorLocals } from "./semantic/lower-accessor-locals.js";
 import {
@@ -202,6 +203,7 @@ import {
   planSharedDeclarationNames,
   type NamedElsewhere,
   type SharedDeclarationPlan,
+  libraryDeclaredNameOf,
 } from "./library/library-shared-declarations.js";
 import {
   addClashRename,
@@ -4826,6 +4828,20 @@ function compileOnce(
   };
 }
 
+/** The library of each declaration of a library compile, alone or of a group. */
+function declaringLibraryOf(pipeline: PipelineResult): DeclaringLibrary {
+  const { mergedOptions, libraryOwnership } = pipeline;
+  return (declaration) => {
+    const library =
+      mergedOptions.libraryName ??
+      declaration.libraryOwner ??
+      libraryOwnership?.ownerOfFile(declaration.sourceSpan.file);
+    if (library === undefined) return undefined;
+    const name = libraryDeclaredNameOf(declaration) ?? declaration.name;
+    return { library, name };
+  };
+}
+
 /**
  * Phase 6 on an analysed pipeline: the lowering refusals of analysis-accepted
  * forms, or the generated code with the renamed POUs' declared names.
@@ -4860,7 +4876,7 @@ function generateCode(
     : lowerInputDefaults(
         ast,
         pipeline.symbolTables,
-        compilingLibrary ? pipeline.mergedOptions.libraryName : undefined,
+        compilingLibrary ? declaringLibraryOf(pipeline) : undefined,
       );
   const defaultPous = defaults?.pous ?? new Map<string, string>();
   if (compilingLibrary) {
