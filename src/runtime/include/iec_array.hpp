@@ -688,15 +688,14 @@ inline void view_unbound_check(const T* data, const char* kind = "VAR_IN_OUT") {
 #endif
     }
 }
-/** A whole-array store through a view: the lengths differ (or it is unbound). */
+/** A whole-array store to `name` through a view: the lengths differ (or it is unbound). */
 template<typename T>
-inline void view_length_fault(const T* data, const char* kind) {
+[[noreturn]] STRUCPP_FAULT_PATH void view_length_fault(
+    const T* data, const char* kind, const char* name, iec_site site) {
     view_unbound_check(data, kind);
-#if STRUCPP_HAS_EXCEPTIONS
-    throw std::out_of_range("Array lengths differ in a whole-array assignment");
-#else
-    bounds_fault();
-#endif
+    fault_text text;
+    text.add("Array lengths differ in a whole-array assignment to ").add(name);
+    iec_raise_fault(IecFault::ArrayBounds, text, site);
 }
 }  // namespace detail
 
@@ -778,11 +777,10 @@ public:
     // Whole-array store `a := b`: the elements in order into the viewed
     // array, which keeps its bounds; another length is a bounds fault.
     template<typename Src>
-    void assign(const Src& src) {
+    void assign(const Src& src, const char* name, iec_site site) {
         const int64_t from = src.lower_bound(1);
         if (src.upper_bound(1) - from != upper_ - lower_) {
-            detail::view_length_fault(data_, kind_);
-            return;
+            detail::view_length_fault(data_, kind_, name, site);
         }
         // The lengths match, so every index is in bounds
         for (int64_t k = 0; k <= upper_ - lower_; ++k) {
@@ -858,12 +856,11 @@ public:
 
     // Whole-array store (see ArrayView1D::assign), row-major.
     template<typename Src>
-    void assign(const Src& src) {
+    void assign(const Src& src, const char* name, iec_site site) {
         const int64_t f1 = src.lower_bound(1), f2 = src.lower_bound(2);
         if (src.upper_bound(1) - f1 != upper1_ - lower1_ ||
             src.upper_bound(2) - f2 != upper2_ - lower2_) {
-            detail::view_length_fault(data_, kind_);
-            return;
+            detail::view_length_fault(data_, kind_, name, site);
         }
         for (int64_t i = 0; i <= upper1_ - lower1_; ++i) {
             for (int64_t j = 0; j <= upper2_ - lower2_; ++j) {
@@ -930,14 +927,13 @@ public:
 
     // Whole-array store (see ArrayView1D::assign), row-major.
     template<typename Src>
-    void assign(const Src& src) {
+    void assign(const Src& src, const char* name, iec_site site) {
         const int64_t f1 = src.lower_bound(1), f2 = src.lower_bound(2),
                       f3 = src.lower_bound(3);
         if (src.upper_bound(1) - f1 != upper1_ - lower1_ ||
             src.upper_bound(2) - f2 != upper2_ - lower2_ ||
             src.upper_bound(3) - f3 != upper3_ - lower3_) {
-            detail::view_length_fault(data_, kind_);
-            return;
+            detail::view_length_fault(data_, kind_, name, site);
         }
         for (int64_t i = 0; i <= upper1_ - lower1_; ++i) {
             for (int64_t j = 0; j <= upper2_ - lower2_; ++j) {

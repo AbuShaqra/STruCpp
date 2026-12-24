@@ -10047,7 +10047,9 @@ export class CodeGenerator {
           ?.name ?? "",
       )
     ) {
-      this.emit(`${indent}${target}.assign(${value});`);
+      this.emit(
+        `${indent}${target}.assign(${value}, "${stmt.target.name}", ${this.faultSite(stmt)});`,
+      );
       return;
     }
 
