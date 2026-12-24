@@ -147,3 +147,44 @@ TEST 'copied' VAR b, c : D; END_VAR MOCK b; c := b; c(); ASSERT_EQ(c.k, 0); MOCK
     TIMEOUT,
   );
 });
+
+describe.concurrent("the order of a test file's blocks", () => {
+  const F = `FUNCTION F : INT F := 1; END_FUNCTION\n`;
+
+  it.skipIf(!hasGpp)(
+    "is free",
+    async () => {
+      const outcome = await test(
+        F,
+        `TEST 'before' ASSERT_EQ(n, 1); n := 5; END_TEST
+TEARDOWN n := 2; END_TEARDOWN
+SETUP VAR n : INT; END_VAR n := 1; END_SETUP
+TEST 'after' ASSERT_EQ(n, 1); END_TEST`,
+      );
+      expectPassed(outcome, 2);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "names a second SETUP and a second TEARDOWN",
+    async () => {
+      const outcome = await test(
+        F,
+        `SETUP END_SETUP
+TEARDOWN END_TEARDOWN
+TEST 'a' END_TEST
+setup END_SETUP
+TEARDOWN END_TEARDOWN`,
+      );
+      expect(outcome.status).not.toBe(0);
+      expect(outcome.text).toContain(
+        "t.st:4:1: error: A test file has one SETUP: this is a second one",
+      );
+      expect(outcome.text).toContain(
+        "t.st:5:1: error: A test file has one TEARDOWN: this is a second one",
+      );
+    },
+    TIMEOUT,
+  );
+});
