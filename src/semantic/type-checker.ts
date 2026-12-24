@@ -9854,7 +9854,7 @@ export class TypeChecker {
       this.operandElementaryName(arg.value, scope) ??
       (accessed?.typeKind === "elementary"
         ? canonicalElementaryName(
-            this.aliasBase((accessed as ElementaryType).name),
+            this.ordinalBase((accessed as ElementaryType).name),
           )
         : arg.value.resolvedType === undefined
           ? "unknown"
@@ -10056,7 +10056,7 @@ export class TypeChecker {
     const nameOf = (a: Argument | undefined): string | undefined => {
       const t = a?.value.resolvedType;
       return t?.typeKind === "elementary"
-        ? canonicalElementaryName(this.aliasBase((t as ElementaryType).name))
+        ? canonicalElementaryName(this.ordinalBase((t as ElementaryType).name))
         : undefined;
     };
     const n1 = nameOf(in1);
@@ -10182,7 +10182,7 @@ export class TypeChecker {
       return undefined;
     }
     const base = (t: IECType): string =>
-      canonicalElementaryName(this.aliasBase((t as ElementaryType).name));
+      canonicalElementaryName(this.ordinalBase((t as ElementaryType).name));
     if (base(t1) !== "TIME" && base(t1) !== "LTIME") {
       // A date or time elsewhere: the rows MUL and DIV have
       if (
@@ -10233,7 +10233,7 @@ export class TypeChecker {
     if (expr.operator !== "+" && expr.operator !== "-") return undefined;
     const name = (t: IECType): string =>
       t.typeKind === "elementary"
-        ? canonicalElementaryName(this.aliasBase((t as ElementaryType).name))
+        ? canonicalElementaryName(this.ordinalBase((t as ElementaryType).name))
         : "";
     const l = name(leftType);
     const r = name(rightType);
@@ -14643,7 +14643,7 @@ export class TypeChecker {
   }
 
   /**
-   * The canonical elementary type of an operand, through aliases,
+   * The canonical elementary type of an operand, through aliases, subranges,
    * parentheses, an implicit REFERENCE TO, `p^` of a POINTER TO or REF_TO
    * variable, and a standard SEL, MUX, LIMIT, MAX or MIN whose selected
    * operands share one type. Undefined when not known here.
@@ -14661,7 +14661,7 @@ export class TypeChecker {
     }
     if (t !== undefined) {
       return t.typeKind === "elementary"
-        ? canonicalElementaryName(this.aliasBase((t as ElementaryType).name))
+        ? canonicalElementaryName(this.ordinalBase((t as ElementaryType).name))
         : undefined;
     }
     if (e.kind === "FunctionCallExpression") {
@@ -14705,7 +14705,7 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    return canonicalElementaryName(this.aliasBase(type.name));
+    return canonicalElementaryName(this.ordinalBase(type.name));
   }
 
   /** `tod MOD T#1h`, `dt MOD t`: a TOD or DT MOD a TIME. */
@@ -14724,7 +14724,7 @@ export class TypeChecker {
   ): IECType | undefined {
     const name = (t: IECType): string =>
       t.typeKind === "elementary"
-        ? canonicalElementaryName(this.aliasBase((t as ElementaryType).name))
+        ? canonicalElementaryName(this.ordinalBase((t as ElementaryType).name))
         : "";
     const duration = (t: IECType): boolean =>
       name(t) === "TIME" || name(t) === "LTIME";

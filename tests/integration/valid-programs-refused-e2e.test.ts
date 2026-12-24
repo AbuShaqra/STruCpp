@@ -160,3 +160,42 @@ ${main("b1 : B; r : INT;", "r := b1.go();")}`;
     );
   });
 });
+
+const SUBRANGE = "TYPE SU : INT(-10..10); SA : SU; END_TYPE\n";
+
+describe("a subrange beside a date or time", () => {
+  it.skipIf(!hasGpp).each(ALL)("scales a duration (%s)", (set) => {
+    const vars =
+      "s : SU := 3; a : ARRAY[0..1] OF SA := [2, 3]; t : TIME := T#6s; r1, r2, r3, r4, r5, r6 : TIME; l1, l2 : LTIME;";
+    const body = `r1 := MUL_TIME(t, s); r2 := DIV_TIME(IN2 := a[1], IN1 := t);
+r3 := MUL(t, a[0]); r4 := DIV(t, s); r5 := s * T#1s; r6 := t / a[0];
+l1 := MUL_LTIME(LTIME#6s, s); l2 := DIV_LTIME(LTIME#6s, s);`;
+    expect(
+      run(
+        ["R1", "R2", "R3", "R4", "R5", "R6", "L1", "L2"],
+        `${SUBRANGE}${main(vars, body)}`,
+        set,
+      ),
+    ).toBe("18000 2000 12000 2000 3000 3000 18000000000 2000000000");
+  });
+
+  it.each(ALL)("is refused where its base type is (%s)", (set) => {
+    const errors = (type: string, body: string): string[] =>
+      errorsOf(
+        `${SUBRANGE}${main(`s : ${type} := 3; t : TIME; d : DATE; b : BOOL;`, body)}`,
+        set,
+      );
+    for (const body of [
+      "t := t + s;",
+      "t := s - t;",
+      "t := MAX(t, s);",
+      "b := EQ(t, s);",
+      "d := d - s;",
+    ]) {
+      const asBase = errors("INT", body);
+      expect(asBase).toHaveLength(1);
+      expect(errors("SU", body)).toEqual(asBase);
+      expect(errors("SA", body)).toEqual(asBase);
+    }
+  });
+});
