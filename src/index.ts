@@ -1823,7 +1823,10 @@ function anchorIlOperators(
   walkAST(ast, (node) => {
     if (node.kind !== "BinaryExpression") return;
     const expr = node as BinaryExpression;
-    const left = expr.left.sourceSpan;
+    // The spans of a chain without parentheses all end where the chain does
+    let last = expr.left;
+    while (last.kind === "BinaryExpression") last = last.right;
+    const left = last.sourceSpan;
     const right = expr.right.sourceSpan;
     // The operator alone stands between its operands; `AND NOT x` holds the
     // start of its right one
