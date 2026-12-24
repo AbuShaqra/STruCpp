@@ -233,14 +233,40 @@ interface ReadBefore {
   calls: boolean;
 }
 
-/** An FB_init body, the global names it can store into and the METHOD names a bare call in it reaches. */
+/**
+ * An FB_init body, the global names it can store into, the METHOD names a bare
+ * call in it reaches and its instance's members.
+ */
 interface FbInitBody {
   body: readonly Statement[];
   externals: Set<string>;
   methods: Set<string>;
+  members: Set<string>;
 }
 
-/** The FB_init bodies of a single instance `decl`'s EXTENDS chain, each with the global names it can store into. */
+/** The stores the FB_init of the global instance `global` certainly makes into its own members. */
+export function certainOwnStores(
+  pous: CompilationUnit,
+  decl: VarDeclaration,
+  global: string,
+): GlobalAccess[] {
+  const out: GlobalAccess[] = [];
+  for (const { body, members } of fbInitBodies(pous, decl, new Map())) {
+    for (const target of topLevelTargets(body)) {
+      const upper = target.name.toUpperCase();
+      const path = accessPath(target);
+      if (path !== undefined && members.has(upper)) {
+        out.push({ global, path: [`.${upper}`, ...path] });
+      }
+    }
+  }
+  return out;
+}
+
+/** The blocks whose variables an instance keeps. */
+const MEMBER_BLOCKS = new Set(["VAR", "VAR_INPUT", "VAR_OUTPUT"]);
+
+/** The FB_init bodies of a single instance `decl`'s EXTENDS chain. */
 function fbInitBodies(
   pous: CompilationUnit,
   decl: VarDeclaration,
@@ -275,10 +301,20 @@ function fbInitBodies(
       visible.flatMap((c) => c.properties.map((m) => m.name)),
       owner,
     );
+    const members = new Set(
+      visible
+        .flatMap((c) => c.varBlocks)
+        .filter((b) => MEMBER_BLOCKS.has(b.blockType) && b.isStatic !== true)
+        .flatMap((b) => b.declarations.flatMap((d) => d.names))
+        .map((n) => n.toUpperCase()),
+    );
+    for (const d of init.varBlocks.flatMap((b) => b.declarations)) {
+      for (const n of d.names) members.delete(n.toUpperCase());
+    }
     const methods = new Set(
       chain.flatMap((c) => c.methods.map((m) => m.name.toUpperCase())),
     );
-    out.push({ body: init.body, externals, methods });
+    out.push({ body: init.body, externals, methods, members });
   });
   return out;
 }
@@ -446,6 +482,23 @@ function spelledPath(
       step !== "*" ? step : ix === undefined ? undefined : text(ix);
     if (spelled === undefined) return undefined;
     out.push(step === "*" ? `[${spelled}]` : step);
+  }
+  return out;
+}
+
+/** The variables assigned at the top of `body`, up to the first statement holding a RETURN. */
+function topLevelTargets(body: readonly Statement[]): VariableExpression[] {
+  const out: VariableExpression[] = [];
+  for (const statement of body) {
+    let returns = false;
+    walkAST(statement, (n) => {
+      if (n.kind === "ReturnStatement") returns = true;
+    });
+    if (returns) break;
+    if (statement.kind !== "AssignmentStatement") continue;
+    if (statement.target.kind === "VariableExpression") {
+      out.push(statement.target);
+    }
   }
   return out;
 }

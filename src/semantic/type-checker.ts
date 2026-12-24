@@ -21835,20 +21835,26 @@ export class TypeChecker {
     all: AllGlobalsOrder,
   ): void {
     for (const hit of staleFbInitReads(ast, all)) {
-      const message = hit.byFbInit
-        ? hit.prior
-          ? `The FB_init of '${hit.reader}' reads '${hit.read}', which the FB_init of '${hit.writer}' before it may not store (an index is not constant): the read may be stale`
+      const message = hit.own
+        ? `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, sets it: it reads the initial value; declare '${hit.writer}' first`
+        : hit.byFbInit
+          ? hit.prior
+            ? `The FB_init of '${hit.reader}' reads '${hit.read}', which the FB_init of '${hit.writer}' before it may not store (an index is not constant): the read may be stale`
+            : hit.wildcard
+              ? `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, which may not store it (an index is not constant): the read may be stale`
+              : hit.inexact === true
+                ? `The FB_init of '${hit.reader}' may read '${hit.read}' through a pointer or reference (or a type it cannot resolve) before the FB_init of '${hit.writer}', declared after it, stores into it: the read may be stale`
+                : `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
           : hit.wildcard
-            ? `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, which may not store it (an index is not constant): the read may be stale`
-            : hit.inexact === true
-              ? `The FB_init of '${hit.reader}' may read '${hit.read}' through a pointer or reference (or a type it cannot resolve) before the FB_init of '${hit.writer}', declared after it, stores into it: the read may be stale`
-              : `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
-        : hit.wildcard
-          ? `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', which may store into it (an index is not constant): the value may be stale; assign '${hit.reader}' in a program instead`
-          : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
+            ? `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', which may store into it (an index is not constant): the value may be stale; assign '${hit.reader}' in a program instead`
+            : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
       const span = hit.span;
-      // A read whose path is not known is only ever a warning
-      if ((!this.strict && !this.inOutErrors) || hit.inexact === true) {
+      // A read whose path is not known, or of an instance's own member, is only ever a warning
+      if (
+        (!this.strict && !this.inOutErrors) ||
+        hit.inexact === true ||
+        hit.own === true
+      ) {
         this.addWarning(message, span.startLine, span.startCol, span.file);
         continue;
       }
