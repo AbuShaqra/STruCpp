@@ -332,4 +332,116 @@ FUNCTION_BLOCK Bb VAR_INPUT s : LA.S; END_VAR VAR_OUTPUT q : INT; END_VAR q := s
       expect(run(main, again.archives.map(reload), [])).toBe(6);
     });
   });
+
+  describe("a name two libraries declare as different things", () => {
+    const INTERFACE = "INTERFACE N METHOD M : INT END_METHOD END_INTERFACE\n";
+    const THEIRS: Record<string, [source: string, use: string]> = {
+      STRUCT: [
+        "TYPE N : STRUCT q : INT := 4; END_STRUCT; END_TYPE\n",
+        "r := v.q;",
+      ],
+      block: [
+        "FUNCTION_BLOCK N VAR_OUTPUT q : INT := 4; END_VAR END_FUNCTION_BLOCK\n",
+        "r := v.q;",
+      ],
+      enumeration: [
+        "TYPE N : (K1, K2 := 4) := K2; END_TYPE\n",
+        "IF v = LA.N#K2 THEN r := 4; END_IF;",
+      ],
+    };
+    const OURS: Record<string, [source: string, use: string, value: number]> = {
+      enumeration: [
+        "TYPE N : (M1, M2, M3) := M3; END_TYPE\n",
+        "SEL(x = N#M3, 0, 1)",
+        1,
+      ],
+      ARRAY: ["TYPE N : ARRAY[0..1] OF INT := [8, 9]; END_TYPE\n", "x[1]", 9],
+      subrange: ["TYPE N : INT(5..9); END_TYPE\n", "x", 5],
+      alias: [
+        "TYPE N0 : STRUCT z : INT := 3; END_STRUCT; N : N0 := (z := 6); END_TYPE\n",
+        "x.z",
+        6,
+      ],
+    };
+    const pairs = Object.keys(THEIRS).flatMap((a) =>
+      Object.keys(OURS).map((b) => [a, b] as const),
+    );
+    const libraries = (theirs: string, ours: string): StlibArchive[] => {
+      const [source, use] = OURS[ours]!;
+      const LA = library("LA", theirs);
+      const fb = `FUNCTION Fb : INT VAR x : N; END_VAR Fb := ${use}; END_FUNCTION\n`;
+      return [LA, library("LB", `${source}TYPE Q : N; END_TYPE\n${fb}`, [LA])];
+    };
+
+    it.each(pairs)("keeps LA's %s beside LB's %s", (theirs, ours) => {
+      const [source, use] = THEIRS[theirs]!;
+      const both = libraries(source, ours);
+      expect(run(program(use, "v : LA.N;"), both)).toBe(4);
+    });
+
+    it.each(pairs)("uses, beside LA's %s, LB's %s", (theirs, ours) => {
+      const both = libraries(THEIRS[theirs]![0], ours);
+      expect(run(program("r := Fb();"), both)).toBe(OURS[ours]![2]);
+    });
+
+    it.each(Object.keys(OURS))("uses, beside an INTERFACE, LB's %s", (ours) => {
+      const both = libraries(INTERFACE, ours);
+      const main = program("r := Fb();", "q : LB.Q;");
+      expect(run(main, both)).toBe(OURS[ours]![2]);
+      expect(run(main, [...both].reverse())).toBe(OURS[ours]![2]);
+    });
+
+    it.each([[NAMESPACES], [[...NAMESPACES, "+named_global_lists"]]])(
+      "takes LB's enumeration beside a global of LA: %j",
+      (features) => {
+        const LA = library(
+          "LA",
+          "VAR_GLOBAL mode : INT := 6; END_VAR FUNCTION Fa : INT Fa := mode; END_FUNCTION\n",
+          [],
+          features,
+        );
+        const LB = library(
+          "LB",
+          `TYPE Mode : (M1, M2); END_TYPE
+FUNCTION Fb : INT VAR m : Mode := Mode#M2; END_VAR Fb := Fa(); IF m = Mode.M2 THEN Fb := Fb + 1; END_IF; END_FUNCTION\n`,
+          [LA],
+          features,
+        );
+        const deps = LB.chunks.flatMap((c) => c.deps);
+        expect(
+          deps.filter((d) => d.library === "LA").map((d) => d.name),
+        ).toEqual(["FA"]);
+        expect(run(program("r := Fb();"), [LA, LB], features)).toBe(7);
+        expect(run(program("r := Fb();"), [LB, LA], features)).toBe(7);
+      },
+    );
+  });
+
+  it("refuses an instance for another library's INTERFACE of the name", () => {
+    const I = "INTERFACE I METHOD A : INT END_METHOD END_INTERFACE\n";
+    const LA = library(
+      "LA",
+      `${I}FUNCTION_BLOCK Xa IMPLEMENTS I METHOD PUBLIC A : INT A := 3; END_METHOD END_FUNCTION_BLOCK\n`,
+    );
+    const LB = library(
+      "LB",
+      `INTERFACE I METHOD A : INT END_METHOD METHOD B : INT END_METHOD END_INTERFACE
+FUNCTION Fb : INT VAR_INPUT i : I; END_VAR Fb := i.A(); END_FUNCTION
+FUNCTION_BLOCK Bb VAR_INPUT i : I; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK Xb IMPLEMENTS I METHOD PUBLIC A : INT A := 8; END_METHOD METHOD PUBLIC B : INT END_METHOD END_FUNCTION_BLOCK\n`,
+      [LA],
+    );
+    const wrong = "Cannot assign Xa to LB.I: Xa does not implement LB.I";
+    const call = program("r := Fb(a);", "a : Xa;");
+    expect(messages(call, [LA, LB])).toEqual([wrong]);
+    expect(
+      messages(program("b(i := a);", "a : Xa; b : Bb;"), [LA, LB]),
+    ).toEqual([wrong]);
+    expect(messages(call, [LB, LA])).toEqual([
+      "Cannot assign Xa to I: Xa does not implement I",
+    ]);
+    const right = program("r := Fb(b);", "b : Xb; a : Xa;");
+    expect(run(right, [LA, LB])).toBe(8);
+    expect(run(right, [LB, LA])).toBe(8);
+  });
 });

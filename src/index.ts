@@ -1326,7 +1326,7 @@ function recordedTypeNames(archive: StlibArchive): Set<string> {
 }
 
 /**
- * TYPEs and FUNCTION_BLOCKs the program needs from a library while an earlier
+ * TYPEs, FUNCTION_BLOCKs and INTERFACEs the program needs from a library while an earlier
  * one declares the name too: the symbol table would bind the name inside the
  * later library's declarations (a STRUCT's field) to the earlier library's.
  * Likewise what the program needs of a library whose name it declares itself.
@@ -1339,10 +1339,18 @@ function addHiddenLibraryTypes(
 ): boolean {
   const owners = new Map<string, string>();
   const hidden = new Map<string, string>();
+  /** Names of INTERFACEs, which the program is given as declarations: any use counts. */
+  const interfaces = new Set<string>();
   for (const { manifest } of archives) {
     // A bundled block of the name is replaced, not hidden (withLibraryOverrides)
     if (manifest.isBuiltin) continue;
-    for (const { name } of [...manifest.types, ...manifest.functionBlocks]) {
+    const itfs = manifest.interfaces ?? [];
+    for (const { name } of itfs) interfaces.add(name.toUpperCase());
+    for (const { name } of [
+      ...manifest.types,
+      ...manifest.functionBlocks,
+      ...itfs,
+    ]) {
       const upper = name.toUpperCase();
       const first = owners.get(upper);
       if (first === undefined) owners.set(upper, manifest.name);
@@ -1389,7 +1397,7 @@ function addHiddenLibraryTypes(
       const first = hidden.get(upper);
       if (
         first === undefined ||
-        used.get(library)?.has(upper) !== true ||
+        (used.get(library)?.has(upper) !== true && !interfaces.has(upper)) ||
         first === library ||
         first === STD_FUNCTIONS_LIBRARY ||
         clashRenameRefusal(archive, upper, archives) !== undefined ||
@@ -1448,10 +1456,13 @@ function addLibraryInterfaces(
     ].map((d) => d.name.toUpperCase()),
   );
   const libraryNameTaken = new Set(taken);
+  const declarers = typeNameDeclarers(archives);
   for (const archive of archives) {
     for (const entry of archive.manifest.interfaces ?? []) {
       const emittedUpper = (entry.cppName ?? entry.name).toUpperCase();
       if (taken.has(emittedUpper)) continue;
+      // The name is an earlier library's TYPE or block
+      if (declarers.get(emittedUpper) !== archive) continue;
       const decl = libraryInterfaceDeclaration(
         entry,
         archive.manifest.name,
@@ -4317,6 +4328,7 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
   const aliasTargets = new Map<string, string>();
   const arrays = new Map<string, ArrayShape>();
   const subrangeLows = new Map<string, Expression>();
+  const declarers = typeNameDeclarers(archives);
   for (const archive of archives) {
     const typeHeaders = new Map(
       archive.chunks
@@ -4327,6 +4339,8 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
     for (const { t, key } of archive.manifest.types.flatMap((t) =>
       typeKeys(t).map((key) => ({ t, key })),
     )) {
+      // Another library's block or TYPE has the name: it takes none of this one's
+      if (declarers.get(key) !== archive) continue;
       if (
         t.kind === "alias" &&
         t.arrayDimensions !== undefined &&
@@ -4395,6 +4409,32 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
     }
   }
   return { defaults, aliasTargets, arrays, subrangeLows };
+}
+
+/** Each upper-cased name of a TYPE, block or INTERFACE → the first archive declaring it, a bundled one last. */
+function typeNameDeclarers(
+  archives: readonly StlibArchive[],
+): ReadonlyMap<string, StlibArchive> {
+  const declarers = new Map<string, StlibArchive>();
+  for (const archive of archives) {
+    const m = archive.manifest;
+    for (const d of [
+      ...m.types,
+      ...m.functionBlocks,
+      ...(m.interfaces ?? []),
+    ]) {
+      for (const key of typeKeys(d)) {
+        const before = declarers.get(key);
+        if (
+          before === undefined ||
+          (before.manifest.isBuiltin && !m.isBuiltin)
+        ) {
+          declarers.set(key, archive);
+        }
+      }
+    }
+  }
+  return declarers;
 }
 
 /** The names a library type is found by: its own and its C++ name, upper-cased. */

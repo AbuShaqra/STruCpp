@@ -3916,6 +3916,18 @@ export class CodeGenerator {
       if (archive.manifest.types) {
         this.registerLibraryTypes(archive.manifest.types, archive.chunks);
       }
+      // A block or INTERFACE has its name before a later library's TYPE
+      if (!archive.manifest.isBuiltin) {
+        for (const d of [
+          ...archive.manifest.functionBlocks,
+          ...(archive.manifest.interfaces ?? []),
+        ]) {
+          this.registeredLibraryTypes.add(d.name.toUpperCase());
+          if (d.cppName !== undefined) {
+            this.registeredLibraryTypes.add(d.cppName.toUpperCase());
+          }
+        }
+      }
     }
     this.inheritLibraryInOuts();
     this.aliasLibraryEnums();
@@ -4295,6 +4307,8 @@ export class CodeGenerator {
           enumDescriptors.push({ name: td.name, members: memberNames });
         }
       } else {
+        // A library's enumeration of the name is not this TYPE
+        this.enumTypeMembers.delete(td.name.toUpperCase());
         // An alias of an enumeration is an enumeration type of the same members.
         const base = enumBehindAlias(ast.types, td);
         if (base?.definition.kind === "EnumDefinition") {
