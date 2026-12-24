@@ -20155,13 +20155,33 @@ export class TypeChecker {
             canonicalElementaryName(value.base.toUpperCase()) ||
           (allowDerived &&
             target.chain.length === 1 &&
-            this.fbReferenceDerived(target.base, value.base));
+            this.fbReferenceDerived(target.base, value.base)) ||
+          this.sameArrayTargets(target, value);
     return (
       target.chain.length === value.chain.length &&
       target.chain.every((kind, i) => kind === value.chain[i]) &&
       sameBase &&
       !stringLengthsDiffer(target, value)
     );
+  }
+
+  /** Two shapes refer to ARRAYs of the same bounds and elements, stored as one C++ type, by any name. */
+  private sameArrayTargets(a: ReferenceShape, b: ReferenceShape): boolean {
+    const identity = this.arrayTargetIdentity(a);
+    const other = this.arrayTargetIdentity(b);
+    return (
+      identity !== undefined &&
+      other !== undefined &&
+      (identity === other || this.sameSubranges(identity, other))
+    );
+  }
+
+  /** The storage identity of the ARRAY a shape refers to, inline or named; undefined for another target. */
+  private arrayTargetIdentity(shape: ReferenceShape): string | undefined {
+    return shape.arrayKey !== undefined
+      ? withInlineTypeKeys(shape.arrayKey, this.symbolTables)
+      : this.arrayIdentity({ name: shape.base, referenceKind: "none" })
+          ?.storage;
   }
 
   /** A REF_TO initial value that names another reference of the same target. */
@@ -34457,7 +34477,28 @@ export class TypeChecker {
     if (!held(t) && !held(v)) return;
     const kt = this.comparedTargetKey(t);
     const kv = this.comparedTargetKey(v);
-    if (kt === undefined || kv === undefined || kt.exact === kv.exact) return;
+    const differ =
+      kt !== undefined && kv !== undefined && kt.exact !== kv.exact;
+    // Elements of an alias type or a subrange are held raw, INT itself is not
+    const operand =
+      inner.kind === "RefExpression"
+        ? inner.operand
+        : isAdrCall(inner, this.findUserFunction("ADR") !== undefined)
+          ? stripEnEno([...inner.arguments])[0]?.value
+          : undefined;
+    const stored =
+      operand === undefined
+        ? undefined
+        : this.accessedStorageType(operand, scope);
+    const from =
+      stored === undefined ? undefined : this.arrayIdentity(stored)?.storage;
+    const to = this.arrayTargetIdentity(t);
+    const storedApart =
+      from !== undefined &&
+      to !== undefined &&
+      from !== to &&
+      !this.sameSubranges(from, to);
+    if (!differ && !storedApart) return;
     this.addError(
       `Cannot assign ${describeReferenceShape({ ...v, chain: ["ref_to"] })} to ${describeReferenceShape(t)}: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type`,
       value.sourceSpan.startLine,
@@ -34628,6 +34669,9 @@ export class TypeChecker {
       }
       const shape = this.declaredReferenceShape(inner, scope);
       if (shape === undefined || shape.chain.length === 0) return;
+      if (this.sameReferenceShape(target, this.aliasExpandedShape(shape))) {
+        return;
+      }
       if (shape.chain[0] === "ref_to" && shape.arrayKey !== undefined) {
         if (shape.arrayKey !== targetKey) {
           fail(describeReferenceShape(shape), holdSuffix);
@@ -34642,6 +34686,13 @@ export class TypeChecker {
     if (type === undefined) return;
     const levels = this.referenceLevelsOfType(type);
     if (levels.length === 0) return;
+    const named = this.declaredReferenceShape(inner, scope);
+    if (
+      named !== undefined &&
+      this.sameReferenceShape(target, this.aliasExpandedShape(named))
+    ) {
+      return;
+    }
     const keys = this.arrayStorageKeys(type);
     if (keys === undefined) {
       fail(
@@ -34794,11 +34845,7 @@ export class TypeChecker {
       const sameLevels =
         t.chain.length === v.chain.length &&
         t.chain.every((kind, i) => kind === v.chain[i]);
-      const same =
-        t.arrayKey !== undefined &&
-        v.arrayKey !== undefined &&
-        t.arrayKey === v.arrayKey;
-      return sameLevels && same ? undefined : v;
+      return sameLevels && this.sameArrayTargets(t, v) ? undefined : v;
     }
     const enumeration = (name: string): string | undefined => {
       const base = this.aliasBase(name).toUpperCase();
