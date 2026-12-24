@@ -393,9 +393,6 @@ describe("an interface given an instance returned by value", () => {
     "q := a.X();",
     "q := FF();",
     "q := a.P;",
-    "r1 := FG(a.X());",
-    "r1 := FG(i := a.P);",
-    "a(itf := a.X());",
     "a.IP := a.X();",
     "s.i1 := FF();",
     "aa[1] := (FF());",
@@ -410,6 +407,15 @@ describe("an interface given an instance returned by value", () => {
       "Cannot assign FX to I: the instance is a copy that ends with the statement; store it in a variable first",
     ]);
   });
+
+  it.each(["r1 := FG(a.X());", "r1 := FG(i := a.P);"])(
+    "takes the argument of %s, which lasts as long as the call",
+    (statement) => {
+      expect(
+        errorsOf(`${INSTANCE_BLOCKS}${statement}\nEND_PROGRAM\n`, IN_TWINCAT),
+      ).toEqual([]);
+    },
+  );
 });
 
 describe("a PRIVATE or ABSTRACT FB_init", () => {

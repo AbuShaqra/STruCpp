@@ -26334,12 +26334,14 @@ export class TypeChecker {
   /**
    * A value stored in a variable of interface `target`: NULL, an instance of
    * an implementing FB (THIS included) or a variable of the same or an
-   * extending interface. Anything this compile cannot resolve passes.
+   * extending interface. Anything this compile cannot resolve passes. An
+   * `argument` may be a returned instance: the call keeps it until it ends.
    */
   private checkInterfaceValue(
     target: string,
     valueType: IECType | undefined,
     value: Expression,
+    argument = false,
   ): void {
     if (isUntypedZero(value)) {
       this.checkInterfaceZero(target, value);
@@ -26372,7 +26374,7 @@ export class TypeChecker {
         );
         return;
       }
-      this.checkInterfaceValue(target, ref.referencedType, value);
+      this.checkInterfaceValue(target, ref.referencedType, value, argument);
       return;
     } else {
       source = typeNameUtil(valueType);
@@ -26391,6 +26393,7 @@ export class TypeChecker {
       return;
     }
     if (
+      !argument &&
       this.isFbTypeName(this.aliasBase(source)) &&
       this.lastResolvedScope !== undefined &&
       this.givesInstanceCopy(value, this.lastResolvedScope)
@@ -32191,6 +32194,7 @@ export class TypeChecker {
         this.interfaceNameOf(input.type.name) ?? input.type.name,
         arg.value.resolvedType,
         arg.value,
+        true,
       );
     });
   }

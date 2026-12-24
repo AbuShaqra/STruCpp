@@ -96,7 +96,7 @@ END_PROGRAM
     ).toEqual([]);
   });
 
-  it("still refuses a property of a constant instance as a constant", () => {
+  it("still refuses to bind a property of a constant instance", () => {
     const h = `FUNCTION_BLOCK H
 VAR_INPUT d : INT; END_VAR
 VAR v : INT; END_VAR
@@ -115,7 +115,7 @@ r REF= kh.P;
 END_PROGRAM
 `),
     ).toEqual([
-      "ADR() cannot take the constant 'kh': a write through the address would change it",
+      "ADR() needs a variable, not the value PROPERTY 'P' gives: its getter returns a copy; assign it to a variable first",
       "REF= cannot be bound to the constant 'kh'",
     ]);
     expect(
