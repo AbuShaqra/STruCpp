@@ -69,6 +69,7 @@ import type {
   Visibility,
 } from "../frontend/ast.js";
 import type { CompileError, SourceSpan } from "../types.js";
+import type { EnumNameClash } from "./enum-name-clash.js";
 import {
   describeInlineType,
   displayInlineTypes,
@@ -7109,6 +7110,18 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** `VAR PUBLIC` where no FUNCTION_BLOCK declares the section. */
+  private refuseVarAccessSpecifier(block: VarBlock): void {
+    const access = block.access?.[0];
+    if (access === undefined) return;
+    this.addError(
+      `${access} applies only to a VAR section of a FUNCTION_BLOCK, not to ${block.blockType} here`,
+      block.sourceSpan.startLine,
+      block.sourceSpan.startCol,
+      block.sourceSpan.file,
+    );
+  }
+
   /**
    * A variable access specifier (PUBLIC, PRIVATE, PROTECTED, INTERNAL) is
    * allowed on a FUNCTION_BLOCK's own VAR section only, once (Ed. 3 6.6.5.10:
@@ -7124,15 +7137,9 @@ export class SemanticAnalyzer {
       if (node.kind !== "VarBlock") return;
       const block = node as VarBlock;
       const access = block.access ?? [];
-      if (access.length === 0) return;
       const at = block.sourceSpan;
       if (!allowed.has(block)) {
-        this.addError(
-          `${access[0]!} applies only to a VAR section of a FUNCTION_BLOCK, not to ${block.blockType} here`,
-          at.startLine,
-          at.startCol,
-          at.file,
-        );
+        this.refuseVarAccessSpecifier(block);
       } else if (access.length > 1) {
         this.addError(
           `A VAR section takes one access specifier, not ${access.join(" and ")}`,
@@ -9689,16 +9696,13 @@ export class SemanticAnalyzer {
     return true;
   }
 
-  /**
-   * An ARRAY[*] has no size of its own, so it is only a parameter bound to
-   * the caller's array (Ed. 3 6.5.3): a FUNCTION or METHOD VAR_INPUT,
-   * VAR_OUTPUT or VAR_IN_OUT, or a FUNCTION_BLOCK VAR_IN_OUT. Anywhere else
-   * (a global, a local, an FB or PROGRAM member, a STRUCT field) it is
-   * refused. A UNION member is refused by union.ts; a VAR_EXTERNAL names a
-   * global, which is refused.
-   */
-  private refuseVariableLengthStorage(ast: CompilationUnit): void {
-    const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
+  /** The TYPEs of `ast` and of its libraries, by upper-case name. */
+  private typesWithLibraries(
+    ast: CompilationUnit | undefined,
+  ): Map<string, TypeDeclaration> {
+    const types = new Map(
+      (ast?.types ?? []).map((t) => [t.name.toUpperCase(), t]),
+    );
     // A library ARRAY[*] TYPE (`TYPE T : ARRAY[*] OF INT`) is a variable-length
     // type a consumer's declarations must refuse too
     for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
@@ -9708,6 +9712,19 @@ export class SemanticAnalyzer {
       const declaration = sym.declaration as TypeDeclaration | undefined;
       if (declaration !== undefined) types.set(upper, declaration);
     }
+    return types;
+  }
+
+  /**
+   * An ARRAY[*] has no size of its own, so it is only a parameter bound to
+   * the caller's array (Ed. 3 6.5.3): a FUNCTION or METHOD VAR_INPUT,
+   * VAR_OUTPUT or VAR_IN_OUT, or a FUNCTION_BLOCK VAR_IN_OUT. Anywhere else
+   * (a global, a local, an FB or PROGRAM member, a STRUCT field) it is
+   * refused. A UNION member is refused by union.ts; a VAR_EXTERNAL names a
+   * global, which is refused.
+   */
+  private refuseVariableLengthStorage(ast: CompilationUnit): void {
+    const types = this.typesWithLibraries(ast);
     const isVariableLength = (type: TypeReference): boolean =>
       this.isVariableLengthType(type, types);
     const refuse = (decl: VarDeclaration, where: string): void => {
@@ -12633,9 +12650,7 @@ export class SemanticAnalyzer {
     );
 
     // Validate type references in SETUP and TEST var blocks
-    const sourceTypes = new Map(
-      (sourceAst?.types ?? []).map((t) => [t.name.toUpperCase(), t] as const),
-    );
+    const sourceTypes = this.typesWithLibraries(sourceAst);
     if (testFile.setup) {
       this.validateTestVarBlocks(
         testFile.setup.varBlocks,
@@ -12687,7 +12702,7 @@ export class SemanticAnalyzer {
     }
 
     if (sourceAst !== undefined) {
-      this.settleTestInitialNames(testFile, sourceAst);
+      this.settleTestNames(testFile, sourceAst);
     }
 
     this.constantAst = sourceAst;
@@ -13377,8 +13392,11 @@ export class SemanticAnalyzer {
     this.warnings = [...warnings, ...found[1]!];
   }
 
-  /** Initial values of SETUP and TEST blocks naming a variable and an enumerator. */
-  private settleTestInitialNames(
+  /** CASE labels of a test file naming a variable and an enumerator, to settle with their selector. */
+  private testCaseLabels: ReadonlyMap<Expression, EnumNameClash> = new Map();
+
+  /** Names in SETUP, TEARDOWN and TEST blocks that are a variable's and an enumerator's. */
+  private settleTestNames(
     testFile: TestFile,
     sourceAst: CompilationUnit,
   ): void {
@@ -13387,12 +13405,13 @@ export class SemanticAnalyzer {
       name: string,
       blocks: VarBlock[],
       visible: VarBlock[],
+      body: Statement[],
     ): ProgramDeclaration => ({
       kind: "ProgramDeclaration",
       sourceSpan: (blocks[0] ?? sourceAst).sourceSpan,
       name,
       varBlocks: visible,
-      body: [],
+      body,
       methods: [],
       actions: [],
     });
@@ -13404,16 +13423,25 @@ export class SemanticAnalyzer {
       (feature, construct) => this.featureMessage(feature, construct),
       this.iec3Rules,
     );
-    const found = checker.settleTestInitialNames({
+    const found = checker.settleTestNames({
       ...sourceAst,
       types: [...sourceAst.types, ...(testFile.inlineTypes ?? [])],
       programs: [
-        program("__SETUP", setup, setup),
+        program("__SETUP", setup, setup, [
+          ...(testFile.setup?.body ?? []),
+          ...(testFile.teardown?.body ?? []),
+        ]),
         ...testFile.testCases.map((tc, i) =>
-          program(`__TEST${i}`, tc.varBlocks, [...setup, ...tc.varBlocks]),
+          program(
+            `__TEST${i}`,
+            tc.varBlocks,
+            [...setup, ...tc.varBlocks],
+            tc.body,
+          ),
         ),
       ],
     });
+    this.testCaseLabels = found.caseLabels;
     // SETUP's declarations are read again beside each TEST's
     const seen = new Set<string>();
     const fresh = (d: CompileError): boolean => {
@@ -13455,7 +13483,13 @@ export class SemanticAnalyzer {
         (feature, construct) => this.featureMessage(feature, construct),
         this.iec3Rules,
       );
-      const found = checker.checkTestBody(varBlocks, body, scope, ast);
+      const found = checker.checkTestBody(
+        varBlocks,
+        body,
+        scope,
+        ast,
+        this.testCaseLabels,
+      );
       this.errors.push(...found.errors);
       // The checks before this one report some of the same
       const at = (d: CompileError): string =>
@@ -14021,7 +14055,6 @@ export class SemanticAnalyzer {
     );
     const check = (block: VarBlock, where: string): void => {
       if (block.blockType !== "VAR_EXTERNAL") return;
-      this.refuseExternalInitialValues(block);
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           const symbol = globals.lookup(name);
@@ -14138,22 +14171,22 @@ export class SemanticAnalyzer {
     types: ReadonlyMap<string, TypeDeclaration> = new Map(),
   ): void {
     for (const block of varBlocks) {
-      if (block.isConstant) {
-        if (block.blockType === "VAR_OUTPUT") {
-          this.addError(
-            "VAR_OUTPUT cannot be CONSTANT",
-            block.sourceSpan.startLine,
-            block.sourceSpan.startCol,
-            block.sourceSpan.file,
-          );
-        } else if (block.blockType === "VAR_IN_OUT") {
-          this.requireFeature(
-            FEATURES.var_in_out_constant,
-            "VAR_IN_OUT CONSTANT",
-            block.sourceSpan,
-          );
-        }
+      if (!TEST_VAR_BLOCKS.has(block.blockType)) {
+        const { startLine, startCol, file } = block.sourceSpan;
+        this.addError(
+          `${block.blockType} is not allowed in ${context}: ${
+            block.blockType === "VAR_GLOBAL"
+              ? "a test names a global of the sources directly"
+              : "it has no caller; declare the variables in VAR"
+          }`,
+          startLine,
+          startCol,
+          file,
+        );
+        continue;
       }
+      this.validateVarModifiers(block, true);
+      this.refuseVarAccessSpecifier(block);
       for (const decl of block.declarations) {
         if (decl.address !== undefined && !isWildcardAddress(decl.address)) {
           this.addError(
@@ -14164,21 +14197,19 @@ export class SemanticAnalyzer {
           );
         }
         this.refuseElementVla(decl, types);
-        this.validateSingleTypeReference(decl.type, context);
         if (
-          block.isConstant &&
-          block.blockType !== "VAR_INPUT" &&
-          block.blockType !== "VAR_IN_OUT" &&
           block.blockType !== "VAR_EXTERNAL" &&
-          decl.initialValue === undefined
+          this.isVariableLengthType(decl.type, types)
         ) {
-          this.addWarning(
-            `CONSTANT variable '${decl.names.join(", ")}' has no initializer; it gets the default value of its type`,
-            decl.sourceSpan.startLine,
-            decl.sourceSpan.startCol,
-            decl.sourceSpan.file,
+          const at = decl.type.sourceSpan ?? decl.sourceSpan;
+          this.addError(
+            `'${decl.names.join(", ")}' is a variable-length ARRAY[*] in ${context}: it needs fixed bounds there`,
+            at.startLine,
+            at.startCol,
+            at.file,
           );
         }
+        this.validateSingleTypeReference(decl.type, context);
       }
     }
   }
@@ -14326,6 +14357,13 @@ export class SemanticAnalyzer {
     });
   }
 }
+
+/** The variable sections a SETUP or TEST holds. */
+const TEST_VAR_BLOCKS: ReadonlySet<string> = new Set([
+  "VAR",
+  "VAR_TEMP",
+  "VAR_EXTERNAL",
+]);
 
 /** The sections whose variables a call gives. */
 const PARAMETER_BLOCKS: ReadonlySet<string> = new Set([

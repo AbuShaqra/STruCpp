@@ -263,3 +263,134 @@ END_TEST
     expect(r.out + r.err).toContain("1 test, 1 passed, 0 failed");
   }, 120000);
 });
+
+/** The errors and warnings of a run, as `line: message`. */
+const messages = (r: Run): string[] =>
+  [...r.err.matchAll(/^t\.st:(\d+):\d+: (?:error|warning): (.*)$/gm)].map(
+    (m) => `${m[1]}: ${m[2]}`,
+  );
+
+describe("variable sections of a test file", () => {
+  it("are checked as a POU's", async () => {
+    const r = await test(
+      `TYPE AV : ARRAY[*] OF INT; END_TYPE
+VAR_GLOBAL g1 : INT := 4; END_VAR
+`,
+      `SETUP VAR PUBLIC sp : INT; END_VAR
+VAR RETAIN CONSTANT src : INT := 1; END_VAR END_SETUP
+TEST 'a' VAR a : ARRAY[*] OF INT; END_VAR
+VAR b : AV; END_VAR
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+VAR_IN_OUT io : INT; END_VAR
+VAR_GLOBAL g : INT; END_VAR
+VAR_EXTERNAL g1 : INT := 4; END_VAR
+VAR_TEMP RETAIN t : INT; END_VAR
+END_TEST
+`,
+    );
+    expect(r.status).toBe(1);
+    const parameters = "it has no caller; declare the variables in VAR";
+    expect(messages(r)).toEqual([
+      "1: PUBLIC applies only to a VAR section of a FUNCTION_BLOCK, not to VAR here",
+      "2: Variable cannot be both RETAIN and CONSTANT",
+      "3: 'a' is a variable-length ARRAY[*] in TEST 'a': it needs fixed bounds there",
+      "4: 'b' is a variable-length ARRAY[*] in TEST 'a': it needs fixed bounds there",
+      `5: VAR_INPUT is not allowed in TEST 'a': ${parameters}`,
+      `6: VAR_OUTPUT is not allowed in TEST 'a': ${parameters}`,
+      `7: VAR_IN_OUT is not allowed in TEST 'a': ${parameters}`,
+      "8: VAR_GLOBAL is not allowed in TEST 'a': a test names a global of the sources directly",
+      "9: VAR_EXTERNAL 'g1' cannot have an initial value: the VAR_GLOBAL it names has it",
+      "10: VAR_TEMP cannot be RETAIN",
+    ]);
+  });
+
+  it.skipIf(!hasGpp)(
+    "hold VAR, VAR_TEMP, VAR_EXTERNAL, CONSTANT and RETAIN",
+    async () => {
+      const r = await test(
+        "VAR_GLOBAL g1 : INT := 4; END_VAR",
+        `TEST 'a' VAR_EXTERNAL g1 : INT; END_VAR
+VAR_TEMP t : INT := 2; END_VAR VAR RETAIN r : INT := 3; END_VAR
+VAR CONSTANT c : INT := 4; END_VAR VAR a : ARRAY[1..c] OF INT; END_VAR
+a[c] := t + r; ASSERT_EQ(a[4], 5); ASSERT_EQ(g1, 4);
+END_TEST
+`,
+      );
+      expect(r.out + r.err).toContain("1 test, 1 passed, 0 failed");
+    },
+    120000,
+  );
+});
+
+describe.skipIf(!hasGpp)("rules of a POU in a test", () => {
+  it("warn of a name that is a variable's and an enumerator's", async () => {
+    const r = await test(
+      "TYPE E : (ea, eb, ec); END_TYPE",
+      `TEST 'a' VAR ea : INT := 1; ec : INT; e1 : E; e2 : E := E#ec; k : INT; END_VAR
+e1 := ea;
+CASE e2 OF
+ec: k := 5; END_CASE;
+ASSERT_EQ(e1, eb); ASSERT_EQ(k, 5);
+END_TEST
+`,
+    );
+    expect(r.out).toContain("1 test, 1 passed, 0 failed");
+    const found = messages(r);
+    expect(found).toHaveLength(2);
+    expect(found[0]).toMatch(/^2: 'ea' names both .* it means the variable/);
+    expect(found[1]).toMatch(/^4: 'ec' names both .* it means the enumerator/);
+  }, 120000);
+
+  it("check the arguments of a PROGRAM called by its name", async () => {
+    const program = `PROGRAM P VAR_INPUT q : INT; END_VAR VAR_IN_OUT g : INT; END_VAR g := q; END_PROGRAM
+`;
+    const [bound, wrong, strict] = await Promise.all([
+      test(
+        program,
+        `TEST 'a' VAR i : INT; j : REAL; END_VAR
+P(q := 3, g := i); ASSERT_EQ(i, 3);
+P(q := 4, g := j); ASSERT_EQ(j, 4.0);
+P(q := 5, g := i);
+P(q := 6);
+ASSERT_EQ(i, 6);
+END_TEST
+`,
+      ),
+      test(
+        program,
+        `TEST 'a' VAR s : STRING; i : INT; END_VAR
+P(g := 3);
+P(q := s, g := i);
+END_TEST
+`,
+      ),
+      test(program, "TEST 'a' P(); END_TEST", "--dialect", "iec-3"),
+    ]);
+    expect(bound.out).toContain("1 test, 1 passed, 0 failed");
+    expect(messages(bound)).toContain(
+      "5: VAR_IN_OUT 'g' is not assigned in this call; the call keeps the binding of the previous call",
+    );
+    expect(wrong.status).toBe(1);
+    expect(messages(wrong)).toEqual([
+      "2: VAR_IN_OUT 'g' must be bound to a variable, not a literal",
+      "3: Cannot assign STRING to INT",
+    ]);
+    expect(messages(strict)).toEqual([
+      "1: VAR_IN_OUT 'g' is not assigned in this call",
+    ]);
+  }, 120000);
+
+  it("ADVANCE_TIME takes a subrange of an integer", async () => {
+    const r = await test(
+      `TYPE SB : INT(0..10); SA : SB; EN : (e1, e2); END_TYPE
+`,
+      `TEST 'a' VAR x : SB := 5; y : SA := 2; z : INT(1..4); a : ARRAY[0..1] OF SB; END_VAR
+ADVANCE_TIME(x); ADVANCE_TIME(y); ADVANCE_TIME(z); ADVANCE_TIME(a[1]);
+ADVANCE_TIME(999992); ASSERT_EQ(TIME(), T#1ms);
+END_TEST
+`,
+    );
+    expect(r.out + r.err).toContain("1 test, 1 passed, 0 failed");
+  }, 120000);
+});

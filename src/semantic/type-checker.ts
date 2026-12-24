@@ -1646,11 +1646,13 @@ export class TypeChecker {
     body: readonly TestStatement[],
     scope: Scope,
     ast: CompilationUnit | undefined,
+    caseLabels: ReadonlyMap<Expression, EnumNameClash> = new Map(),
   ): { errors: CompileError[]; warnings: CompileError[] } {
     this.testBody = true;
     this.errors = [];
     this.warnings = [];
     this.wholeTestBody = true;
+    this.caseLabelClashes = new Map(caseLabels);
     this.ast = ast;
     this.collectWriteTargets(body as readonly ASTNode[]);
     const nodes: readonly ASTNode[] = [...varBlocks, ...body];
@@ -2350,14 +2352,15 @@ export class TypeChecker {
     if (type.typeKind === "elementary") {
       if (isGenericGroupType(type)) return;
       const name = canonicalElementaryName(
-        this.aliasBase((type as ElementaryType).name),
+        this.ordinalBase((type as ElementaryType).name),
       );
       if (
         name === "TIME" ||
         name === "LTIME" ||
         (name !== "REAL" &&
           name !== "LREAL" &&
-          (this.isIntegerType(type) || TABLE35_NUMBERS.has(name)))
+          (this.isIntegerType(this.elementaryTypes[name] ?? type) ||
+            TABLE35_NUMBERS.has(name)))
       ) {
         return;
       }
@@ -18994,21 +18997,35 @@ export class TypeChecker {
   }
 
   /**
-   * The initial values of a test file (`unit`, whose PROGRAMs are its bodies)
-   * that name a variable and an enumerator, settled as in a POU.
+   * The names of a test file (`unit`, whose PROGRAMs are its bodies) that are
+   * a variable's and an enumerator's, settled as in a POU. `caseLabels` are
+   * settled with their selector, by {@link checkTestBody}.
    */
-  settleTestInitialNames(unit: CompilationUnit): {
+  settleTestNames(unit: CompilationUnit): {
     errors: CompileError[];
     warnings: CompileError[];
+    caseLabels: Map<Expression, EnumNameClash>;
   } {
+    const caseLabels = new Map<Expression, EnumNameClash>();
     this.errors = [];
     this.warnings = [];
     for (const hit of enumNameClashes(unit, this.libraryNames(), true)) {
-      if (!hit.initialValue) continue;
+      if (hit.caseLabel) {
+        caseLabels.set(hit.expression, hit);
+        continue;
+      }
+      if (!hit.initialValue) {
+        this.reportEnumNameClash(hit, "variable");
+        continue;
+      }
       hit.expression.enumType = hit.enumerators[0]!.enumType.name;
       if (hit.ownValue !== true) this.reportEnumNameClash(hit, "initial");
     }
-    return { errors: [...this.errors], warnings: [...this.warnings] };
+    return {
+      errors: [...this.errors],
+      warnings: [...this.warnings],
+      caseLabels,
+    };
   }
 
   /** What the libraries declare, for `enumNameClashes`. */
@@ -37345,7 +37362,7 @@ export class TypeChecker {
 
   /**
    * The PROGRAM a call invokes: a bare `P(...)` reached by name (with
-   * program_methods on) or a variable, member, array element or reference of a
+   * program_methods on, or in a test) or a variable, member, array element or reference of a
    * PROGRAM type; undefined otherwise.
    */
   private programCallDeclaration(
@@ -37355,7 +37372,10 @@ export class TypeChecker {
     if (expr.instance === undefined && !expr.functionName.includes(".")) {
       const sym = scope.lookup(expr.functionName);
       if (sym?.kind === "program") {
-        if (!hasFeature(this.features, FEATURES.program_methods)) {
+        if (
+          !this.testBody &&
+          !hasFeature(this.features, FEATURES.program_methods)
+        ) {
           return undefined;
         }
         return declarationNamed(this.ast?.programs, sym.name.toUpperCase());
