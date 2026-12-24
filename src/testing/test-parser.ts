@@ -136,6 +136,7 @@ export function parseTestFile(
       FEATURES.repeated_semicolons,
     ),
     caseElseAnywhere: hasFeature(dialect.features, FEATURES.case_else_anywhere),
+    forAnyVariable: hasFeature(dialect.features, FEATURES.for_any_variable),
   });
 
   if (parseResult.errors.length > 0) {

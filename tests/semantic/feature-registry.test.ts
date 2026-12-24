@@ -122,6 +122,9 @@ const EXPECTED_FEATURE_IDS = [
   "fb_exit",
   "multiline_strings",
   "empty_constructs",
+  "for_any_variable",
+  "derived_pointer_inouts",
+  "no_positional_block_arguments",
 ];
 
 const DEFAULT_FEATURE_IDS = [

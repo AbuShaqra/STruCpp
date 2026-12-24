@@ -10,6 +10,7 @@
  * Sub-Phase C: Validates type rules (assignment compatibility, conditions, FOR vars, function args).
  */
 
+import { forTargetText } from "../frontend/for-target.js";
 import { bitRuns } from "../backend/bit-runs.js";
 import { escapingAddresses } from "./escaping-addresses.js";
 import { internalToOtherLibrary } from "./group-internal.js";
@@ -72,6 +73,7 @@ import type {
   AssignmentStatement,
   CaseStatement,
   ForStatement,
+  WhileStatement,
   DeleteStatement,
   DrefExpression,
   Expression,
@@ -14549,6 +14551,46 @@ export class TypeChecker {
     return true;
   }
 
+  /** The control variable of a FOR written out: an integer, or what a plain variable may be besides. */
+  private checkForTarget(stmt: WhileStatement, scope: Scope): void {
+    const { target, start, end, step, withoutBody } = stmt.forLoop!;
+    if (this.strict && withoutBody === true) {
+      this.addStrictErrorAt("A FOR loop must have a body", stmt.sourceSpan);
+    }
+    // Refused by the parser already
+    if (!hasFeature(this.features, FEATURES.for_any_variable)) return;
+    const type = this.resolveExprType(target, scope);
+    if (type === undefined || this.isPointerValued(target, scope)) return;
+    const base =
+      this.elementaryTypes[
+        this.subrangeAsBase(typeNameUtil(type))?.toUpperCase() ?? ""
+      ] ?? this.elementaryAliasBase(type);
+    const name = forTargetText(target);
+    if (
+      !_isTypeInCategory(base, "ANY_INT") &&
+      !(type.typeKind === "enum" && this.enumsAreNumbers()) &&
+      !(
+        !this.strict &&
+        hasFeature(this.features, FEATURES.permissive_for) &&
+        this.isBitStringTarget(base)
+      )
+    ) {
+      this.addError(
+        `FOR control variable '${name}' must be an integer type, got ${typeNameUtil(type)}`,
+        target.sourceSpan.startLine,
+        target.sourceSpan.startCol,
+        target.sourceSpan.file,
+      );
+      return;
+    }
+    this.warnEndlessFor(
+      { start, end, body: stmt.body, ...(step !== undefined ? { step } : {}) },
+      name,
+      type,
+      scope,
+    );
+  }
+
   /** The bounds of a FOR over an enumeration's numbers. */
   private checkEnumFor(
     stmt: ForStatement,
@@ -28797,6 +28839,7 @@ export class TypeChecker {
 
       case "WhileStatement": {
         this.checkStrictTerminator(stmt);
+        if (stmt.forLoop !== undefined) this.checkForTarget(stmt, scope);
         const condType = this.resolveExprType(stmt.condition, scope);
         this.validateCondition(condType, stmt.condition);
         this.checkLoopBody(stmt.body, scope);
@@ -29408,7 +29451,7 @@ export class TypeChecker {
    * around before it is greater. An EXIT or RETURN in the body may end it.
    */
   private warnEndlessFor(
-    stmt: ForStatement,
+    stmt: Pick<ForStatement, "start" | "end" | "step" | "body">,
     spelled: string,
     control: IECType,
     scope: Scope,
@@ -29693,6 +29736,7 @@ export class TypeChecker {
       stmt.sourceSpan.startCol,
       stmt.sourceSpan.file,
     );
+    this.hint(FEATURES.for_any_variable);
   }
 
   /** Control-variable alterations reported as errors (iec-3 drops its Ed. 3 warning there). */
@@ -34097,7 +34141,7 @@ export class TypeChecker {
       if (!input) return;
       bound.add(input.name.toUpperCase());
       if (input.inOutKindOnly === true && !arg.isOutput) {
-        this.refuseInOutOfOtherKind(input, arg.value, scope);
+        this.refuseInOutOfOtherKind(input, arg, scope);
       }
       if (!input.inOut || arg.isOutput) return;
       if (
@@ -34883,6 +34927,15 @@ export class TypeChecker {
       return;
     }
     if (this.checkReferenceInOut(input, argType, value)) return;
+    if (this.pointsToDerivedBlock(input.type, argType)) {
+      arg.inOutCopy = true;
+      if (
+        this.bindsAliasValue(value, variable?.isExternal === true, declaredType)
+      ) {
+        arg.inOutSameStorage = true;
+      }
+      return;
+    }
     if (this.checkPointerInOut(input, argType, value)) return;
     if (this.refuseUncopiableInOut(input, argType, value)) return;
     const structCopy = this.structBaseCopy(input.type.name, argType.name);
@@ -35638,9 +35691,10 @@ export class TypeChecker {
   /** The type checks of a library's in-out not otherwise checked: a variable argument only. */
   private refuseInOutOfOtherKind(
     input: CallInput,
-    value: Expression,
+    arg: Argument,
     scope: Scope,
   ): void {
+    const { value } = arg;
     if (value.kind !== "VariableExpression") return;
     const upper = value.name.toUpperCase();
     const sym =
@@ -35655,9 +35709,42 @@ export class TypeChecker {
         ? resolveAccessType(declared.type, value, this.memberOrPropertyLookup)
         : declared.type;
     if (argType === undefined) return;
+    if (this.pointsToDerivedBlock(input.type, argType)) {
+      arg.inOutCopy = true;
+      return;
+    }
     if (this.checkPointerInOut(input, argType, value)) return;
     if (this.refuseBlockInOut(input, argType, value)) return;
     this.refuseUncopiableInOut(input, argType, value);
+  }
+
+  /**
+   * A POINTER TO a derived block given to an in-out POINTER TO its base, each
+   * written out or by a TYPE alias (feature derived_pointer_inouts). Without
+   * the feature its error names it.
+   */
+  private pointsToDerivedBlock(param: AccessType, arg: AccessType): boolean {
+    return (
+      hasFeature(this.features, FEATURES.derived_pointer_inouts) &&
+      this.isDerivedBlockPointer(param, arg)
+    );
+  }
+
+  private isDerivedBlockPointer(param: AccessType, arg: AccessType): boolean {
+    const [to, from] = [param, arg].map((t) => this.expandAccessAlias(t));
+    const plain = (t: AccessType): boolean =>
+      t.referenceKind === "pointer_to" &&
+      (t.referenceChain?.length ?? 1) === 1 &&
+      t.arrayDimensions === undefined &&
+      this.isFbTypeName(this.aliasBase(t.name));
+    return (
+      to !== undefined &&
+      from !== undefined &&
+      plain(to) &&
+      plain(from) &&
+      this.aliasBase(to.name) !== this.aliasBase(from.name) &&
+      this.fbReferenceDerived(to.name, from.name)
+    );
   }
 
   /**
@@ -35730,6 +35817,9 @@ export class TypeChecker {
       value.sourceSpan.startCol,
       value.sourceSpan.file,
     );
+    if (this.isDerivedBlockPointer(input.type, argType)) {
+      this.hint(FEATURES.derived_pointer_inouts);
+    }
     return true;
   }
 
@@ -35818,6 +35908,9 @@ export class TypeChecker {
         value.sourceSpan.startCol,
         value.sourceSpan.file,
       );
+      if (this.isDerivedBlockPointer(input.type, argType)) {
+        this.hint(FEATURES.derived_pointer_inouts);
+      }
       return true;
     };
     if (param === "interface" && (arg === "block" || arg === "interface")) {
@@ -44408,6 +44501,12 @@ export class TypeChecker {
     ) {
       return;
     }
+    if (
+      kind === "FUNCTION_BLOCK" &&
+      this.refusePositionalBlockArguments(name, positional, bound)
+    ) {
+      return;
+    }
     if (mixed && strict) {
       this.addStrictErrorAt(
         `The call of '${name}' mixes named and positional arguments: IEC 61131-3 Ed. 3 allows one form in a call`,
@@ -44431,6 +44530,35 @@ export class TypeChecker {
       positional: positional.length > 0 && !mixed,
       strict,
     });
+  }
+
+  /**
+   * The arguments without a name in the call of a block instance, refused by
+   * the feature no_positional_block_arguments. True when one is.
+   */
+  private refusePositionalBlockArguments(
+    block: string,
+    positional: readonly Argument[],
+    bound: ReadonlyMap<Argument, CallParameter>,
+  ): boolean {
+    if (
+      !hasFeature(this.features, FEATURES.no_positional_block_arguments) ||
+      // Too many are counted by their own check
+      positional.some((a) => !bound.has(a))
+    ) {
+      return false;
+    }
+    for (const arg of positional) {
+      const input = bound.get(arg)?.name ?? "";
+      const { startLine, startCol, file } = arg.sourceSpan;
+      this.addError(
+        `An argument of the FUNCTION_BLOCK '${block}' without a name is refused by the feature no_positional_block_arguments; name its input '${input}'`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
+    return positional.length > 0;
   }
 
   /** `ENO := v` or `EN => v` in the call of a block with `params`. */

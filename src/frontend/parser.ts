@@ -2737,16 +2737,24 @@ export class STParser extends CstParser {
   }
 
   /** The forms parsed only to be refused with one message, in source order. */
-  public refusals: Array<{ message: string; line: number; column: number }> =
-    [];
+  public refusals: Array<{
+    message: string;
+    line: number;
+    column: number;
+    suggestion?: string;
+  }> = [];
 
-  /** Report `message` at `at` as an error of the parse. */
-  private refuse(message: string, at: IToken): void {
+  /** Feature for_any_variable: a FOR takes a member, an element or `p^`. */
+  public forAnyVariable = false;
+
+  /** Report `message` at `at` as an error of the parse, with the `feature` that takes the form. */
+  private refuse(message: string, at: IToken, feature?: FeatureDef): void {
     this.ACTION(() => {
       this.refusals.push({
         message,
         line: at.startLine ?? 1,
         column: at.startColumn ?? 1,
+        ...(feature !== undefined ? { suggestion: acceptedWith(feature) } : {}),
       });
     });
   }
@@ -3357,10 +3365,16 @@ export class STParser extends CstParser {
       GATE: (): boolean => this.isMemberStepAhead(),
       DEF: () => this.SUBRULE(this.memberSteps),
     });
-    if (!plain) {
+    // `FOR THIS` and `FOR THIS^` name no variable
+    const whole =
+      own &&
+      (this.LA(0) === first ||
+        (this.LA(0).tokenType === tokens.Caret && this.LA(-1) === first));
+    if (!plain && (whole || !this.forAnyVariable)) {
       this.refuse(
         "The control variable of a FOR must be a plain variable, not a member or an element",
         first,
+        whole ? undefined : FEATURES.for_any_variable,
       );
     }
     this.CONSUME(tokens.Assign);
@@ -4407,6 +4421,8 @@ export interface ParseOptions {
   repeatedSemicolons?: boolean;
   /** Feature case_else_anywhere. */
   caseElseAnywhere?: boolean;
+  /** Feature for_any_variable. */
+  forAnyVariable?: boolean;
 }
 
 /** `error` with the feature that accepts the form, read by toCompileErrors. */
@@ -4517,6 +4533,7 @@ export function parse(
   parser.input = scoped.tokens;
   parser.repeatedSemicolons = options.repeatedSemicolons === true;
   parser.caseElseAnywhere = options.caseElseAnywhere === true;
+  parser.forAnyVariable = options.forAnyVariable === true;
   parser.labelsAfterElse.clear();
   parser.refusals = [];
   const { cst, tooDeep } = parseNested(parser, () => parser.compilationUnit());
@@ -4569,6 +4586,7 @@ export function parseTestSource(
   testParser.input = scoped.tokens;
   testParser.repeatedSemicolons = options.repeatedSemicolons === true;
   testParser.caseElseAnywhere = options.caseElseAnywhere === true;
+  testParser.forAnyVariable = options.forAnyVariable === true;
   testParser.labelsAfterElse.clear();
   testParser.refusals = [];
   const { cst, tooDeep } = parseNested(testParser, () => testParser.testFile());

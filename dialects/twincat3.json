@@ -104,7 +104,10 @@
     "no_new_user_type_arrays",
     "fb_exit",
     "multiline_strings",
-    "empty_constructs"
+    "empty_constructs",
+    "for_any_variable",
+    "derived_pointer_inouts",
+    "no_positional_block_arguments"
   ],
   "semantics": {}
 }

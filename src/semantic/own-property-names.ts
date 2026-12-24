@@ -24,6 +24,8 @@ import type {
 } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { writeOutFor } from "../frontend/for-target.js";
+import { rewriteStatementLists } from "./lower-super-call.js";
 
 type LibraryBlockLookup = (
   upper: string,
@@ -243,6 +245,64 @@ function qualify(
   }
 }
 
+/** Runs `settle` on each body of `fb` with the names declared nearer than the block's members. */
+function forEachBody(
+  fb: FunctionBlockDeclaration,
+  settle: (body: readonly Statement[], nearer: ReadonlySet<string>) => void,
+): void {
+  const run = (
+    body: readonly Statement[] | undefined,
+    blocks: readonly VarBlock[],
+    own: string,
+  ): void => {
+    if (body !== undefined) {
+      settle(body, declaredNames(blocks).add(own.toUpperCase()));
+    }
+  };
+  run(fb.body, [], fb.name);
+  for (const m of fb.methods) run(m.body, m.varBlocks, m.name);
+  for (const p of fb.properties) {
+    run(p.getter, p.getterVarBlocks ?? [], p.name);
+    run(p.setter, p.setterVarBlocks ?? [], p.name);
+  }
+}
+
+/**
+ * Writes out each FOR that counts in a PROPERTY of its own block, named bare
+ * (feature for_any_variable). Mutates `unit` and refuses nothing.
+ */
+export function writeOutPropertyLoops(
+  unit: CompilationUnit,
+  libraryBlock: LibraryBlockLookup,
+): CompileError[] {
+  for (const fb of unit.functionBlocks) {
+    const properties = visibleProperties(unit, fb, libraryBlock);
+    if (properties.size === 0) continue;
+    forEachBody(fb, (body, nearer) => {
+      rewriteStatementLists(
+        { body },
+        (stmt) => {
+          if (stmt.kind !== "ForStatement") return undefined;
+          const name = stmt.controlVariable;
+          const upper = name.toUpperCase();
+          if (!properties.has(upper) || nearer.has(upper)) return undefined;
+          return writeOutFor(stmt, {
+            kind: "VariableExpression",
+            sourceSpan: stmt.sourceSpan,
+            name: "THIS",
+            subscripts: [],
+            fieldAccess: [name],
+            isDereference: false,
+            accessChain: [{ kind: "field", name }],
+          });
+        },
+        "ForStatement",
+      );
+    });
+  }
+  return [];
+}
+
 /**
  * Settles the bare uses of each PROPERTY whose name the global scope also has.
  * Mutates `unit`. Refuses nothing: the empty list places it among the lowering passes.
@@ -261,20 +321,11 @@ export function qualifyOwnPropertyNames(
       ),
     );
     if (shared.size === 0) continue;
-    const settle = (
-      body: readonly Statement[] | undefined,
-      blocks: readonly VarBlock[],
-      own: string,
-    ): void => {
-      const locals = declaredNames(blocks).add(own.toUpperCase());
-      const names = new Set([...shared].filter((n) => !locals.has(n)));
-      if (body !== undefined && names.size > 0) qualify(body, names, outer);
-    };
-    settle(fb.body, [], fb.name);
-    for (const m of fb.methods) settle(m.body, m.varBlocks, m.name);
+    forEachBody(fb, (body, nearer) => {
+      const names = new Set([...shared].filter((n) => !nearer.has(n)));
+      if (names.size > 0) qualify(body, names, outer);
+    });
     for (const p of fb.properties) {
-      settle(p.getter, p.getterVarBlocks ?? [], p.name);
-      settle(p.setter, p.setterVarBlocks ?? [], p.name);
       const hidden = outer.get(p.name.toUpperCase());
       if (hidden === undefined || hidden.enumValue === true) continue;
       if (p.getter !== undefined && p.getter.length > 0)

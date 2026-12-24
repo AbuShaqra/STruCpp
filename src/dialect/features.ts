@@ -615,6 +615,23 @@ export const FEATURES = Object.freeze(
       summary: "a CASE without a label and a STRUCT without a field",
       constructs: ["CASE without a label", "STRUCT without a field"],
     },
+    for_any_variable: {
+      docs: "a member, an `ARRAY` element, a dereferenced pointer or a `PROPERTY` with GET and SET as the control variable of a `FOR`, `FOR s.i := 1 TO 3 DO`, which runs as `s.i := s.i + 1` written out ([below](#for-control-variables)); IEC 61131-3 takes the name of a variable only",
+      summary:
+        "a member, an element, p^ or a PROPERTY as the control variable of a FOR",
+      constructs: ["FOR over a member, an element, p^ or a PROPERTY"],
+    },
+    derived_pointer_inouts: {
+      docs: "a `POINTER TO` a derived `FUNCTION_BLOCK` for a `VAR_IN_OUT` that is a `POINTER TO` one of its base blocks; what the callee stores there is the caller's pointer ([below](#pointers-to-derived-blocks))",
+      summary:
+        "a POINTER TO a derived block for a VAR_IN_OUT that is a POINTER TO its base",
+      constructs: ["POINTER TO a derived block as VAR_IN_OUT"],
+    },
+    no_positional_block_arguments: {
+      docs: "no argument without its input's name in the call of a `FUNCTION_BLOCK` instance: `fb(4)`, which IEC 61131-3 allows, is refused, as TwinCAT does; a `FUNCTION` and a `METHOD` take both",
+      summary: "no positional arguments in the call of a block instance",
+      constructs: ["positional argument of a block instance"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 
