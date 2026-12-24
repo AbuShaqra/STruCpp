@@ -3651,6 +3651,26 @@ export function resolveArrayBounds(
         (type.elementTypeName ?? "STRING").toUpperCase(),
       );
     }
+    const atLeastOne = (
+      value: number | string | undefined,
+      name: string,
+    ): number | string | undefined => {
+      if (typeof value !== "number" || value > 0) return value;
+      errors.push(
+        diagnostic(
+          type,
+          `The length of a ${name.toUpperCase()} must be at least 1, not ${value}`,
+        ),
+      );
+      return 1;
+    };
+    const own = atLeastOne(type.maxLength, type.name);
+    if (own !== undefined) type.maxLength = own;
+    const element = atLeastOne(
+      type.elementMaxLength,
+      type.elementTypeName ?? "STRING",
+    );
+    if (element !== undefined) type.elementMaxLength = element;
   };
   // A subrange's bounds naming constants: their values, which the C++
   // `constexpr` bounds need. A name that is no constant is an error.
