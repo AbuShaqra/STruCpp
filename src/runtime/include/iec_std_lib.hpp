@@ -143,7 +143,7 @@ struct ProgramBase {
 struct TaskInstance {
     const char* name;           ///< Task name
     int64_t interval_ns;        ///< Execution interval in nanoseconds (0 = event-driven)
-    int32_t priority;           ///< Task priority (higher = more important)
+    int32_t priority;           ///< Task priority (IEC 61131-3: 0 is the highest)
     ProgramBase** programs;     ///< Array of program instances for this task
     size_t program_count;       ///< Number of programs in this task
 
