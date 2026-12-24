@@ -22,6 +22,7 @@ import type {
   VarDeclaration,
   Expression,
   VariableExpression,
+  FunctionCallExpression,
 } from "./frontend/ast.js";
 import type { CompileError, SourceSpan } from "./types.js";
 import { walkAST } from "./ast-utils.js";
@@ -977,6 +978,7 @@ export class ProjectModelBuilder {
 
     const resources: ResourceDecl[] = [];
 
+    this.refuseRepeatedNames("RESOURCE", config.resources, config.name);
     for (const resource of config.resources) {
       resources.push(this.processResource(resource, config.name));
     }
@@ -989,21 +991,77 @@ export class ProjectModelBuilder {
     });
   }
 
+  /** Refuse the second RESOURCE of a configuration, or TASK of a resource, of one name. */
+  private refuseRepeatedNames(
+    kind: "RESOURCE" | "TASK",
+    declarations: ReadonlyArray<ResourceDeclaration | TaskDeclaration>,
+    scope: string,
+  ): void {
+    const seen = new Set<string>();
+    for (const { name, sourceSpan } of declarations) {
+      const key = name.toUpperCase();
+      // A name the parser could not read is refused already
+      if (key !== "" && seen.has(key)) {
+        this.addError(
+          `Duplicate ${kind} declaration: '${scope}' already has a ${kind} '${name}'`,
+          sourceSpan.startLine,
+          sourceSpan.startCol,
+          sourceSpan.file,
+        );
+      }
+      seen.add(key);
+    }
+  }
+
   /** The unit being built, for the function blocks an instance reaches. */
   private unit: CompilationUnit | undefined;
 
   /**
-   * The VAR_EXTERNAL names of the function blocks a POU's `varBlocks` hold
-   * (members, ARRAY elements, STRUCT fields, nested blocks, bases, methods),
-   * each with the block that declares it.
+   * The VAR_EXTERNAL names of the function blocks a PROGRAM holds (members,
+   * ARRAY elements, STRUCT fields, nested blocks, bases, methods) and of the
+   * FUNCTIONs it or they call, each with the POU that declares it.
    */
   private externalsReachedBy(
-    varBlocks: readonly VarBlock[],
-  ): Array<{ name: string; fb: string }> {
+    program: ProgramDeclaration,
+  ): Array<{ name: string; via: string }> {
     const ast = this.unit;
     if (ast === undefined) return [];
-    const out: Array<{ name: string; fb: string }> = [];
+    const out: Array<{ name: string; via: string }> = [];
     const seen = new Set<string>();
+    const called = new Set<string>();
+    /** The FUNCTIONs `pou` calls, with what they declare and call in turn. */
+    const visitCalls = (
+      pou: ProgramDeclaration | FunctionBlockDeclaration | FunctionDeclaration,
+    ): void => {
+      const variables = new Set(
+        pou.varBlocks.flatMap((b) =>
+          b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+        ),
+      );
+      walkAST(pou, (node) => {
+        if (node.kind !== "FunctionCallExpression") return;
+        const upper = (
+          node as FunctionCallExpression
+        ).functionName.toUpperCase();
+        // A variable of the name hides the FUNCTION: the call is its instance's
+        if (called.has(upper) || variables.has(upper)) return;
+        const func = declarationNamed(ast.functions, upper);
+        if (func === undefined) return;
+        called.add(upper);
+        for (const block of func.varBlocks) {
+          for (const decl of block.declarations) {
+            if (block.blockType === "VAR_EXTERNAL") {
+              for (const name of decl.names) {
+                out.push({ name, via: `FUNCTION '${func.name}'` });
+              }
+            } else {
+              visitType(decl.type.elementTypeName ?? decl.type.name);
+            }
+          }
+        }
+        visitCalls(func);
+      });
+    };
     const visitType = (typeName: string | undefined): void => {
       if (typeName === undefined) return;
       const upper = typeName.toUpperCase();
@@ -1018,13 +1076,16 @@ export class ProjectModelBuilder {
         for (const block of blocks) {
           for (const decl of block.declarations) {
             if (block.blockType === "VAR_EXTERNAL") {
-              for (const name of decl.names) out.push({ name, fb: fb.name });
+              for (const name of decl.names) {
+                out.push({ name, via: `FUNCTION_BLOCK '${fb.name}'` });
+              }
             } else {
               visitType(decl.type.elementTypeName ?? decl.type.name);
             }
           }
         }
         visitType(fb.extends);
+        visitCalls(fb);
         return;
       }
       const type = declarationNamed(ast.types, upper);
@@ -1039,12 +1100,13 @@ export class ProjectModelBuilder {
         visitType(def.name);
       }
     };
-    for (const block of varBlocks) {
+    for (const block of program.varBlocks) {
       if (block.blockType === "VAR_EXTERNAL") continue;
       for (const decl of block.declarations) {
         visitType(decl.type.elementTypeName ?? decl.type.name);
       }
     }
+    visitCalls(program);
     return out;
   }
 
@@ -1058,19 +1120,20 @@ export class ProjectModelBuilder {
     const declaredBy = new Map<string, string | undefined>();
     for (const block of config.varBlocks) {
       const at = block.sourceSpan;
-      if (
-        block.resourceName !== undefined &&
-        block.blockType !== "VAR_GLOBAL"
-      ) {
+      if (block.blockType !== "VAR_GLOBAL") {
+        const [kind, name] =
+          block.resourceName !== undefined
+            ? ["RESOURCE", block.resourceName]
+            : ["CONFIGURATION", config.name];
+        const written = block.isStatic === true ? "VAR_STAT" : block.blockType;
         this.addError(
-          `RESOURCE '${block.resourceName}' declares a ${block.blockType} block; a RESOURCE declares only VAR_GLOBAL`,
+          `${kind} '${name}' declares a ${written} block; a ${kind} declares only VAR_GLOBAL`,
           at.startLine,
           at.startCol,
           at.file,
         );
         continue;
       }
-      if (block.blockType !== "VAR_GLOBAL") continue;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           const key = name.toUpperCase();
@@ -1141,15 +1204,17 @@ export class ProjectModelBuilder {
             instance.sourceSpan.file,
           );
         }
-        // Through the function blocks the program holds
+        // Through the function blocks the program holds and the FUNCTIONs called
         const progAst = declarationNamed(
           this.unit?.programs,
           instance.programType.toUpperCase(),
         );
         const reported = new Set<string>();
-        for (const ext of this.externalsReachedBy(progAst?.varBlocks ?? [])) {
+        for (const ext of progAst === undefined
+          ? []
+          : this.externalsReachedBy(progAst)) {
           const owner = declaredBy.get(ext.name.toUpperCase());
-          const key = `${ext.fb}.${ext.name}`.toUpperCase();
+          const key = `${ext.via}.${ext.name}`.toUpperCase();
           if (
             owner === undefined ||
             owner.toUpperCase() === resource.name.toUpperCase() ||
@@ -1159,7 +1224,7 @@ export class ProjectModelBuilder {
           }
           reported.add(key);
           this.addError(
-            `Program instance '${instance.instanceName}' of RESOURCE '${resource.name}' reaches '${ext.name}', a global of RESOURCE '${owner}', through FUNCTION_BLOCK '${ext.fb}'`,
+            `Program instance '${instance.instanceName}' of RESOURCE '${resource.name}' reaches '${ext.name}', a global of RESOURCE '${owner}', through ${ext.via}`,
             instance.sourceSpan.startLine,
             instance.sourceSpan.startCol,
             instance.sourceSpan.file,
@@ -1178,6 +1243,11 @@ export class ProjectModelBuilder {
   ): ResourceDecl {
     const tasks: TaskDecl[] = [];
 
+    this.refuseRepeatedNames(
+      "TASK",
+      resource.tasks,
+      `${configName}.${resource.name}`,
+    );
     // First, collect all tasks
     const taskMap = new Map<string, TaskDecl>();
     for (const task of resource.tasks) {
@@ -1223,9 +1293,10 @@ export class ProjectModelBuilder {
           firstTask.programInstances.push(instanceDecl);
           if (instance.instanceName !== "") {
             this.addWarning(
-              `Program instance '${instance.instanceName}' has no task assignment, assigned to '${firstTask.name}'`,
+              `Program instance '${instance.instanceName}' has no task assignment, assigned to '${firstTask.name}'; IEC 61131-3 runs it at the lowest priority instead, so name a task with WITH`,
               instance.sourceSpan.startLine,
               instance.sourceSpan.startCol,
+              instance.sourceSpan.file,
             );
           }
         }
@@ -1647,12 +1718,18 @@ export class ProjectModelBuilder {
   /**
    * Add a warning message.
    */
-  private addWarning(message: string, line: number, column: number): void {
+  private addWarning(
+    message: string,
+    line: number,
+    column: number,
+    file?: string,
+  ): void {
     this.warnings.push({
       message,
       line,
       column,
       severity: "warning",
+      ...(file !== undefined ? { file } : {}),
     });
   }
 }
