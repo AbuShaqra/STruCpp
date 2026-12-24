@@ -1628,8 +1628,16 @@ export class TypeChecker {
     this.wholeTestBody = true;
     this.ast = ast;
     this.collectWriteTargets(body as readonly ASTNode[]);
+    const nodes: readonly ASTNode[] = [...varBlocks, ...body];
+    for (const root of nodes) {
+      walkAST(root, (node) => this.settleStorageNames(node, scope));
+    }
     this.checkTestDeclarations(varBlocks, scope);
     this.checkStatements(body as Statement[], scope);
+    const reported = new Set<string>();
+    for (const root of nodes) {
+      walkAST(root, (node) => this.reportEnumGlobalName(node, scope, reported));
+    }
     return { errors: [...this.errors], warnings: [...this.warnings] };
   }
 
@@ -2418,6 +2426,7 @@ export class TypeChecker {
     this.ast = ast;
     this.collectWriteTargets([ast]);
     this.warnEnumNameClashes(ast);
+    this.walkScopes(ast, (node, scope) => this.settleStorageNames(node, scope));
     this.checkAllInitializerElements(ast);
 
     this.checkGlobalInitialCycles(ast);
@@ -17971,16 +17980,16 @@ export class TypeChecker {
     const global = this.symbolTables.globalScope;
     return {
       valueOwner: (upper) => {
-        const sym = global.lookup(upper);
-        if (sym?.kind !== "enumValue" || !global.definedByLibrary(upper)) {
+        const owner = global.libraryEnumsOwning(upper)[0];
+        if (owner === undefined || !global.definedByLibrary(upper)) {
           return undefined;
         }
-        const type = this.symbolTables.lookupType(sym.enumType)?.resolvedType;
+        const type = this.symbolTables.lookupType(owner)?.resolvedType;
         const member =
           type?.typeKind === "enum"
             ? (type as EnumType).values.find((v) => v.toUpperCase() === upper)
             : undefined;
-        return { enumType: sym.enumType, member: member ?? sym.name };
+        return { enumType: owner, member: member ?? upper };
       },
       typeNamed: (upper) =>
         global.definedByLibrary(upper)
@@ -22303,7 +22312,7 @@ export class TypeChecker {
     }
     const kind = this.libraryGlobalShape(value.name)?.kind;
     if (kind === undefined || kind === "elementary" || kind === "enum") return;
-    const owner = this.sourceEnumOwning(value.name);
+    const owner = this.enumOwning(value.name);
     if (owner !== undefined) value.enumType = owner;
   }
 
@@ -22351,8 +22360,8 @@ export class TypeChecker {
   }
 
   /**
-   * A bare name that is both a value of an enumeration of the sources and a
-   * library's global (`LK`), where no variable of the sources hides it.
+   * A bare name that is both a value of an enumeration (the sources' or a
+   * library's) and a library's global (`LK`), where no variable of the sources hides it.
    */
   private isEnumGlobalName(
     e: Expression,
@@ -22361,26 +22370,115 @@ export class TypeChecker {
     return (
       this.isBareName(e) &&
       e.typedLiteral !== true &&
+      e.namesType !== true &&
       this.isLibraryValueName(e.name.toUpperCase()) &&
       !this.isSourceVariable(e.name, scope) &&
-      this.sourceEnumOwning(e.name) !== undefined
+      this.enumOwning(e.name) !== undefined
     );
   }
 
   /**
-   * Refuse each bare name that is both a value of an enumeration of the
-   * sources and a library's global where no context settled which one it is
+   * Refuse each bare name that is both a value of an enumeration and a
+   * library's global where no context settled which one it is
    * (`settleBareValue`), once at the name, in every dialect.
    */
   private reportEnumGlobalNames(ast: CompilationUnit): void {
-    const global = this.symbolTables.globalScope;
     const reported = new Set<string>();
+    this.walkScopes(ast, (node, within) =>
+      this.reportEnumGlobalName(node, within, reported),
+    );
+  }
+
+  private reportEnumGlobalName(
+    node: ASTNode,
+    within: Scope,
+    reported: Set<string>,
+  ): void {
+    if (node.kind !== "VariableExpression") return;
+    const e = node as VariableExpression;
+    if (
+      e.enumType !== undefined ||
+      e.libraryGlobal === true ||
+      !this.isEnumGlobalName(e, within)
+    ) {
+      return;
+    }
+    const span = e.sourceSpan;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}`;
+    if (reported.has(key)) return;
+    reported.add(key);
+    // As declared: the enumeration's name is not quoted, so not re-spelled later
+    const spelled = (n: string): string =>
+      (this.ast === undefined
+        ? undefined
+        : spellingsOf(this.ast)?.spellings().get(n.toUpperCase())) ?? n;
+    const owner = spelled(this.enumOwning(e.name) ?? "");
+    const value = spelled(e.name);
+    this.addError(
+      `'${value}' is both a value of enumeration ${owner} and a library global; write ${owner}#${value} for the value`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /**
+   * Mark each name `node` writes or takes the address of that is both a value
+   * of an enumeration and a library's global: only the global is a variable.
+   */
+  private settleStorageNames(node: ASTNode, within: Scope): void {
+    const settle = (operand: Expression | undefined): void => {
+      if (operand === undefined) return;
+      const e = unparenthesized(operand);
+      if (this.isEnumGlobalName(e, within)) e.libraryGlobal = true;
+    };
+    switch (node.kind) {
+      case "AssignmentStatement":
+        settle((node as AssignmentStatement).target);
+        break;
+      case "RefAssignStatement":
+        settle((node as RefAssignStatement).target);
+        settle((node as RefAssignStatement).source);
+        break;
+      case "RefExpression":
+        settle((node as RefExpression).operand);
+        break;
+      case "Argument":
+        if ((node as Argument).isOutput) settle((node as Argument).value);
+        break;
+      case "FunctionCallExpression": {
+        const call = node as FunctionCallExpression;
+        const callee = call.functionName.toUpperCase();
+        if (["ADR", "REF"].includes(callee)) {
+          for (const arg of call.arguments) settle(arg.value);
+        } else if (["SIZEOF", "XSIZEOF"].includes(callee)) {
+          for (const { value } of call.arguments) {
+            const e = unparenthesized(value);
+            if (!this.isEnumGlobalName(e, within)) continue;
+            // A library's TYPE of the name is measured before a value
+            if (
+              this.symbolTables.globalScope.lookupTypeLike(e.name) !== undefined
+            ) {
+              e.namesType = true;
+            } else e.libraryGlobal = true;
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  /** Visit each node of `ast` with the scope its names are looked up in. */
+  private walkScopes(
+    ast: CompilationUnit,
+    visit: (node: ASTNode, scope: Scope) => void,
+  ): void {
+    const global = this.symbolTables.globalScope;
     const walk = (
       root: ASTNode | undefined,
       scope: Scope | undefined,
     ): void => {
       if (root === undefined) return;
-      const within = scope ?? global;
       walkAST(root, (node): boolean | void => {
         // A method, property or action is walked with its own scope
         if (
@@ -22391,32 +22489,7 @@ export class TypeChecker {
         ) {
           return false;
         }
-        if (node.kind !== "VariableExpression") return;
-        const e = node as VariableExpression;
-        if (
-          e.enumType !== undefined ||
-          e.libraryGlobal === true ||
-          !this.isEnumGlobalName(e, within)
-        ) {
-          return;
-        }
-        const span = e.sourceSpan;
-        const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}`;
-        if (reported.has(key)) return;
-        reported.add(key);
-        // As declared: the enumeration's name is not quoted, so not re-spelled later
-        const spelled = (n: string): string =>
-          (this.ast === undefined
-            ? undefined
-            : spellingsOf(this.ast)?.spellings().get(n.toUpperCase())) ?? n;
-        const owner = spelled(this.sourceEnumOwning(e.name) ?? "");
-        const value = spelled(e.name);
-        this.addError(
-          `'${value}' is both a value of enumeration ${owner} and a library global; write ${owner}#${value} for the value`,
-          span.startLine,
-          span.startCol,
-          span.file,
-        );
+        visit(node, scope ?? global);
       });
     };
     for (const block of ast.globalVarBlocks) walk(block, global);
@@ -22443,9 +22516,12 @@ export class TypeChecker {
     }
   }
 
-  /** The enumeration of the sources that has the value `name`; undefined otherwise. */
-  private sourceEnumOwning(name: string): string | undefined {
-    return this.sourceEnumsOwning(name)[0];
+  /** The enumeration that has the value `name`: the sources', else a library's; undefined for none. */
+  private enumOwning(name: string): string | undefined {
+    return (
+      this.sourceEnumsOwning(name)[0] ??
+      this.symbolTables.globalScope.libraryEnumsOwning(name)[0]
+    );
   }
 
   /** Every enumeration of the sources that has the value `name`. */
@@ -23203,6 +23279,9 @@ export class TypeChecker {
             this.settleCaseLabelClash(label.start, selectorType);
             if (label.end) this.settleCaseLabelClash(label.end, selectorType);
             this.settleBareValue(label.start, selectorTypeName, scope);
+            if (label.end) {
+              this.settleBareValue(label.end, selectorTypeName, scope);
+            }
             this.resolveExprType(label.start, scope);
             if (label.end) this.resolveExprType(label.end, scope);
             this.typeNotFromExpected(label.start, selectorType);
@@ -40692,7 +40771,7 @@ export class TypeChecker {
       value.kind === "VariableExpression" &&
       (value.enumType !== undefined ||
         (this.isEnumGlobalName(value, scope) &&
-          this.sourceEnumOwning(value.name) !== undefined))
+          this.enumOwning(value.name) !== undefined))
     ) {
       return;
     }

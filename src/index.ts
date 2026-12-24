@@ -628,8 +628,16 @@ function shakeLibraryChunks(
     }
     // `LA.G` names a global by its C++ name, which its chunk does not carry
     for (const { name, cppName } of m.globals ?? []) {
-      const target = symbolIndex.get(name.toUpperCase());
+      const declared = name.toUpperCase();
       const upper = cppName?.toUpperCase();
+      // A list's variable has its chunk named `LIST__NAME`
+      const emitted =
+        upper === undefined ? undefined : chunkByKey.get(`${libName}:${upper}`);
+      if (emitted !== undefined && !chunkByKey.has(`${libName}:${declared}`)) {
+        chunkByKey.set(`${libName}:${declared}`, emitted);
+        if (!symbolIndex.has(declared)) symbolIndex.set(declared, emitted[0]!);
+      }
+      const target = symbolIndex.get(declared);
       if (
         upper !== undefined &&
         target?.library === libName &&
@@ -956,8 +964,12 @@ function shakeLibraryChunks(
           });
           continue;
         }
-        reachable.add(depKey);
-        queue.push({ library: dep.library, chunk: dep.name });
+        // The chunk's own name, where the dependency has the declared one
+        const chunk = targets[0]!.chunk;
+        const chunkKey = `${dep.library}:${chunk}`;
+        if (reachable.has(chunkKey)) continue;
+        reachable.add(chunkKey);
+        queue.push({ library: dep.library, chunk });
       }
     }
   }

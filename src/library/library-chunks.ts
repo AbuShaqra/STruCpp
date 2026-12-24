@@ -289,6 +289,12 @@ function populateManifestSymbols(
     setOwner(ownership, entry.name, libraryName);
     ownership.types.set(entry.name.toUpperCase(), libraryName);
   }
+  // A global's chunk has its C++ name: one declared under another is known here
+  for (const { name, cppName } of manifest.globals ?? []) {
+    if (cppName !== undefined && !ownership.names.has(name.toUpperCase())) {
+      setOwner(ownership, name, libraryName);
+    }
+  }
   // A TYPE owns its names as types only: a value of the same name elsewhere
   // (an enum member) keeps its own library
   for (const entry of [...manifest.types, ...(manifest.interfaces ?? [])]) {

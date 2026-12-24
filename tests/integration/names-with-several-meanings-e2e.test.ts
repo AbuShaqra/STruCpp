@@ -26,13 +26,18 @@ const FEATURES = (
   ) as { features: string[] }
 ).features.map((f) => `+${f.replace(/^\+/, "")}`);
 
-const library = (name: string, source: string): StlibArchive => {
+const library = (
+  name: string,
+  source: string,
+  dependencies: StlibArchive[] = [],
+): StlibArchive => {
   const { archive, errors } = compileStlib([{ fileName: "l.st", source }], {
     name,
     version: "1.0.0",
     namespace: name.toLowerCase(),
     stNamespace: name,
     features: FEATURES,
+    dependencies,
   });
   expect(errors).toEqual([]);
   return archive;
@@ -65,6 +70,9 @@ const BLOCK = `FUNCTION_BLOCK FB VAR E2 : BOOL; m : TE := E2; END_VAR VAR_INPUT 
   METHOD M : DINT VAR x : TE := E2; END_VAR M := TO_DINT(x); END_METHOD
   o := TO_DINT(m) * 10 + TO_DINT(i); END_FUNCTION_BLOCK `;
 
+const VALUES = "TYPE LE : (va, vb, vc); END_TYPE";
+const GLOBAL = "VAR_GLOBAL vb : INT := 9; END_VAR";
+
 describe("the meaning of a shared name", () => {
   it("iec-3 refuses an inline enumeration's value beside a variable", () => {
     const { errors } = check(
@@ -85,6 +93,24 @@ describe("the meaning of a shared name", () => {
     ).toEqual({ errors: [], warnings: [] });
   });
 });
+
+/** A library global `vb` beside a library enumeration's value `vb`, in each load order. */
+const GLOBAL_AND_VALUE: Array<[string, () => StlibArchive[]]> = [
+  ["enumeration first", () => [library("LE1", VALUES), library("LV", GLOBAL)]],
+  ["global first", () => [library("LV", GLOBAL), library("LE1", VALUES)]],
+  ["one library", () => [library("LV", `${VALUES} ${GLOBAL}`)]],
+];
+
+describe.each(GLOBAL_AND_VALUE)(
+  "a library's global and value, %s",
+  (_, libs) => {
+    it("is refused where nothing settles which one is read", () => {
+      expect(check(main("", "x : INT;", "x := vb;"), libs()).errors).toEqual([
+        "'vb' is both a value of enumeration LE and a library global; write LE#VB for the value",
+      ]);
+    });
+  },
+);
 
 describe.skipIf(!hasGpp)("run", () => {
   let dir = "";
@@ -194,5 +220,34 @@ describe.skipIf(!hasGpp)("run", () => {
       passSourceAst: true,
     });
     expect(stdout).toContain("1 passed");
+  });
+
+  it.each(GLOBAL_AND_VALUE)(
+    "a library's global and value settled by their use, %s",
+    (_, libs) => {
+      expect(
+        run(
+          `FUNCTION F : DINT VAR_INPUT i : LE; END_VAR F := TO_DINT(i); END_FUNCTION
+           FUNCTION FO : INT VAR_OUTPUT o : INT; END_VAR o := 5; FO := 1; END_FUNCTION`,
+          "e : LE := vb; q : ARRAY[0..1] OF LE := [vb, vb]; p : POINTER TO INT := ADR(vb); f : REFERENCE TO INT; g : REF_TO INT;",
+          `r[0] := p^; r[1] := TO_DINT(e) + TO_DINT(q[1]) + F(vb);
+           IF e = vb THEN r[1] := r[1] * 10; END_IF
+           CASE e OF va: ; vb..vc: r[1] := r[1] + 1; END_CASE
+           vb := 3; f REF= vb; g := REF(vb); r[2] := f + g^ + LV.vb;
+           FO(o => vb); r[3] := p^;`,
+          libs(),
+        ),
+      ).toBe("9 31 9 5");
+    },
+  );
+
+  it("a library reaching the global of the library it depends on", () => {
+    const base = library("LV", `${VALUES} ${GLOBAL}`);
+    const user = library(
+      "LU",
+      "FUNCTION G : INT VAR p : POINTER TO INT; END_VAR p := ADR(vb); G := p^; END_FUNCTION",
+      [base],
+    );
+    expect(run("", "", "r[0] := G();", [base, user])).toBe("9 0 0 0");
   });
 });
