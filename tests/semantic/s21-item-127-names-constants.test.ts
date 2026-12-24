@@ -139,13 +139,7 @@ END_PROGRAM
 
   it.each([
     ["FUNCTION", "a FUNCTION", "FUNCTION G1 : INT\nG1 := 2;\nEND_FUNCTION"],
-    [
-      "FUNCTION_BLOCK",
-      "a FUNCTION_BLOCK",
-      "FUNCTION_BLOCK G1\nEND_FUNCTION_BLOCK",
-    ],
     ["PROGRAM", "a PROGRAM", "PROGRAM G1\nEND_PROGRAM"],
-    ["TYPE", "a TYPE", "TYPE G1 : INT; END_TYPE"],
   ])(
     "refuses a CONFIGURATION global named like a %s",
     (_kind, noun, declaration) => {

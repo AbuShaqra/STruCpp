@@ -615,6 +615,11 @@ export const FEATURES = Object.freeze(
       summary: "a CASE without a label and a STRUCT without a field",
       constructs: ["CASE without a label", "STRUCT without a field"],
     },
+    task_without_priority: {
+      docs: "a `TASK` whose properties do not give its `PRIORITY`, `TASK t(INTERVAL := T#10ms);`; IEC 61131-3 makes `SINGLE` and `INTERVAL` optional, `PRIORITY` not",
+      summary: "a TASK without PRIORITY",
+      constructs: ["TASK without PRIORITY"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

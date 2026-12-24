@@ -21,6 +21,7 @@ import type {
   ProgramDeclaration,
   PropertyDeclaration,
   StructDefinition,
+  TaskDeclaration,
   VarBlock,
   VarDeclaration,
   VariableExpression,
@@ -169,6 +170,20 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
         ? { construct: "STRUCT without a field", span: node.sourceSpan }
         : undefined;
     },
+  },
+  {
+    feature: FEATURES.task_without_priority,
+    match: (node) =>
+      node.kind === "TaskDeclaration" &&
+      ![...(node as TaskDeclaration).properties.keys()].some(
+        (name) => name.toUpperCase() === "PRIORITY",
+      )
+        ? {
+            construct: "TASK without PRIORITY",
+            span: node.sourceSpan,
+            hint: "; add PRIORITY := n, 0 for the highest",
+          }
+        : undefined,
   },
   {
     feature: FEATURES.dynamic_memory,

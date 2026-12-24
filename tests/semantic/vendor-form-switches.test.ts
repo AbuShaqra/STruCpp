@@ -223,6 +223,24 @@ END_PROGRAM`,
     ],
   },
   {
+    name: "a TASK without PRIORITY",
+    feature: "task_without_priority",
+    source: `PROGRAM Main
+END_PROGRAM
+CONFIGURATION C
+RESOURCE R ON PLC
+TASK t0(INTERVAL := T#20ms);
+TASK t1(PRIORITY := 1, INTERVAL := T#20ms);
+TASK t2(INTERVAL := T#20ms, priority := 2);
+PROGRAM a WITH t0 : Main;
+PROGRAM b WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION`,
+    refused: [
+      "5: TASK without PRIORITY needs the feature task_without_priority; add PRIORITY := n, 0 for the highest",
+    ],
+  },
+  {
     name: "a ';' after each header",
     feature: "pou_header_semicolon",
     source: `FUNCTION F : INT;

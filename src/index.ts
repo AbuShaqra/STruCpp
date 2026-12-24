@@ -2269,18 +2269,25 @@ function withoutWarnings(
   return diagnostics.filter((d) => d.severity !== "warning");
 }
 
-/** A warning at each file-level global two tasks use at the same time without a lock. */
+/** A warning at each file-level global or VAR_STAT two tasks use at the same time without a lock. */
 function taskRaceWarnings(
   ast: CompilationUnit,
   projectModel: ProjectModel,
 ): CompileError[] {
   return unlockedTaskRaces(ast, projectModel).map(
-    ({ name, decl, writer, other, instance }) => {
+    ({ name, decl, writer, other, kind }) => {
       const { startLine, startCol, file } = decl.sourceSpan;
+      const tasks = `The tasks '${writer}' and '${other}' both`;
+      const unlocked =
+        "in a build with STRUCPP_THREADED no lock serializes them";
+      const messages = {
+        instance: `${tasks} run the function block instance '${name}': ${unlocked}; run it in one task`,
+        held: `${tasks} run a function block instance held in '${name}': ${unlocked}; run it in one task`,
+        static: `${tasks} use the VAR_STAT '${name}', which is one for all instances and calls: ${unlocked}; use it in one task`,
+        value: `The global '${name}' is stored by task '${writer}' and used by task '${other}': in a build with STRUCPP_THREADED only a CONFIGURATION global has a lock, so '${name}' can be read half written; declare it in the CONFIGURATION`,
+      };
       return {
-        message: instance
-          ? `The tasks '${writer}' and '${other}' both run the function block instance '${name}': in a build with STRUCPP_THREADED no lock serializes them; run it in one task`
-          : `The global '${name}' is stored by task '${writer}' and used by task '${other}': in a build with STRUCPP_THREADED only a CONFIGURATION global has a lock, so '${name}' can be read half written; declare it in the CONFIGURATION`,
+        message: messages[kind],
         line: startLine,
         column: startCol,
         severity: "warning" as const,

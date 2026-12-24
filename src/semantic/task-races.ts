@@ -5,7 +5,8 @@
  * Only a CONFIGURATION global has a lock. Reported is what is certain: a
  * value of several words (STRING, STRUCT, ARRAY) one task stores and another
  * reads or stores, each by a path known here, and a function block instance
- * both tasks run with a body that stores into it.
+ * both tasks run with a body that stores into it. A VAR_STAT counts as such a
+ * global, and two tasks storing into one are reported for any type.
  */
 
 import type {
@@ -18,16 +19,17 @@ import { declarationNamed } from "../frontend/declaration-index.js";
 import type { ProjectModel } from "../project-model.js";
 import { CallReadTracer, type ProgramRun } from "./call-reads.js";
 import type { GlobalAccess } from "./fb-init-stores.js";
+import { samePlace } from "./index-ranges.js";
 
-/** A global two tasks use without a lock. */
+/** A global or VAR_STAT two tasks use without a lock. */
 export interface TaskRace {
   name: string;
   decl: VarDeclaration;
   /** The task that stores into it, and another that uses it. */
   writer: string;
   other: string;
-  /** Both run the function block instance the global is. */
-  instance: boolean;
+  /** `instance`: both run the function block instance the global is, `held`: one inside it. */
+  kind: "value" | "instance" | "held" | "static";
 }
 
 /** A value of `type` at `path` is a STRING, STRUCT or ARRAY of the sources. */
@@ -92,7 +94,7 @@ function meet(a: readonly string[], b: readonly string[]): boolean {
   return !(a.length > n ? a : b).includes("*");
 }
 
-/** The file-level globals two tasks of a CONFIGURATION use without a lock. */
+/** The file-level globals and VAR_STATs two tasks of a CONFIGURATION use without a lock. */
 export function unlockedTaskRaces(
   ast: CompilationUnit,
   model: ProjectModel,
@@ -117,7 +119,7 @@ export function unlockedTaskRaces(
       r.tasks.filter((t) => t.programInstances.length && !t.notStarted),
     ),
   );
-  if (globals.size === 0 || tasks.every((t) => t.length < 2)) return [];
+  if (tasks.every((t) => t.length < 2)) return [];
   const tracer = new CallReadTracer(
     ast,
     owner,
@@ -125,7 +127,7 @@ export function unlockedTaskRaces(
   );
   const found = new Map<string, TaskRace>();
   for (const ofConfiguration of tasks) {
-    const uses = ofConfiguration.map((task) => ({
+    const running = ofConfiguration.map((task) => ({
       task: task.name,
       runs: task.programInstances.map((p) =>
         tracer.programRun(p.programType.toUpperCase()),
@@ -135,17 +137,18 @@ export function unlockedTaskRaces(
       runs: readonly ProgramRun[],
       kinds: ReadonlyArray<"reads" | "writes">,
     ): GlobalAccess[] => runs.flatMap((r) => kinds.flatMap((k) => r[k]));
-    for (const a of uses) {
-      for (const b of uses) {
+    for (const a of running) {
+      for (const b of running) {
         if (a === b) continue;
-        const add = (global: string, instance: boolean): void => {
-          const declared = globals.get(global);
-          if (declared === undefined || found.has(global)) return;
-          found.set(global, {
+        const add = (key: string, kind: TaskRace["kind"]): void => {
+          const shared = tracer.staticVariable(key);
+          const declared = shared ?? globals.get(key);
+          if (declared === undefined || found.has(key)) return;
+          found.set(key, {
             ...declared,
             writer: a.task,
             other: b.task,
-            instance,
+            kind: shared === undefined ? kind : "static",
           });
         };
         const others = accesses(b.runs, ["reads", "writes"]);
@@ -162,16 +165,42 @@ export function unlockedTaskRaces(
                 path.length > o.path.length ? path : o.path,
               ),
           );
-          if (hit) add(global, false);
+          if (hit) add(global, "value");
         }
-        const run = new Set(b.runs.flatMap((r) => [...r.instanceBodies]));
-        for (const { instanceBodies } of a.runs) {
-          for (const body of instanceBodies) {
-            if (run.has(body)) add(body.split("\u0000")[0]!, true);
-          }
+        const run = b.runs.flatMap((r) => r.instanceBodies);
+        for (const one of a.runs.flatMap((r) => r.instanceBodies)) {
+          const both = run.some(
+            (o) =>
+              o.root === one.root &&
+              o.body === one.body &&
+              samePlace(o.path, one.path),
+          );
+          if (both) add(one.root, one.path.length > 0 ? "held" : "instance");
+        }
+        const uses = b.runs.flatMap((r) => r.statics);
+        for (const { variable, path, store } of a.runs.flatMap(
+          (r) => r.statics,
+        )) {
+          const type = tracer.staticVariable(variable)?.decl.type;
+          if (!store || type === undefined || found.has(variable)) continue;
+          const hit = uses.some(
+            (o) =>
+              o.variable === variable &&
+              meet(path, o.path) &&
+              (o.store ||
+                severalWordsAt(
+                  ast,
+                  type,
+                  path.length > o.path.length ? path : o.path,
+                )),
+          );
+          if (hit) add(variable, "static");
         }
       }
     }
   }
-  return [...globals.keys()].flatMap((g) => found.get(g) ?? []);
+  return [
+    ...[...globals.keys()].flatMap((g) => found.get(g) ?? []),
+    ...[...found.values()].filter((race) => race.kind === "static"),
+  ];
 }

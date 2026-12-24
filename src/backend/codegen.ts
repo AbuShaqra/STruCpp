@@ -9242,7 +9242,7 @@ export class CodeGenerator {
         return [
           "{",
           "    size_t __n = 0;",
-          `    ::strucpp::for_each_element(${cppName}, [&](${fb.name}& __e) {`,
+          `    ::strucpp::for_each_element(${cppName}, [&](auto& __e) {`,
           ...temps.map((line) => `        ${line}`),
           "        switch (__n++) {",
           ...lists.flatMap((lines, i) => [
@@ -9259,7 +9259,7 @@ export class CodeGenerator {
       const body = lists[0]!;
       if (stored.dims === 0) return [...temps, ...body, ...late];
       return [
-        `::strucpp::for_each_element(${cppName}, [&](${fb.name}& __e) {`,
+        `::strucpp::for_each_element(${cppName}, [&](auto& __e) {`,
         ...[...temps, ...body].map((line) => `    ${line}`),
         "});",
         ...late,
@@ -14278,11 +14278,14 @@ export class CodeGenerator {
     return `strucpp::iec_viewed_result(strucpp::viewed_array_t<${view}, ${sizes.join(", ")}>${this.generateExpression(plain)})`;
   }
 
-  /** An argument that is an ARRAY result or a list a VAR_INPUT ARRAY[*] views (set by the type checker). */
+  /** An argument a VAR_INPUT ARRAY[*] views that is an ARRAY result, a list or the copy of a shared global. */
   private isViewedResult(arg: Argument): boolean {
     const value = withoutParentheses(arg.value);
     if (value.kind === "ArrayLiteralExpression") {
       return value.viewedAs !== undefined;
+    }
+    if (value.kind === "VariableExpression" && this.isViewedCopy(value)) {
+      return true;
     }
     return (
       (value.kind === "FunctionCallExpression" ||
@@ -14291,6 +14294,23 @@ export class CodeGenerator {
         value.kind === "VariableExpression") &&
       value.viewedResult === true
     );
+  }
+
+  /**
+   * A variable a VAR_INPUT ARRAY[*] views that is read as a copy made under a
+   * lock: of a shared global, or through a reference that may be bound to one.
+   */
+  private isViewedCopy(value: VariableExpression): boolean {
+    if (value.viewedVariable !== true || value.isDereference) return false;
+    if (this.sharedMemberReference(value) !== undefined) return true;
+    const upper = value.name.toUpperCase();
+    if (this.scopeRefKind(upper) === "reference_to") {
+      return (
+        this.isLockedSharedReference(upper) &&
+        (this.isPlainReference(value) || this.reachesThroughReference(value))
+      );
+    }
+    return this.compositeExternals.has(upper);
   }
 
   /** Whether `expr` reads no variable and calls nothing (a literal, an operator over literals). */
@@ -16837,7 +16857,8 @@ export class CodeGenerator {
         expr.kind === "MethodCallExpression" ||
         expr.kind === "CallResultAccessExpression" ||
         expr.kind === "VariableExpression") &&
-      expr.viewedResult === true
+      (expr.viewedResult === true ||
+        (expr.kind === "VariableExpression" && this.isViewedCopy(expr)))
     ) {
       code = `strucpp::iec_viewed_result(${code})`;
     }
