@@ -47085,9 +47085,12 @@ export class TypeChecker {
       }
       return undefined;
     };
-    // `UDINT#5` is compared as a variable is; by value `DINT#5` is harmless
+    // `UDINT#5` is compared as a variable is; by value `DINT#5` is harmless.
+    // Beside a REAL (`ud / -0.5`) nothing is computed as an integer.
     const literal = (e: Expression): boolean => {
-      if (e.kind !== "LiteralExpression") return false;
+      if (e.kind !== "LiteralExpression" || e.literalType !== "INT") {
+        return false;
+      }
       const prefix = (e.typePrefix ?? "").toUpperCase();
       return !(sameWidth
         ? prefix !== ""

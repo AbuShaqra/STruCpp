@@ -28,6 +28,7 @@ const IEC3: Options = { dialect: "iec-3" };
 
 const DECLARATIONS = `
 TYPE Grouped : STRUCT f : LREAL := MUL(LREAL#3.0, REAL#2.0 + 1.0); END_STRUCT; END_TYPE
+TYPE Wide : STRUCT f : LINT := 5000000000 - DINT#3 - DINT#1; END_STRUCT; END_TYPE
 VAR_GLOBAL CONSTANT GroupedConst : LREAL := MUL(LREAL#3.0, REAL#2.0 + 1.0); END_VAR
 FUNCTION Product : LREAL
 VAR_INPUT a : LREAL; b : REAL; END_VAR
@@ -46,6 +47,7 @@ const VARIABLES = `
 y : LREAL := 3.0; x : REAL := 2.0; k : INT := 3; j : INT := 4; t : TIME := T#2s;
 d : DINT := -3; ul : ULINT := 7; w1 : WORD := 16#FF; w3 : WORD := 16#0F;
 grouped : Grouped; local : LREAL := MUL(LREAL#3.0, REAL#2.0 + 1.0); sc : Scaler;
+wide : Wide; wideLocal : LINT := 5000000000 - DINT#3 - DINT#1;
 ud3 : UDINT := 3; ud0 : UDINT; ul3 : ULINT := 3; dw0 : DWORD; w0 : WORD; u0 : UINT;
 d3 : DINT := 3; d1 : DINT := 1; i2 : INT := 2; ud5 : UDINT := 5;
 us1 : USINT := 1; us3 : USINT := 3; u5 : UINT := 5; us0 : USINT; l3 : LINT := 3; l1 : LINT := 1;
@@ -163,6 +165,52 @@ for (int i = 0; i < ${cases.length}; ++i) std::cout << +p.${shown}[i].get() << "
         ],
         opts,
       );
+    });
+  });
+
+  describe.each(SETS)("a negative REAL constant, %s set", (set, opts) => {
+    it("beside an unsigned integer is divided as a REAL", () => {
+      const warnings = check(
+        "LREAL",
+        [
+          ["ud3 / -10.0", -0.3],
+          ["ud3 / -2.5", -1.2],
+          ["ud3 / -0.5", -6],
+          ["-2.4 / ud3", -0.8],
+          ["ud3 / LREAL#-2.5", -1.2],
+          ["ud3 / (-2.5)", -1.2],
+          ["TO_UDINT(x) / -2.5", -0.8],
+          ["DIV(ud3, -0.5)", -6],
+          ["ul3 / -0.5", -6],
+          ["DIV(ul3, -10.0)", -0.3],
+          ["ud3 * -0.5", -1.5],
+        ],
+        opts,
+      );
+      expect(warnings.filter((w) => w.includes("mixes"))).toEqual([]);
+    });
+
+    it("beside an unsigned integer is compared as a REAL", () => {
+      const warnings = check(
+        "BOOL",
+        [
+          ["ud0 > -0.5", 1],
+          ["ud0 = -0.5", 0],
+          ["-0.5 < ul3", 1],
+          ["ul3 <= -0.5", 0],
+          ["u0 > -0.5", 1],
+          ["ud0 > LREAL#-0.5", 1],
+          ["GT(ud0, -0.5)", 1],
+          ...(set === "iec-3"
+            ? []
+            : ([
+                ["dw0 = -0.5", 0],
+                ["w0 = -0.5", 0],
+              ] as const)),
+        ],
+        opts,
+      );
+      expect(warnings.filter((w) => w.includes("mixes"))).toEqual([]);
     });
   });
 
