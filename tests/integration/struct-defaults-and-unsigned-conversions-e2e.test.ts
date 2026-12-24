@@ -10,17 +10,13 @@ import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
-import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
 
 type Options = NonNullable<Parameters<typeof compile>[1]>;
 const DEFAULT: Options = {};
 const IEC: Options = { dialect: "iec-3" };
-const TWINCAT: Options = {
-  dialect: "twincat3",
-  dialectFiles: [path.resolve(__dirname, "../../dialects/twincat3.json")],
-  dialectIO: nodeDialectIO,
-};
+const TWINCAT: Options = TWINCAT_PROFILE;
 
 let tempDir: string;
 let pchPath: string;

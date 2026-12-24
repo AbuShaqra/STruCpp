@@ -10,7 +10,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile, compileStlib } from "../../src/index.js";
+import { compile, compileStlib, type CompileOptions } from "../../src/index.js";
+import { resolveDialect } from "../../src/dialect.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import {
@@ -19,20 +20,15 @@ import {
   hasGpp,
   runE2ETestPipeline,
 } from "./test-helpers.js";
+import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
 
 const ROOT = path.resolve(__dirname, "../..");
 const bundled = discoverStlibs(path.join(ROOT, "libs")).filter(
   (a) => a.manifest.name !== "oscat-basic",
 );
-const { features: TWINCAT } = JSON.parse(
-  fs.readFileSync(path.join(ROOT, "dialects/twincat3.json"), "utf8"),
-) as { features: string[] };
-const WORD = { dialect: "iec-3", features: TWINCAT };
-const INT = {
-  dialect: "iec-3",
-  features: TWINCAT.filter((f) => f !== "word_counters"),
-};
-type Dialect = { dialect?: string; features?: string[] };
+const WORD = TWINCAT_PROFILE;
+const INT = { ...TWINCAT_PROFILE, features: ["-word_counters"] };
+type Dialect = Partial<CompileOptions>;
 
 const build = (
   source: string,
@@ -331,7 +327,9 @@ a[1].PV := 50000; ASSERT_EQ(a[1].PV, WORD#50000);
 END_TEST`,
       compileOptions: { ...WORD, libraries: bundled },
       isTestBuild: true,
-      testFeatures: TWINCAT.map((f) => `+${f}`),
+      testFeatures: [
+        ...resolveDialect(WORD, WORD.dialectIO.readFile).features,
+      ].map((f) => `+${f}`),
       passSourceAst: true,
     });
     expect(stdout).toContain("PASS");

@@ -12,22 +12,14 @@ import * as os from "os";
 import { compile, type CompileOptions } from "../../src/index.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
+import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
 
 const describeIfGpp = hasGpp ? describe : describe.skip;
-
-const TWINCAT = (
-  JSON.parse(
-    fs.readFileSync(
-      new URL("../../dialects/twincat3.json", import.meta.url),
-      "utf8",
-    ),
-  ) as { features: string[] }
-).features.map((f) => `+${f.replace(/^\+/, "")}`);
 
 const SETS: Record<string, Partial<CompileOptions>> = {
   default: {},
   iec3: { dialect: "iec-3" },
-  twincat: { dialect: "iec-3", features: TWINCAT },
+  twincat: TWINCAT_PROFILE,
 };
 
 const errorsOf = (src: string, options: Partial<CompileOptions> = {}) =>
@@ -363,7 +355,8 @@ END_PROGRAM
     expect(errorsOf(src)).toEqual([]);
     expect(warningsOf(src)).toContain(message);
     expect(errorsOf(src, SETS.iec3)).toEqual([message]);
-    expect(errorsOf(src, SETS.twincat)).toEqual([message]);
+    expect(errorsOf(src, SETS.twincat)).toEqual([]);
+    expect(warningsOf(src, SETS.twincat)).toContain(message);
     expect(errorsOf(src, { strict: true }).length).toBeGreaterThan(0);
   });
 

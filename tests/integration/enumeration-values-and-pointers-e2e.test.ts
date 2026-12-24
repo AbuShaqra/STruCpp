@@ -8,26 +8,18 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile, compileStlib } from "../../src/index.js";
+import { compile, compileStlib, type CompileOptions } from "../../src/index.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
-
-const TWINCAT = (
-  JSON.parse(
-    fs.readFileSync(
-      path.resolve(__dirname, "../../dialects/twincat3.json"),
-      "utf8",
-    ),
-  ) as { features: string[] }
-).features;
+import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
 
 type Set3 = "default" | "iec-3" | "twincat";
-const options = (set: Set3): { dialect?: string; features?: string[] } =>
+const options = (set: Set3): Partial<CompileOptions> =>
   set === "default"
     ? {}
     : set === "iec-3"
       ? { dialect: "iec-3" }
-      : { dialect: "iec-3", features: TWINCAT };
+      : TWINCAT_PROFILE;
 
 const library = (
   name: string,
