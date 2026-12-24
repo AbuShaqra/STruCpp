@@ -12,12 +12,15 @@ import {
   CstNode,
   EOF,
   MismatchedTokenException,
+  type IRecognitionException,
   type IToken,
   type TokenType,
 } from "chevrotain";
 import * as tokens from "./lexer.js";
 import { takeGlobalScopeDots } from "./global-scope-operator.js";
 import { keywordsAsNames } from "./keyword-names.js";
+import { FEATURES, type FeatureDef } from "../dialect.js";
+import { acceptedWith } from "../semantic/feature-hints.js";
 import { resolveErrorMessageProvider } from "./parser-error-message-provider.js";
 
 /** Contextual keywords accepted as names (derived from keyword metadata). */
@@ -637,6 +640,11 @@ export class STParser extends CstParser {
     });
   });
 
+  /** `R_EDGE` or `F_EDGE` after the type of an input. */
+  public edgeQualifier = this.RULE("edgeQualifier", () => {
+    this.CONSUME(tokens.Identifier);
+  });
+
   /** `INTERNAL`, accepted where a METHOD or PROPERTY visibility is written. */
   public internalVisibility = this.RULE("internalVisibility", () => {
     this.CONSUME(tokens.Identifier);
@@ -648,6 +656,9 @@ export class STParser extends CstParser {
   /** Feature case_else_anywhere, for the parse in progress. */
   caseElseAnywhere = false;
 
+  /** The first label after each ELSE branch that case_else_anywhere would accept. */
+  labelsAfterElse = new Set<IToken>();
+
   /** Record one parse error at the first extra `;` after a declaration or header. */
   private recordExtraDeclarationSemicolon(
     extra: IToken,
@@ -655,13 +666,14 @@ export class STParser extends CstParser {
     what: string,
   ): void {
     if (this.repeatedSemicolons) return;
+    const error = new MismatchedTokenException(
+      `Unexpected extra ';' after a ${what}; remove the duplicate ';'`,
+      extra,
+      previous,
+    );
     this.errors = [
       ...this.errors,
-      new MismatchedTokenException(
-        `Unexpected extra ';' after a ${what}; remove the duplicate ';'`,
-        extra,
-        previous,
-      ),
+      suggesting(error, FEATURES.repeated_semicolons),
     ];
   }
 
@@ -814,6 +826,15 @@ export class STParser extends CstParser {
         },
       },
     ]);
+    // `x : BOOL R_EDGE;` (Ed. 3): the words are no keywords elsewhere
+    this.MANY9({
+      GATE: (): boolean => {
+        const isEdge = (token: IToken): boolean =>
+          this.isWord(token, "R_EDGE") || this.isWord(token, "F_EDGE");
+        return isEdge(this.LA(1)) && !isEdge(this.LA(0));
+      },
+      DEF: (): CstNode => this.SUBRULE(this.edgeQualifier),
+    });
     // Init arguments of an FB instance, `fb : FB_A(p := 1)` (feature fb_init).
     this.OPTION7({
       GATE: () =>
@@ -1054,6 +1075,18 @@ export class STParser extends CstParser {
     // Semicolon is optional after END_STRUCT END_TYPE (CODESYS tolerance)
     this.OPTION3(() => {
       this.CONSUME(tokens.Semicolon);
+      // `X : INT;;`: one clear error, as after a variable
+      this.OPTION6(() => {
+        const previous = this.LA(0);
+        const extra = this.LA(1);
+        this.CONSUME2(tokens.Semicolon);
+        this.ACTION(() => {
+          this.recordExtraDeclarationSemicolon(extra, previous, "declaration");
+        });
+        this.MANY2(() => {
+          this.CONSUME3(tokens.Semicolon);
+        });
+      });
     });
   });
 
@@ -1197,9 +1230,18 @@ export class STParser extends CstParser {
           {
             ALT: () => {
               // Typed enum: member, member, ...
-              this.AT_LEAST_ONE_SEP({
-                SEP: tokens.Comma,
-                DEF: () => this.SUBRULE(this.enumMember),
+              this.SUBRULE(this.enumMember);
+              this.MANY({
+                GATE: (): boolean =>
+                  this.LA(1).tokenType === tokens.Comma &&
+                  this.LA(2).tokenType !== tokens.RParen,
+                DEF: (): void => {
+                  this.CONSUME(tokens.Comma);
+                  this.SUBRULE2(this.enumMember);
+                },
+              });
+              this.OPTION2(() => {
+                this.CONSUME2(tokens.Comma);
               });
             },
           },
@@ -2996,6 +3038,14 @@ export class STParser extends CstParser {
       DEF: () => {
         this.CONSUME(tokens.ELSE);
         this.SUBRULE(this.statementList);
+        this.ACTION(() => {
+          if (
+            this.LA(1).tokenType !== tokens.END_CASE &&
+            this.isCaseLabelStart()
+          ) {
+            this.labelsAfterElse.add(this.LA(1));
+          }
+        });
       },
     });
     this.CONSUME(tokens.END_CASE);
@@ -4120,6 +4170,41 @@ export interface ParseOptions {
   caseElseAnywhere?: boolean;
 }
 
+/** `error` with the feature that accepts the form, read by toCompileErrors. */
+function suggesting(
+  error: IRecognitionException,
+  feature: FeatureDef,
+): IRecognitionException {
+  return Object.assign(error, { suggestion: acceptedWith(feature) });
+}
+
+/**
+ * The errors of `parser` over `input`, each at a form a feature would accept
+ * with that feature named: a leading dot, or a label after ELSE in a CASE.
+ */
+function withFeatureNames(
+  parser: STParser,
+  input: IToken[],
+  options: ParseOptions,
+): IRecognitionException[] {
+  const { errors } = parser;
+  if (errors.length === 0) return errors;
+  const dots = new Set(
+    options.globalScopeOperator === true
+      ? []
+      : takeGlobalScopeDots(input).dots.values(),
+  );
+  for (const error of errors) {
+    const feature = dots.has(error.token)
+      ? FEATURES.global_scope_operator
+      : parser.labelsAfterElse.has(error.token)
+        ? FEATURES.case_else_anywhere
+        : undefined;
+    if (feature !== undefined) suggesting(error, feature);
+  }
+  return errors;
+}
+
 /**
  * Parse ST source code into a CST.
  *
@@ -4154,11 +4239,12 @@ export function parse(
   parser.input = scoped.tokens;
   parser.repeatedSemicolons = options.repeatedSemicolons === true;
   parser.caseElseAnywhere = options.caseElseAnywhere === true;
+  parser.labelsAfterElse.clear();
   const cst = parser.compilationUnit();
 
   return {
     cst,
-    errors: [...lexResult.errors, ...parser.errors],
+    errors: [...lexResult.errors, ...withFeatureNames(parser, named, options)],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
     globalDots: scoped.dots,
@@ -4196,11 +4282,15 @@ export function parseTestSource(
   testParser.input = scoped.tokens;
   testParser.repeatedSemicolons = options.repeatedSemicolons === true;
   testParser.caseElseAnywhere = options.caseElseAnywhere === true;
+  testParser.labelsAfterElse.clear();
   const cst = testParser.testFile();
 
   return {
     cst,
-    errors: [...lexResult.errors, ...testParser.errors],
+    errors: [
+      ...lexResult.errors,
+      ...withFeatureNames(testParser, named, options),
+    ],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
     globalDots: scoped.dots,

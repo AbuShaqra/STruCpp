@@ -52,6 +52,8 @@ import type {
 import { WORD_COUNTER_SUFFIX } from "../library/word-counters.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { FEATURES } from "../dialect.js";
+import { acceptedWith } from "./feature-hints.js";
 import { declaredBeside } from "../library/clash-renames.js";
 import {
   dereferenced,
@@ -318,6 +320,9 @@ function sameVariable(a: Expression, b: Expression): boolean {
       : undefined;
   return path(a) !== undefined && path(a) === path(b);
 }
+
+/** Why repeated_named_args does not leave out an earlier value. */
+const LOST_CALL = "the earlier value holds a call, which would not run";
 
 class StandardParameterNames {
   private readonly errors: CompileError[] = [];
@@ -772,16 +777,8 @@ class StandardParameterNames {
     callee: string,
   ): boolean {
     if (this.repeatWarnings === undefined) return false;
-    const last = args.find((a) => a === later);
-    const first = args.find(
-      (a) =>
-        a !== last && a.overridden !== true && a.name?.toUpperCase() === key,
-    );
-    if (first === undefined || last === undefined) return false;
-    if ((first.isOutput === true) !== (last.isOutput === true)) return false;
-    if (last.isOutput === true) {
-      if (!sameVariable(first.value, last.value)) return false;
-    } else if (this.callsAnything(first.value)) return false;
+    const first = this.repeatedArgument(args, key, later);
+    if (first === undefined || typeof first === "string") return false;
     first.overridden = true;
     const span = later.sourceSpan;
     this.repeatWarnings.push({
@@ -792,6 +789,46 @@ class StandardParameterNames {
       ...(span.file !== undefined ? { file: span.file } : {}),
     });
     return true;
+  }
+
+  /** The argument `later` repeats, or why it cannot be left out; undefined where there is none. */
+  private repeatedArgument(
+    args: Argument[],
+    key: string,
+    later: { sourceSpan: SourceSpan },
+  ): Argument | string | undefined {
+    const last = args.find((a) => a === later);
+    const first = args.find(
+      (a) =>
+        a !== last && a.overridden !== true && a.name?.toUpperCase() === key,
+    );
+    if (first === undefined || last === undefined) return undefined;
+    if ((first.isOutput === true) !== (last.isOutput === true)) {
+      return undefined;
+    }
+    if (last.isOutput === true) {
+      return sameVariable(first.value, last.value)
+        ? first
+        : "both captures would have to name one plain variable";
+    }
+    return this.callsAnything(first.value) ? LOST_CALL : first;
+  }
+
+  /** The note on the error for the repeated argument `later`: the feature that accepts it, or why it does not. */
+  private repeatNote(
+    args: Argument[],
+    key: string,
+    later: { sourceSpan: SourceSpan },
+  ): { suggestion?: string } {
+    const first = this.repeatedArgument(args, key, later);
+    const off = this.repeatWarnings === undefined;
+    if (first === undefined || off === (typeof first === "string")) return {};
+    return {
+      suggestion:
+        typeof first === "string"
+          ? first
+          : acceptedWith(FEATURES.repeated_named_args),
+    };
   }
 
   /**
@@ -824,6 +861,21 @@ class StandardParameterNames {
       ...(span.file !== undefined ? { file: span.file } : {}),
     });
     return true;
+  }
+
+  /** As {@link repeatNote}, for an element of a structure initializer. */
+  private repeatedElementNote(
+    parts: ReadonlyArray<{ name?: string; value?: Expression }>,
+    key: string,
+  ): { suggestion?: string } {
+    const first = parts.find((e) => e.name?.toUpperCase() === key);
+    const lost =
+      !this.namesProperty(key) &&
+      (first?.value === undefined || this.callsAnything(first.value));
+    if (lost === (this.repeatWarnings === undefined)) return {};
+    return {
+      suggestion: lost ? LOST_CALL : acceptedWith(FEATURES.repeated_named_args),
+    };
   }
 
   /**
@@ -896,6 +948,9 @@ class StandardParameterNames {
           column: span.startCol,
           severity: "error",
           ...(span.file !== undefined ? { file: span.file } : {}),
+          ...(args
+            ? this.repeatNote(args, key, part)
+            : this.repeatedElementNote(parts, key)),
         });
       }
       if (before === undefined) given.set(key, written);
@@ -924,6 +979,7 @@ class StandardParameterNames {
           column: span.startCol,
           severity: "error",
           ...(span.file !== undefined ? { file: span.file } : {}),
+          ...(part.isOutput === true ? this.repeatNote(parts, key, part) : {}),
         });
         continue;
       }

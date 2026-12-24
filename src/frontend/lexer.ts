@@ -16,6 +16,7 @@ import {
   type TokenType,
 } from "chevrotain";
 import { KEYWORD_SPECS } from "../dialect/keywords.js";
+import { blockCommentEnd } from "./block-comments.js";
 
 // =============================================================================
 // Token Categories
@@ -228,7 +229,7 @@ export function hasConditionalPragma(text: string): boolean {
 
 /**
  * Custom pattern for comments with nested block comment support.
- * Handles both // single-line and (* *) block comments.
+ * Handles // single-line comments and both kinds of block comments.
  * Block comments can be nested to arbitrary depth per IEC 61131-3 Ed.3.
  *
  * @param text - The full source text
@@ -255,32 +256,10 @@ function matchComment(
     return createMatchResult(text.substring(startOffset, end), startOffset);
   }
 
-  // Try block comment: (* ... *) with nesting support
-  if (
-    text.charAt(startOffset) === "(" &&
-    text.charAt(startOffset + 1) === "*"
-  ) {
-    let depth = 1;
-    let i = startOffset + 2;
-
-    while (i < text.length && depth > 0) {
-      if (text.charAt(i) === "(" && text.charAt(i + 1) === "*") {
-        depth++;
-        i += 2;
-      } else if (text.charAt(i) === "*" && text.charAt(i + 1) === ")") {
-        depth--;
-        i += 2;
-      } else {
-        i++;
-      }
-    }
-
-    if (depth === 0) {
-      return createMatchResult(text.substring(startOffset, i), startOffset);
-    }
-
-    // Unclosed comment - return null, lexer will report error
-    return null;
+  // A block comment, or null for one never closed: findUnclosedBlockComment reports it.
+  const end = blockCommentEnd(text, startOffset);
+  if (end !== undefined && end >= 0) {
+    return createMatchResult(text.substring(startOffset, end), startOffset);
   }
 
   return null;
@@ -289,7 +268,7 @@ function matchComment(
 /**
  * Comment token with support for nested block comments.
  * - Single-line: // ... (to end of line)
- * - Block: (* ... *) with arbitrary nesting depth
+ * - Block: (* ... *) or /* ... *\/ with arbitrary nesting depth
  */
 export const Comment = createToken({
   name: "Comment",
@@ -842,10 +821,6 @@ function findUnclosedBlockComment(
   source: string,
 ): { line: number; column: number; offset: number } | null {
   let i = 0;
-  let depth = 0;
-  let commentStartOffset = -1;
-  let commentStartLine = 1;
-  let commentStartColumn = 1;
   let line = 1;
   let column = 1;
 
@@ -853,8 +828,8 @@ function findUnclosedBlockComment(
     const char = source.charAt(i);
     const nextChar = source.charAt(i + 1);
 
-    // Skip single-line comments (only outside block comments)
-    if (char === "/" && nextChar === "/" && depth === 0) {
+    // Skip single-line comments
+    if (char === "/" && nextChar === "/") {
       while (i < source.length && source.charAt(i) !== "\n") {
         i++;
         column++;
@@ -874,7 +849,7 @@ function findUnclosedBlockComment(
     // quote in the file paired the wrong way: `'It$'s (*';` was reported as an
     // unclosed block comment, and a genuinely unclosed `(*` further down could
     // land inside a phantom string and lose its diagnostic altogether.
-    if ((char === "'" || char === '"') && depth === 0) {
+    if (char === "'" || char === '"') {
       const quote = char;
       i++;
       column++;
@@ -914,26 +889,20 @@ function findUnclosedBlockComment(
       continue;
     }
 
-    // Check for block comment start
-    if (char === "(" && nextChar === "*") {
-      if (depth === 0) {
-        commentStartOffset = i;
-        commentStartLine = line;
-        commentStartColumn = column;
+    const end =
+      blockCommentEnd(source, i) ??
+      // C++ code: `(*p)` in it opens no comment
+      (matchExternalPragma(source, i)?.[0].length ?? 0) + i;
+    if (end < 0) return { line, column, offset: i };
+    if (end > i) {
+      for (; i < end; i++) {
+        if (source.charAt(i) === "\n") {
+          line++;
+          column = 1;
+        } else {
+          column++;
+        }
       }
-      depth++;
-      i += 2;
-      column += 2;
-      continue;
-    }
-
-    // Check for block comment end
-    if (char === "*" && nextChar === ")") {
-      if (depth > 0) {
-        depth--;
-      }
-      i += 2;
-      column += 2;
       continue;
     }
 
@@ -945,14 +914,6 @@ function findUnclosedBlockComment(
       column++;
     }
     i++;
-  }
-
-  if (depth > 0) {
-    return {
-      line: commentStartLine,
-      column: commentStartColumn,
-      offset: commentStartOffset,
-    };
   }
 
   return null;
@@ -1026,29 +987,11 @@ export function uppercaseSource(source: string): string {
       continue;
     }
 
-    // Block comment (* ... *): preserve case, nesting supported
-    if (ch === "(" && i + 1 < len && at(i + 1) === "*") {
-      let depth = 1;
-      out[i] = ch;
-      out[i + 1] = "*";
-      i += 2;
-      while (i < len && depth > 0) {
-        const c = at(i);
-        if (c === "(" && i + 1 < len && at(i + 1) === "*") {
-          out[i] = c;
-          out[i + 1] = "*";
-          i += 2;
-          depth++;
-        } else if (c === "*" && i + 1 < len && at(i + 1) === ")") {
-          out[i] = c;
-          out[i + 1] = ")";
-          i += 2;
-          depth--;
-        } else {
-          out[i] = c;
-          i++;
-        }
-      }
+    // Block comment: preserve case
+    const commentEnd = blockCommentEnd(source, i);
+    if (commentEnd !== undefined) {
+      const stop = commentEnd < 0 ? len : commentEnd;
+      for (; i < stop; i++) out[i] = at(i);
       continue;
     }
 

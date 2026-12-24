@@ -457,6 +457,8 @@ export interface VarDeclaration extends ASTNode {
   listRenames?: Record<string, string>;
   type: TypeReference;
   initialValue?: Expression;
+  /** `x : BOOL R_EDGE`: the block reads the input's edge (lower-edge-inputs.ts). */
+  edge?: { kind: "R_EDGE" | "F_EDGE"; span: SourceSpan };
   /** Initialised with `REF= x`; the builder stores it as `:= REF(x)`. */
   refAssign?: true;
   /** Set on a STRUCT field whose TYPE's default reads a global or calls a FUNCTION, which a constant expression cannot. */
@@ -1165,8 +1167,6 @@ export interface FunctionCallExpression extends TypedNode {
   ownList?: string;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
-  /** `globalDot` was not written: a TYPE's default names a global past a POU's own name. */
-  impliedDot?: true;
   /** Set by the type checker: the library whose FUNCTION of a standard function's name is called. */
   libraryFunction?: string;
   /** Set when written qualified by a library namespace (`NS.F()`), which was removed: that library's name. */
@@ -1379,8 +1379,6 @@ export interface VariableExpression extends TypedNode {
   enumValueOfTarget?: true;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
-  /** `globalDot` was not written: a TYPE's default names a global past a POU's own name. */
-  impliedDot?: true;
   /** Set by the type checker when the storage reached lies in a UNION's storage (feature union). */
   unionMember?: true;
   /**

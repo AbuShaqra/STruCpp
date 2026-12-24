@@ -698,11 +698,11 @@ export class ASTBuilder {
     } else if (dataTypeNode) {
       returnType = this.buildResultType(dataTypeNode);
     } else {
-      // Fallback to VOID if no return type specified
+      // Missing after a syntax error only
       returnType = {
         kind: "TypeReference",
         sourceSpan: nodeToSourceSpan(node),
-        name: "VOID",
+        name: "",
         isReference: false,
         referenceKind: "none",
       };
@@ -2165,6 +2165,11 @@ export class ASTBuilder {
       type.referenceKind === "reference_to",
     );
 
+    const edgeToken = getFirstToken(
+      (getFirstNode(children.edgeQualifier)?.children as CstChildren)
+        ?.Identifier,
+    );
+
     // Get address if present (AT %IX0.0, or AT Motor_Start for an editor alias)
     let address: string | undefined;
     let addressKind: "direct" | "alias" | undefined;
@@ -2249,6 +2254,17 @@ export class ASTBuilder {
       type,
       ...(initialValue !== undefined ? { initialValue } : {}),
       ...(refAssign ? { refAssign: true as const } : {}),
+      ...(edgeToken !== undefined
+        ? {
+            edge: {
+              kind:
+                edgeToken.image.toUpperCase() === "R_EDGE"
+                  ? ("R_EDGE" as const)
+                  : ("F_EDGE" as const),
+              span: tokenToSourceSpan(edgeToken),
+            },
+          }
+        : {}),
       ...(address !== undefined ? { address } : {}),
       ...(addressKind !== undefined ? { addressKind } : {}),
       ...(addressSpan !== undefined ? { addressSpan } : {}),

@@ -116,6 +116,7 @@ import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerDirectAddresses } from "./semantic/lower-direct-addresses.js";
 import { lowerActions } from "./semantic/lower-actions.js";
 import { resolveClauseAliases } from "./semantic/oop-clauses.js";
+import { lowerEdgeInputs } from "./semantic/lower-edge-inputs.js";
 import {
   isInputDefaultFunction,
   lowerInputDefaults,
@@ -2750,11 +2751,21 @@ function runPipeline(
     }
     // Before lowering, which adds names of its own: only names as written.
     if (iec3Rules) {
+      const primaryName = mergedOptions.fileName ?? "main.st";
       const spelling = iec3IdentifierErrors(
         ast,
         sourceNameLocator(sourcesByFile),
       );
-      errors.push(...spelling);
+      // After a syntax error the parser may take a type or keyword for a name
+      errors.push(
+        ...spelling.filter(
+          (e) =>
+            !(parseErrorsByFile.get(e.file ?? primaryName) ?? []).some(
+              (p) =>
+                p.line < e.line || (p.line === e.line && p.column <= e.column),
+            ),
+        ),
+      );
     }
     // Ed. 3 Table 5: an underscore in a numeric literal stands between two digits.
     if (iec3Rules || mergedOptions.strict === true) {
@@ -3238,6 +3249,7 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.action_override),
         libraryFbFor,
       ),
+      ...lowerEdgeInputs(ast, libraryFbFor),
       // After the actions are methods, before any pass reads a member's name
       ...lowerStandardParameterNames(
         ast,
@@ -3657,6 +3669,7 @@ function runPipeline(
         column: err.column ?? 0,
         severity: "error",
         ...(err.file ? { file: err.file } : {}),
+        ...(err.suggestion !== undefined ? { suggestion: err.suggestion } : {}),
       });
     }
     for (const warn of semanticResult.warnings) {

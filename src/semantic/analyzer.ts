@@ -230,6 +230,7 @@ import {
   stripEnEno,
   walkAST,
 } from "../ast-utils.js";
+import { hintFeatures } from "./feature-hints.js";
 import {
   charLiteralUnits,
   stringBodyBeforeNul,
@@ -759,6 +760,15 @@ function droppedFractionDigits(literal: LiteralExpression): string | undefined {
   return `${unit[0]} literal '${literal.rawValue}' has digits below ${unit[2]}, the ${unit[0]} resolution`;
 }
 
+/** Where a METHOD differs from the one it stands for. */
+interface SignatureMismatch {
+  detail: string;
+  /** The parameters compared alike before it. */
+  parameter: number;
+  /** The feature differing_signatures accepts it. */
+  acceptedDiffering?: boolean;
+}
+
 export class SemanticAnalyzer {
   private symbolTables: SymbolTables;
   private typeChecker: TypeChecker;
@@ -785,6 +795,9 @@ export class SemanticAnalyzer {
   private listRefused = new WeakSet<object>();
   /** Global-list diagnostics whose text is final (see displayGlobalListNames). */
   private verbatimDiagnostics = new WeakSet<CompileError>();
+
+  /** Spans of the INTERFACEs a library declares: its forms need no feature of the program. */
+  private librarySpans = new WeakSet<object>();
 
   /** Track all located variables for duplicate detection */
   private locatedVars: LocatedVarInfo[] = [];
@@ -943,7 +956,18 @@ export class SemanticAnalyzer {
    * first (they may rename globals). Each refusal here is located.
    */
   private checkDeclarations(ast: CompilationUnit): void {
-    this.validateKeywordNameFeatureNames(unitDeclaredNames(ast));
+    for (const itf of ast.interfaces) {
+      if (itf.library === undefined) continue;
+      walkAST(itf, (node) => {
+        this.librarySpans.add(node.sourceSpan);
+      });
+    }
+    this.validateKeywordNameFeatureNames(
+      unitDeclaredNames({
+        ...ast,
+        interfaces: ast.interfaces.filter((i) => i.library === undefined),
+      }),
+    );
     // A refused EXTENDS is located; the STRUCT is still flattened, so its
     // members resolve. Flattening precedes the symbol tables.
     this.validateStructExtendsFeature(ast);
@@ -986,6 +1010,7 @@ export class SemanticAnalyzer {
     this.qualifyValuesNamedAsTypes(ast);
     this.validateProgramMethodFeature(ast);
     this.validateInterfaceProperties(ast);
+    this.refuseMissingMethodResults(ast);
     this.validateVendorFormFeatures(ast);
     this.warnIec3Forms(ast);
     this.validatePostfixEnumBases(ast);
@@ -2350,12 +2375,72 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** `M := x` and `x := M` in a METHOD M without a result type. */
+  private refuseMissingMethodResults(ast: CompilationUnit): void {
+    const check = (
+      method: MethodDeclaration,
+      members: readonly VarBlock[],
+    ): void => {
+      const upper = method.name.toUpperCase();
+      const declared = [...method.varBlocks, ...members].some((b) =>
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        ),
+      );
+      if (declared) return;
+      // The name of a global, a TYPE or an enumeration value is that one's
+      const global = this.symbolTables.globalScope.lookup(upper);
+      if (global !== undefined && global.kind !== "function") return;
+      for (const statement of method.body) {
+        walkAST(statement, (node) => {
+          if (node.kind !== "VariableExpression") return;
+          const { name, globalDot, sourceSpan } = node as VariableExpression;
+          if (name.toUpperCase() !== upper || globalDot !== undefined) return;
+          this.addError(
+            `METHOD '${method.name}' has no result type: its name holds no value`,
+            sourceSpan.startLine,
+            sourceSpan.startCol,
+            sourceSpan.file,
+          );
+        });
+      }
+    };
+    const blocks = new Map(
+      ast.functionBlocks.map((fb) => [fb.name.toUpperCase(), fb]),
+    );
+    for (const owner of [...ast.functionBlocks, ...ast.programs]) {
+      const members = [...owner.varBlocks];
+      const seen = new Set<FunctionBlockDeclaration>();
+      let base =
+        owner.kind === "FunctionBlockDeclaration" ? owner.extends : undefined;
+      while (base !== undefined) {
+        const fb = blocks.get(base.toUpperCase());
+        if (fb === undefined || seen.has(fb)) break;
+        seen.add(fb);
+        members.push(...fb.varBlocks);
+        base = fb.extends;
+      }
+      // A library's base may have a member of the name
+      if (base !== undefined) continue;
+      for (const method of owner.methods) {
+        if (
+          method.returnType === undefined &&
+          method.fromAction !== true &&
+          method.fromAccessor !== true
+        ) {
+          check(method, members);
+        }
+      }
+    }
+  }
+
   /**
    * A PROPERTY in an INTERFACE needs the feature property. With it on, each
    * prototype declares GET and/or SET, and an accessor has no body.
    */
   private validateInterfaceProperties(ast: CompilationUnit): void {
     for (const iface of ast.interfaces) {
+      if (iface.library !== undefined) continue;
       for (const prop of iface.properties) {
         this.requireFeature(
           FEATURES.property,
@@ -2406,7 +2491,11 @@ export class SemanticAnalyzer {
       visited.add(upper);
       const iface = ifaceDecls.get(upper);
       if (!iface) return;
-      for (const p of iface.properties) {
+      // The program's own are refused without the feature
+      const known =
+        iface.library !== undefined ||
+        hasFeature(this.features, FEATURES.property);
+      for (const p of known ? iface.properties : []) {
         const key = p.name.toUpperCase();
         if (!props.has(key)) props.set(key, p);
       }
@@ -2425,7 +2514,6 @@ export class SemanticAnalyzer {
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
     ifaceDecls: Map<string, InterfaceDeclaration>,
   ): void {
-    if (!hasFeature(this.features, FEATURES.property)) return;
     // A library's ABSTRACT base may leave a PROPERTY of its interfaces to
     // this block; one of the sources is checked itself
     const implemented = new Map(
@@ -2503,6 +2591,9 @@ export class SemanticAnalyzer {
             span.startCol,
             span.file,
           );
+          if (this.convertible(property.type, req.type)) {
+            this.hint(FEATURES.differing_signatures);
+          }
           continue;
         }
         const accessors: [string, boolean, boolean][] = [
@@ -5987,7 +6078,9 @@ export class SemanticAnalyzer {
     /** Appended to the message, e.g. `; write E#M`. */
     hint = "",
   ): void {
-    if (hasFeature(this.features, feature)) return;
+    if (hasFeature(this.features, feature) || this.librarySpans.has(span)) {
+      return;
+    }
     // One refusal per position (a repeated array-literal element is one).
     const message = this.featureMessage(feature, construct) + hint;
     if (
@@ -6602,12 +6695,29 @@ export class SemanticAnalyzer {
     });
   }
 
+  /** Name the feature that accepts the form the last error refuses. */
+  private hint(feature: FeatureDef): void {
+    hintFeatures(this.errors, this.features, [feature]);
+  }
+
   /** Feature differing_signatures: `a` may stand where the INTERFACE declares `b`. */
   private mayDiffer(a: TypeReference, b: TypeReference): boolean {
     return (
       hasFeature(this.features, FEATURES.differing_signatures) &&
-      convertibleInSignature(this.throughAliases(a), this.throughAliases(b))
+      this.convertible(a, b)
     );
+  }
+
+  private convertible(a: TypeReference, b: TypeReference): boolean {
+    return convertibleInSignature(
+      this.throughAliases(a),
+      this.throughAliases(b),
+    );
+  }
+
+  /** Whether `a` and `b` are one type once their aliases are followed. */
+  private sameThroughAliases(a: TypeReference, b: TypeReference): boolean {
+    return sameCppType(this.aliasedTypeKey(a), this.aliasedTypeKey(b));
   }
 
   /**
@@ -6643,6 +6753,7 @@ export class SemanticAnalyzer {
         );
       } else {
         this.addError(what, startLine, startCol, file);
+        this.hint(FEATURES.differing_signatures);
       }
     };
     const libraryMethods = this.libraryBaseMethods(fb, fbMap) ?? [];
@@ -6711,6 +6822,10 @@ export class SemanticAnalyzer {
     if (!hasFeature(this.features, FEATURES.differing_signatures)) {
       return this.libraryTypeKey(type);
     }
+    return this.aliasedTypeKey(type);
+  }
+
+  private aliasedTypeKey(type: TypeReference): string {
     const end = this.throughAliases(type);
     return this.libraryTypeKey(
       aliasedDeclaration(end, this.symbolTables) ?? end,
@@ -6794,7 +6909,7 @@ export class SemanticAnalyzer {
     required: MethodDeclaration,
     other: string,
     inputsMayDiffer = false,
-  ): { detail: string; parameter: number } | undefined {
+  ): SignatureMismatch | undefined {
     const key = (m: MethodDeclaration): string =>
       m.returnType ? this.signatureKey(m.returnType) : "";
     const result = (m: MethodDeclaration): string =>
@@ -6803,6 +6918,10 @@ export class SemanticAnalyzer {
       return {
         detail: `it returns ${result(method)}, ${other} ${result(required)}`,
         parameter: 0,
+        acceptedDiffering:
+          method.returnType !== undefined &&
+          required.returnType !== undefined &&
+          this.sameThroughAliases(method.returnType, required.returnType),
       };
     }
     const own = signatureParams(method);
@@ -6832,6 +6951,10 @@ export class SemanticAnalyzer {
         return {
           detail: `parameter ${i + 1} '${a.name}' is ${typeText(a.type)}, ${other}'s '${b.name}' is ${typeText(b.type)}`,
           parameter: i,
+          acceptedDiffering:
+            (a.blockType !== "VAR_IN_OUT" &&
+              this.sameThroughAliases(a.type, b.type)) ||
+            (!byRef && inputsMayDiffer && this.convertible(a.type, b.type)),
         };
       }
     }
@@ -6951,7 +7074,12 @@ export class SemanticAnalyzer {
           // TwinCAT compares the inputs of the block's own METHOD only
           !fb.methods.includes(method),
         );
-        if (mismatch !== undefined) fail(mismatch.detail);
+        if (mismatch !== undefined) {
+          fail(mismatch.detail);
+          if (mismatch.acceptedDiffering === true) {
+            this.hint(FEATURES.differing_signatures);
+          }
+        }
         for (let i = 0; i < (mismatch?.parameter ?? own.length); i++) {
           const a = own[i]!;
           const b = want[i]!;
@@ -7404,37 +7532,35 @@ export class SemanticAnalyzer {
       }
     }
     // Interface properties (own and inherited) as seen through a variable
-    if (hasFeature(this.features, FEATURES.property)) {
-      const ifaceDecls = new Map<string, InterfaceDeclaration>();
-      for (const iface of ast.interfaces) {
-        for (const name of [iface.name, ...(iface.aliases ?? [])]) {
-          ifaceDecls.set(name.toUpperCase(), iface);
-        }
+    const ifaceDecls = new Map<string, InterfaceDeclaration>();
+    for (const iface of ast.interfaces) {
+      for (const name of [iface.name, ...(iface.aliases ?? [])]) {
+        ifaceDecls.set(name.toUpperCase(), iface);
       }
-      for (const iface of ast.interfaces) {
-        const props = this.collectInterfaceProperties(iface.name, ifaceDecls);
-        const setBy = (name: string, key: string, seen: Set<string>): boolean =>
-          !seen.has(name) &&
-          seen.add(name) !== undefined &&
-          (ifaceDecls
-            .get(name)
-            ?.properties.some(
-              (p) => p.name.toUpperCase() === key && p.setter !== undefined,
-            ) === true ||
-            (ifaceDecls.get(name)?.extends ?? []).some((e) =>
-              setBy(e.toUpperCase(), key, seen),
-            ));
-        for (const [key, prop] of props) {
-          const referenceTarget = referencePropertyTarget(prop.type);
-          propertyInfo.set(`${iface.name.toUpperCase()}.${key}`, {
-            hasSetter:
-              prop.setter !== undefined ||
-              setBy(iface.name.toUpperCase(), key.toUpperCase(), new Set()),
-            referenceProperty: referenceTarget !== undefined,
-            ...(referenceTarget !== undefined ? { referenceTarget } : {}),
-            interfaceName: iface.name,
-          });
-        }
+    }
+    for (const iface of ast.interfaces) {
+      const props = this.collectInterfaceProperties(iface.name, ifaceDecls);
+      const setBy = (name: string, key: string, seen: Set<string>): boolean =>
+        !seen.has(name) &&
+        seen.add(name) !== undefined &&
+        (ifaceDecls
+          .get(name)
+          ?.properties.some(
+            (p) => p.name.toUpperCase() === key && p.setter !== undefined,
+          ) === true ||
+          (ifaceDecls.get(name)?.extends ?? []).some((e) =>
+            setBy(e.toUpperCase(), key, seen),
+          ));
+      for (const [key, prop] of props) {
+        const referenceTarget = referencePropertyTarget(prop.type);
+        propertyInfo.set(`${iface.name.toUpperCase()}.${key}`, {
+          hasSetter:
+            prop.setter !== undefined ||
+            setBy(iface.name.toUpperCase(), key.toUpperCase(), new Set()),
+          referenceProperty: referenceTarget !== undefined,
+          ...(referenceTarget !== undefined ? { referenceTarget } : {}),
+          interfaceName: iface.name,
+        });
       }
     }
     if (propertyInfo.size === 0) return;
@@ -7579,6 +7705,7 @@ export class SemanticAnalyzer {
                       stmt.sourceSpan.startCol,
                       stmt.sourceSpan.file,
                     );
+                    this.hint(FEATURES.reference_property_writes);
                     break;
                   }
                   if (info.referenceTarget === undefined) break;
@@ -9464,7 +9591,7 @@ export class SemanticAnalyzer {
     this.requireReferenceFeatures(typeRef);
 
     // Skip empty or VOID type names
-    if (!typeRef.name || typeRef.name.toUpperCase() === "VOID") return;
+    if (!typeRef.name) return;
 
     // For inline arrays, validate the element type instead
     const nameToCheck = typeRef.elementTypeName ?? typeRef.name;
@@ -9619,7 +9746,8 @@ export class SemanticAnalyzer {
           if (
             baseName !== "" &&
             isQueryInterfaceBase(baseName) &&
-            (hasFeature(this.features, FEATURES.query_interface) ||
+            (iface.library !== undefined ||
+              hasFeature(this.features, FEATURES.query_interface) ||
               hasFeature(this.features, FEATURES.query_pointer))
           ) {
             continue;
@@ -13036,7 +13164,7 @@ export class SemanticAnalyzer {
     // EN/ENO in SETUP, TEARDOWN and TEST bodies as in the sources
     this.validateEnEnoPlacement(testRoots);
     // The dialect's refusals of `__NEW`, `__DELETE` and the caret forms
-    for (const root of testRoots) {
+    for (const root of [...testRoots, ...(testFile.inlineTypes ?? [])]) {
       walkAST(root, (node) => this.requireNodeFeatures(node));
     }
     // Under iec-3 itself: Ed. 3 identifier spelling and deprecation warnings

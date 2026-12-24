@@ -21,6 +21,7 @@ import type {
   VarDeclaration,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import { blockCommentEnd } from "../frontend/block-comments.js";
 import { allTokens, tokenize } from "../frontend/lexer.js";
 import { respellWordCounters } from "../library/word-counters.js";
 import { displayDirectAddresses } from "./lower-direct-addresses.js";
@@ -725,20 +726,9 @@ function maskCommentsAndStrings(text: string): string {
       i = end;
       continue;
     }
-    if (text.startsWith("(*", i)) {
-      let depth = 1;
-      let end = i + 2;
-      while (end < text.length && depth > 0) {
-        if (text.startsWith("(*", end)) {
-          depth++;
-          end += 2;
-        } else if (text.startsWith("*)", end)) {
-          depth--;
-          end += 2;
-        } else {
-          end++;
-        }
-      }
+    const commentEnd = blockCommentEnd(text, i);
+    if (commentEnd !== undefined) {
+      const end = commentEnd < 0 ? text.length : commentEnd;
       blank(i, end);
       i = end;
       continue;

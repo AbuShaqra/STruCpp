@@ -43,6 +43,7 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import { blockCommentEnd } from "../frontend/block-comments.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import type { IToken } from "chevrotain";
 
@@ -121,9 +122,10 @@ function nonCodeRanges(text: string): Array<[number, number]> {
   while (i < text.length) {
     const two = text.slice(i, i + 2);
     let end = -1;
-    if (two === "(*") end = until("*)", i + 2);
-    else if (two === "/*") end = until("*/", i + 2);
-    else if (two === "//") end = until("\n", i + 2);
+    const commentEnd = blockCommentEnd(text, i);
+    if (commentEnd !== undefined) {
+      end = commentEnd < 0 ? text.length : commentEnd;
+    } else if (two === "//") end = until("\n", i + 2);
     else if (text[i] === "{") end = until("}", i + 1);
     else if (text[i] === "'" || text[i] === '"') {
       const q = text[i]!;
