@@ -69,6 +69,7 @@ import type {
   CaseStatement,
   ForStatement,
   DeleteStatement,
+  DrefExpression,
   Expression,
   BinaryExpression,
   CaseLabel,
@@ -3492,6 +3493,10 @@ export class TypeChecker {
           expr.literalType === "BOOL"
           ? "scalar"
           : undefined;
+      }
+      if (expr.kind === "DrefExpression") {
+        const read = this.drefTarget(expr);
+        return read && kind(read);
       }
       if (expr.kind !== "VariableExpression" || !this.ast) return undefined;
       const sym = scope.lookup(expr.name);
@@ -7145,13 +7150,9 @@ export class TypeChecker {
         return undefined;
       }
       case "DrefExpression": {
-        const operandType = this.resolveExprType(expr.operand, scope);
-        if (operandType?.typeKind === "reference") {
-          const derefType = (operandType as ReferenceType).referencedType;
-          expr.resolvedType = derefType;
-          return derefType;
-        }
-        return undefined;
+        const target = this.drefTargetType(expr, scope);
+        if (target !== undefined) expr.resolvedType = target;
+        return target;
       }
       case "NewExpression": {
         if (expr.arraySize) {
@@ -9587,6 +9588,108 @@ export class TypeChecker {
       (def !== undefined && !unknown) ||
       this.symbolTables.lookupFunctionBlock(base) !== undefined;
     return known ? type.name : undefined;
+  }
+
+  /** What `DREF(p)` and `DREF(ADR(x))` read: `p^` and `x`; undefined for another operand. */
+  private drefTarget(expr: DrefExpression): Expression | undefined {
+    const operand = unparenthesized(expr.operand);
+    if (operand.kind === "VariableExpression") {
+      const steps = operand.accessChain ?? [
+        ...(operand.subscripts.length > 0
+          ? [{ kind: "subscript" as const, indices: operand.subscripts }]
+          : []),
+        ...operand.fieldAccess.map((name) => ({
+          kind: "field" as const,
+          name,
+        })),
+      ];
+      const read: VariableExpression = { ...operand };
+      delete read.resolvedType;
+      return {
+        ...read,
+        accessChain: [...steps, { kind: "dereference" }],
+        isDereference: true,
+      };
+    }
+    return addressSource(
+      operand,
+      (name) => this.findUserFunction(name) !== undefined,
+      this.isPointerRead,
+    )?.operand;
+  }
+
+  /** DREF calls that give an address, with its kind (`pointer_to`, `ref_to`). */
+  private readonly drefAddressKinds = new WeakMap<Expression, string>();
+
+  /** DREF calls whose operand was refused. */
+  private readonly refusedDrefs = new WeakSet<DrefExpression>();
+
+  /**
+   * The type `DREF(x)` gives: what the POINTER TO or REF_TO x points to. An
+   * operand that is no address is refused, as `x^` is.
+   */
+  private drefTargetType(
+    expr: DrefExpression,
+    scope: Scope,
+  ): IECType | undefined {
+    const operand = unparenthesized(expr.operand);
+    const operandType = this.resolveExprType(expr.operand, scope);
+    const declared =
+      operand.kind === "VariableExpression"
+        ? this.declaredReferenceShape(operand, scope)
+        : undefined;
+    const shape =
+      declared !== undefined && declared.chain.length === 0
+        ? this.aliasExpandedShape(declared)
+        : declared;
+    const implicit = shape?.chain[0] === "reference_to";
+    const levels = implicit ? shape.chain.slice(1) : (shape?.chain ?? []);
+    if (shape !== undefined && levels.length > 0) {
+      // `DREF(pp)` is an address itself, as `pp^` is
+      if (levels.length > 1) {
+        this.pointerAddressReads.add(expr);
+        this.drefAddressKinds.set(expr, levels[1]!);
+      }
+      return levels.length > 1
+        ? this.referenceShapeType({ ...shape, chain: levels.slice(1) })
+        : this.resolveNamedType(shape.base);
+    }
+    if (operandType?.typeKind === "reference" && !implicit) {
+      return (operandType as ReferenceType).referencedType;
+    }
+    if (
+      this.isAddressValue(expr.operand, scope) ||
+      this.isPointerValued(expr.operand, scope)
+    ) {
+      // `DREF(ADR(x))`, `DREF(p + 2)`, `DREF(__NEW(T))`
+      const from = this.drefTarget(expr);
+      if (from !== undefined) return this.resolveExprType(from, scope);
+      const { chain, canonicalBase } = this.pointerOperandInfo(operand, scope);
+      return chain.length === 1
+        ? this.resolveNamedType(canonicalBase)
+        : undefined;
+    }
+    const instance = this.uncomparableOperand(expr.operand, scope);
+    const shown = implicit
+      ? "a REFERENCE TO, dereferenced implicitly"
+      : operand.kind === "LiteralExpression" && operand.literalType === "NULL"
+        ? "NULL"
+        : instance !== undefined
+          ? "fb" in instance
+            ? `an instance of ${instance.fb}`
+            : "an ARRAY"
+          : operandType !== undefined
+            ? typeNameUtil(operandType)
+            : shape?.base;
+    if (shown === undefined || this.refusedDrefs.has(expr)) return undefined;
+    this.refusedDrefs.add(expr);
+    this.addError(
+      `DREF takes a POINTER TO or REF_TO; its argument is ${shown}`,
+      operand.sourceSpan.startLine,
+      operand.sourceSpan.startCol,
+      operand.sourceSpan.file,
+    );
+    return undefined;
   }
 
   /** Variables already checked by refuseReferenceToCaret. */
@@ -21003,6 +21106,10 @@ export class TypeChecker {
   ): { fb: string } | { array: true } | undefined {
     const e = unparenthesized(operand);
     if (e.kind === "ArrayLiteralExpression") return { array: true };
+    if (e.kind === "DrefExpression") {
+      const target = this.drefTarget(e);
+      return target && this.uncomparableOperand(target, scope);
+    }
     if (
       this.currentFBName !== undefined &&
       e.kind === "VariableExpression" &&
@@ -24977,6 +25084,9 @@ export class TypeChecker {
       type = this.callResultAccessType(v, v.accessChain, scope);
       if (type !== undefined) type = this.expandAccessAlias(type);
       kind = type?.referenceKind;
+    } else if (v.kind === "DrefExpression") {
+      this.resolveExprType(v, scope);
+      kind = this.drefAddressKinds.get(v);
     } else if (this.isPointerSum(v, scope)) {
       // `lw := p + 2` into an alias of a 64-bit integer
       if (

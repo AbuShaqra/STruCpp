@@ -313,3 +313,71 @@ END_CONFIGURATION
     expect(built.success).toBe(true);
   });
 });
+
+describe("DREF", () => {
+  const TYPES = `TYPE S : STRUCT k : INT; r : REF_TO INT; END_STRUCT; E : (e1, e2); END_TYPE
+INTERFACE I1 END_INTERFACE
+FUNCTION_BLOCK FB IMPLEMENTS I1 VAR v : INT; END_VAR END_FUNCTION_BLOCK
+`;
+  const VARS =
+    "n : INT; k : INT := 5; b : BOOL; st : STRING; f : FB; i : I1; s : S; a : ARRAY[0..1] OF INT; e : E; rr : REFERENCE TO INT;";
+
+  it.each(VENDOR)("refuses an operand that is no address (%s)", (set) => {
+    for (const [operand, what] of [
+      ["1", "INT"],
+      ["k", "INT"],
+      ["k + 1", "INT"],
+      ["b", "BOOL"],
+      ["NULL", "NULL"],
+      ["'abc'", "STRING"],
+      ["s.k", "INT"],
+      ["e", "E"],
+      ["i", "I1"],
+      ["f", "an instance of FB"],
+      ["a", "an ARRAY"],
+      ["rr", "a REFERENCE TO, dereferenced implicitly"],
+    ]) {
+      expect(
+        errorsOf(TYPES + main(VARS, `n := DREF(${operand});`), set),
+      ).toEqual([`DREF takes a POINTER TO or REF_TO; its argument is ${what}`]);
+    }
+  });
+
+  it.skipIf(!hasGpp).each(VENDOR)("reads through each address (%s)", (set) => {
+    const source =
+      TYPES +
+      main(
+        `${VARS} pt : POINTER TO INT; r : REF_TO INT; pp : POINTER TO POINTER TO INT; pa : POINTER TO ARRAY[0..1] OF INT; x : INT; y : INT; z : INT; q : INT;`,
+        `a[0] := 1; a[1] := 2; pt := ADR(k); r := REF(k); s.r := r; pp := ADR(pt); pa := ADR(a);
+n := DREF(pt) + DREF(r) * 10 + DREF(s.r) * 100;
+x := DREF(ADR(k)) + DREF(REF(k)) * 10;
+y := DREF(DREF(pp)); pt := DREF(pp); z := DREF(ADR(a[0]) + SIZEOF(INT));
+a := DREF(pa); q := DREF((pt));`,
+      );
+    expect(run(["N", "X", "Y", "Z", "Q"], source, set)).toBe("555 55 5 2 5");
+  });
+
+  it("gives the type of what the address is of", () => {
+    const vars =
+      "a : ARRAY[0..1] OF INT; k : INT; st : STRING; pt : POINTER TO INT;";
+    for (const operand of ["ADR(k)", "ADR(k) + 2", "REF(k)", "pt", "pt + 2"]) {
+      expect(errorsOf(main(vars, `st := DREF(${operand});`))).toEqual([
+        "Cannot assign INT to STRING",
+      ]);
+    }
+    expect(errorsOf(main(vars, "k := DREF(ADR(a));"))).toHaveLength(1);
+  });
+
+  it.skipIf(!hasGpp)("tells an address it gives from a number", () => {
+    const source = main(
+      "n : INT; k : INT := 5; r : REF_TO INT; rr : REF_TO REF_TO INT; w : LWORD; ok : BOOL;",
+      "r := REF(k); rr := REF(r); n := DREF(rr); w := DREF(rr); ok := w <> 0;",
+    );
+    expect(warningsOf(source)).toEqual([
+      expect.stringMatching(
+        /^A REF_TO value gives a 64-bit address, which INT/,
+      ),
+    ]);
+    expect(run(["OK"], source)).toBe("1");
+  });
+});
