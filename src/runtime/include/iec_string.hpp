@@ -275,42 +275,17 @@ public:
         return IECString(data_ + pos, len);
     }
 
+    /** `len` characters from `pos` become `str`; what no longer fits is cut at the end. */
     void replace(size_t pos, size_t len, const char* str) noexcept {
         const size_t n = length();
         if (pos >= n) return;
-        if (pos + len > n) len = n - pos;
-
-        size_t str_len = str ? std::strlen(str) : 0;
-        size_t new_len = n - len + str_len;
-        if (new_len > MaxLen) {
-            str_len = MaxLen - (n - len);
-            new_len = MaxLen;
-        }
-
-        if (str_len != len) {
-            const size_t tail = n - pos - len;
-            const size_t keep = pos + str_len + tail > MaxLen ? MaxLen - pos - str_len : tail;
-            std::memmove(data_ + pos + str_len, data_ + pos + len, keep);
-        }
-        if (str_len > 0 && str) {
-            std::memcpy(data_ + pos, str, str_len);
-        }
-        data_[new_len] = '\0';
+        splice(n, pos, len > n - pos ? n - pos : len, str);
     }
 
+    /** `str` after the first `pos` characters; what no longer fits is cut at the end. */
     void insert(size_t pos, const char* str) noexcept {
         const size_t n = length();
-        if (pos > n) pos = n;
-        if (!str) return;
-
-        size_t str_len = std::strlen(str);
-        if (n + str_len > MaxLen) {
-            str_len = MaxLen - n;
-        }
-
-        std::memmove(data_ + pos + str_len, data_ + pos, n - pos);
-        std::memcpy(data_ + pos, str, str_len);
-        data_[n + str_len] = '\0';
+        splice(n, pos > n ? n : pos, 0, str);
     }
 
     void erase(size_t pos, size_t len = npos) noexcept {
@@ -326,6 +301,17 @@ public:
     static constexpr size_t npos = static_cast<size_t>(-1);
 
 private:
+    /** Put `str` in place of `len` characters at `pos` (pos + len <= n, the length) and cut the end past MaxLen. */
+    void splice(size_t n, size_t pos, size_t len, const char* str) noexcept {
+        size_t count = str ? std::strlen(str) : 0;
+        if (count > MaxLen - pos) count = MaxLen - pos;
+        size_t tail = n - pos - len;
+        if (tail > MaxLen - pos - count) tail = MaxLen - pos - count;
+        std::memmove(data_ + pos + count, data_ + pos + len, tail);
+        if (count > 0) std::memcpy(data_ + pos, str, count);
+        data_[pos + count + tail] = '\0';
+    }
+
     /** Store `len` characters of `str` (at most MaxLen, stopping at a NUL). */
     void assign(const char* str, size_t len) noexcept {
         if (len > MaxLen) len = MaxLen;
