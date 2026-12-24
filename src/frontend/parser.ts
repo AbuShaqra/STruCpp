@@ -285,6 +285,16 @@ export class STParser extends CstParser {
     this.OPTION(() => {
       this.CONSUME(tokens.Colon);
     });
+    this.MANY({
+      GATE: (): boolean => this.isVarBlockAhead(),
+      DEF: (): void => {
+        const block = this.LA(1);
+        this.SUBRULE(this.methodVarBlock);
+        this.ACTION(() => {
+          this.recordActionVariables(block);
+        });
+      },
+    });
     this.OPTION2(() => {
       this.SUBRULE(this.statementList);
     });
@@ -303,6 +313,16 @@ export class STParser extends CstParser {
       this.SUBRULE2(this.identifierOrKeyword); // action name
       this.OPTION(() => {
         this.CONSUME(tokens.Colon);
+      });
+      this.MANY({
+        GATE: (): boolean => this.isVarBlockAhead(),
+        DEF: (): void => {
+          const block = this.LA(1);
+          this.SUBRULE(this.methodVarBlock);
+          this.ACTION(() => {
+            this.recordActionVariables(block);
+          });
+        },
       });
       this.OPTION2(() => {
         this.SUBRULE(this.statementList);
@@ -665,6 +685,18 @@ export class STParser extends CstParser {
 
   /** The first label after each ELSE branch that case_else_anywhere would accept. */
   labelsAfterElse = new Set<IToken>();
+
+  /** An ACTION is a name and a body (IEC 61131-3 Ed. 3, Action): an error at each VAR block. */
+  private recordActionVariables(block: IToken): void {
+    this.errors = [
+      ...this.errors,
+      new MismatchedTokenException(
+        `An ACTION declares no variables: declare them in the PROGRAM or FUNCTION_BLOCK it belongs to, not in a ${block.image.toUpperCase()} block of its own`,
+        block,
+        block,
+      ),
+    ];
+  }
 
   /** Record one parse error at the first extra `;` after a declaration or header. */
   private recordExtraDeclarationSemicolon(

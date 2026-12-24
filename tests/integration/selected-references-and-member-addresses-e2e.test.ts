@@ -4,7 +4,8 @@
  * E2E: a library whose dependency is not loaded while the sources declare the
  * missing name, SEL and MUX of references to ARRAYs, and writes through a
  * PROPERTY of a constant instance whose pointer a FUNCTION returns, and
- * enumeration values past 2^53.
+ * enumeration values past 2^53, and addresses of a CONFIGURATION global's
+ * REFERENCE TO members.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
@@ -45,15 +46,25 @@ TYPE Rec : STRUCT a : INT; END_STRUCT; END_TYPE`,
     "L3",
     `FUNCTION FD : INT FD := FK(); END_FUNCTION
 FUNCTION FR : INT VAR r : Rec; END_VAR FR := r.a; END_FUNCTION
+FUNCTION FB3 : INT VAR b : BaseB; END_VAR b(); FB3 := b.q; END_FUNCTION
+TYPE Two : ARRAY[0..1] OF BaseB; HeldRec : STRUCT b : BaseB; END_STRUCT; END_TYPE
+FUNCTION_BLOCK Holder VAR b : BaseB; END_VAR b(); END_FUNCTION_BLOCK
+FUNCTION_BLOCK Many VAR b : ARRAY[0..1] OF BaseB; END_VAR b[0](); END_FUNCTION_BLOCK
+FUNCTION_BLOCK Named VAR b : Two; END_VAR b[0](); END_FUNCTION_BLOCK
 FUNCTION_BLOCK Der EXTENDS BaseB VAR z : INT; END_VAR z := q; END_FUNCTION_BLOCK
 FUNCTION Free : INT Free := 7; END_FUNCTION`,
     [base],
   );
   const main = (vars: string, body: string): string =>
     `PROGRAM Main VAR ${vars} END_VAR ${body} END_PROGRAM`;
+  const needs = (name: string): string =>
+    `Library 'L3', which this program uses, needs '${name}' of library 'L1', which is not loaded: `;
   const refusal = (name: string): string =>
-    `Library 'L3', which this program uses, needs '${name}' of library 'L1', which is not loaded: ` +
-    `load 'L1' too, and rename the '${name}' declared here, which is not the library's`;
+    `${needs(name)}load 'L1' too and rename the '${name}' declared here, which cannot take its place`;
+  const standIn = (name: string): string =>
+    `${needs(name)}the '${name}' declared here takes its place; load 'L1' and rename this one to use the library's`;
+  const BLOCK =
+    "FUNCTION_BLOCK BaseB VAR_OUTPUT q : INT; END_VAR q := 4; END_FUNCTION_BLOCK\n";
 
   it.each([
     [
@@ -62,23 +73,33 @@ FUNCTION Free : INT Free := 7; END_FUNCTION`,
       main("i : INT;", "i := FD();"),
     ],
     [
-      "BaseB",
-      "FUNCTION_BLOCK BaseB VAR_OUTPUT q : INT; END_VAR q := 4; END_FUNCTION_BLOCK",
-      main("d : Der;", "d();"),
-    ],
-    [
       "Rec",
-      "TYPE Rec : STRUCT a : DINT; b : INT; END_STRUCT; END_TYPE",
+      "TYPE Rec : STRUCT a : INT; END_STRUCT; END_TYPE",
       main("i : INT;", "i := FR();"),
     ],
-  ])("does not take the sources' %s for it", (name, declaration, program) => {
-    expect(
-      messages(`${declaration}\n${program}`, { libraries: [user] }),
-    ).toEqual([refusal(name)]);
+    ["BaseB", BLOCK, main("i : INT;", "i := FB3();")],
+  ])("warns that the sources' %s stands in", (name, declaration, program) => {
+    const result = compile(`${declaration}\n${program}`, {
+      libraries: [user],
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.warnings.map((w) => w.message)).toContain(standIn(name));
   });
 
-  it("names the name the sources declare before another one", () => {
-    const source = `FUNCTION_BLOCK BaseB VAR_OUTPUT q : INT; END_VAR q := 4; END_FUNCTION_BLOCK
+  it.each([
+    ["a base block", "d : Der;", "d();"],
+    ["a member block", "d : Holder;", "d();"],
+    ["an ARRAY of blocks", "d : Many;", "d();"],
+    ["an ARRAY TYPE of blocks", "d : Named;", "d();"],
+    ["a STRUCT's block", "d : HeldRec;", ";"],
+  ])("refuses a stand-in for %s", (_name, vars, body) => {
+    expect(
+      messages(`${BLOCK}${main(vars, body)}`, { libraries: [user] }),
+    ).toEqual([refusal("BaseB")]);
+  });
+
+  it("reports the name that stops the build before one that stands in", () => {
+    const source = `${BLOCK}FUNCTION FK : INT FK := 9; END_FUNCTION
 ${main("i : INT; d : Der;", "i := FD(); d();")}`;
     expect(messages(source, { libraries: [user] })).toEqual([refusal("BaseB")]);
   });
@@ -225,6 +246,42 @@ describe("an enumeration value the compiler cannot compute", () => {
   });
 });
 
+describe("variables of an ACTION and of a PROPERTY accessor", () => {
+  const MAIN = "PROGRAM Main VAR h : H; END_VAR h.Act(); END_PROGRAM";
+  const refusal = (block: string): string =>
+    `An ACTION declares no variables: declare them in the PROGRAM or FUNCTION_BLOCK it belongs to, not in a ${block} block of its own`;
+
+  it.each(["VAR", "VAR_TEMP", "VAR_EXTERNAL"])(
+    "refuses %s in an ACTION with one message",
+    (block) => {
+      const act = `${block} gx : INT; END_VAR n := 1; END_ACTION`;
+      const global = "VAR_GLOBAL gx : INT; END_VAR\n";
+      const head = "FUNCTION_BLOCK H VAR n : INT; END_VAR n := 0;";
+      expect(
+        messages(
+          `${global}${head} ACTION Act : ${act} END_FUNCTION_BLOCK\n${MAIN}`,
+        ),
+      ).toEqual([refusal(block)]);
+      expect(
+        messages(
+          `${global}${head} END_FUNCTION_BLOCK\nACTION H.Act : ${act}\n${MAIN}`,
+        ),
+      ).toEqual([refusal(block)]);
+    },
+  );
+
+  it("takes the VAR_EXTERNAL of the block in both", () => {
+    expect(
+      messages(`VAR_GLOBAL gx : INT; END_VAR
+FUNCTION_BLOCK H VAR_EXTERNAL gx : INT; END_VAR
+PROPERTY PUBLIC P : INT GET P := gx; END_GET SET gx := P; END_SET END_PROPERTY
+ACTION Act : gx := gx + 1; END_ACTION
+END_FUNCTION_BLOCK
+${MAIN}`),
+    ).toEqual([]);
+  });
+});
+
 describe.skipIf(!hasGpp)("the built programs", () => {
   let tempDir = "";
   let pchPath = "";
@@ -256,6 +313,9 @@ describe.skipIf(!hasGpp)("the built programs", () => {
 using namespace strucpp;
 int main() { ${mainCode} }`,
       testName,
+      ...(options.threaded === true
+        ? { extraFlags: ["-DSTRUCPP_THREADED", "-pthread"] }
+        : {}),
     }).split(/\r?\n/);
   }
   const printed = (count: number): string =>
@@ -349,4 +409,54 @@ END_PROGRAM`;
       "2",
     ]);
   }, 60000);
+
+  it("take the address of what a REFERENCE TO of a CONFIGURATION global is bound to", () => {
+    /** Each stores 9 through the address; the variable it reaches ends as 9. */
+    const bodies: ReadonlyArray<readonly [string, string]> = [
+      ["gs.r REF= x; p := ADR(gs.r); p^ := 9;", "x"],
+      ["gin.r2 REF= x; p := ADR(gin.r2); p^ := 9;", "x"],
+      ["gs.ri.r2 REF= x; p := ADR(gs.ri.r2); p^ := 9;", "x"],
+      ["gs.rs REF= t; pn := ADR(gs.rs); pn^.v := 9;", "t.v"],
+      ["gs.rs REF= t; p := ADR(gs.rs.v); p^ := 9;", "t.v"],
+      ["gs.rs REF= t; gs.rs.r2 REF= x; p := ADR(gs.rs.r2); p^ := 9;", "x"],
+      ["gs.ra REF= a; pa := ADR(gs.ra); pa^[1] := 9;", "a[1]"],
+      ["gs.al REF= x; p := ADR(gs.al); p^ := 9;", "x"],
+      ["gs.ar[k] REF= x; p := ADR(gs.ar[k]); p^ := 9;", "x"],
+      ["ga[k].r REF= x; p := ADR(ga[k].r); p^ := 9;", "x"],
+      ["gs.rf REF= f; pf := ADR(gs.rf); pf^(a := 9);", "f.a"],
+      ["p := ADR(x); gs.rp REF= p; pp := ADR(gs.rp); pp^^ := 9;", "x"],
+      ["gs.r REF= x; n := SetP(ADR(gs.r));", "x"],
+      ["gs.r REF= x; n := Ext();", "x"],
+      ["gs.r REF= x; n := fe.M();", "x"],
+      ["gs.r REF= gg; p := ADR(gs.r); p^ := 9;", "gg"],
+      ["gs.r REF= x; IF ADR(gs.r) = ADR(x) THEN x := 9; END_IF", "x"],
+      ["gu.r REF= x; IF ADR(gn.r) = 0 THEN x := 9; END_IF", "x"],
+    ];
+    const externals =
+      "VAR_EXTERNAL gs : S; gin : Inner; ga : ARRAY[0..1] OF S; gg : INT; gu : S; gn : S; END_VAR";
+    const programs = bodies.map(
+      ([body, reached], i) => `PROGRAM T${i} ${externals}
+VAR x : INT; t : Inner; a : ARRAY[0..1] OF INT; f : Count; fe : Fe; k : INT := 1; n : INT; o1 : INT;
+p : POINTER TO INT; pn : POINTER TO Inner; pa : POINTER TO ARRAY[0..1] OF INT; pf : POINTER TO Count; pp : POINTER TO POINTER TO INT; END_VAR
+${body} o1 := ${reached}; END_PROGRAM`,
+    );
+    const source = `FUNCTION_BLOCK Count VAR_INPUT a : INT; END_VAR END_FUNCTION_BLOCK
+TYPE Inner : STRUCT r2 : REFERENCE TO INT; v : INT; END_STRUCT; RI : REFERENCE TO INT;
+S : STRUCT r : REFERENCE TO INT; ri : Inner; rs : REFERENCE TO Inner; ra : REFERENCE TO ARRAY[0..1] OF INT; al : RI;
+ar : ARRAY[0..1] OF REFERENCE TO INT; rf : REFERENCE TO Count; rp : REFERENCE TO POINTER TO INT; END_STRUCT; END_TYPE
+FUNCTION SetP : INT VAR_INPUT q : POINTER TO INT; END_VAR q^ := 9; END_FUNCTION
+FUNCTION Ext : INT VAR_EXTERNAL gs : S; END_VAR VAR q : POINTER TO INT; END_VAR q := ADR(gs.r); q^ := 9; END_FUNCTION
+FUNCTION_BLOCK Fe VAR_EXTERNAL gs : S; END_VAR VAR q : POINTER TO INT; END_VAR
+METHOD PUBLIC M : INT q := ADR(gs.r); q^ := 9; END_METHOD END_FUNCTION_BLOCK
+${programs.join("\n")}
+CONFIGURATION C VAR_GLOBAL gs : S; gin : Inner; ga : ARRAY[0..1] OF S; gg : INT; gu : S; gn : S; END_VAR
+RESOURCE R ON PLC TASK Tk(INTERVAL := T#10ms, PRIORITY := 1); ${bodies.map((_, i) => `PROGRAM P${i} WITH Tk : T${i};`).join(" ")} END_RESOURCE END_CONFIGURATION`;
+    const main = `Configuration_C c; auto* task = c.get_resources()[0].tasks;
+${bodies.map((_, i) => `{ auto* p = static_cast<Program_T${i}*>(task->programs[${i}]); p->run(); std::cout << p->O1.get() << "\\n"; }`).join("\n")}`;
+    const nines = bodies.map(([body]) => [body, "9"]);
+    for (const threaded of [false, true]) {
+      const output = run(source, main, `addresses${threaded}`, { threaded });
+      expect(bodies.map(([body], i) => [body, output[i]])).toEqual(nines);
+    }
+  }, 120000);
 });
