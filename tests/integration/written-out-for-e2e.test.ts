@@ -183,7 +183,7 @@ END_PROGRAM
     expect(
       messages(
         program("USINT", "s.u := 1 TO 3").replace(
-          "b := b;",
+          "n := n;",
           "ar[0] := s.u + b;",
         ),
       ),

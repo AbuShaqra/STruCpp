@@ -27,12 +27,22 @@ import type { ReferenceKind } from "../frontend/ast.js";
  * compiler that knows it (present, possibly empty, when known): it reads or
  * writes other state (a global, through a pointer), or (a METHOD) writes its
  * own instance. Absent in older archives: a consumer then assumes what it
- * did before (parameters only, unless a pointer is passed).
+ * did before (parameters only, unless a pointer is passed), and of an accessor
+ * that it writes its instance.
  */
 export interface LibraryEffects {
   reads?: true;
   writes?: true;
   instance?: true;
+}
+
+/** The key of an accessor's effects: `FB.P#GET`. */
+export function accessorKey(
+  block: string,
+  property: string,
+  kind: "GET" | "SET",
+): string {
+  return `${block.toUpperCase()}.${property.toUpperCase()}#${kind}`;
 }
 
 export interface LibraryFunctionEntry {
@@ -263,6 +273,10 @@ export interface LibraryPropertyEntry {
   get?: true;
   /** The property has a SET accessor. */
   set?: true;
+  /** Effects of GET beyond its value (see LibraryEffects). Absent in older archives. */
+  getEffects?: LibraryEffects;
+  /** Effects of SET, as {@link getEffects}. */
+  setEffects?: LibraryEffects;
   /** Declared visibility when not PUBLIC. Optional, no format bump: absent
    *  (an older archive, or a PUBLIC property) reads as PUBLIC. */
   visibility?: "PRIVATE" | "PROTECTED";

@@ -119,6 +119,7 @@ import type {
   LibraryFunctionEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
+import { accessorKey } from "../library/library-manifest.js";
 import {
   collectFileScopeGlobals,
   getProjectNamespace,
@@ -1818,6 +1819,11 @@ export class CodeGenerator {
   private libraryFunctions: Map<string, LibraryFunctionEntry> = new Map();
   /** Recorded effects of library METHODs, by upper-case `FB.M`. */
   private libraryMethodEffects = new Map<string, LibraryEffects>();
+  /** Per PROPERTY accessor of a library block, `FB.P#GET`: its effects, undefined where the archive records none. */
+  private libraryAccessorEffects = new Map<
+    string,
+    LibraryEffects | undefined
+  >();
   /** The default STRING length of the library declaring each function, when not 254. */
   private libraryFunctionStringDefaults: Map<LibraryFunctionEntry, number> =
     new Map();
@@ -3918,6 +3924,17 @@ export class CodeGenerator {
             !this.libraryMethodEffects.has(effect)
           ) {
             this.libraryMethodEffects.set(effect, m.effects);
+          }
+        }
+        for (const p of fb.properties ?? []) {
+          for (const [kind, has, effects] of [
+            ["GET", p.get, p.getEffects],
+            ["SET", p.set, p.setEffects],
+          ] as const) {
+            const key = accessorKey(fb.name, p.name, kind);
+            if (has === true && !this.libraryAccessorEffects.has(key)) {
+              this.libraryAccessorEffects.set(key, effects);
+            }
           }
         }
         const methods = libraryMethodDeclarations(fb, stringDefault);
@@ -7164,9 +7181,10 @@ export class CodeGenerator {
             );
           });
         }
-        // A FUNCTION is declared after the classes: a member function calls it
+        // A FUNCTION or global is declared after the classes: a member function reads it
         const calls =
-          decl.initialValue !== undefined && holdsCall(decl.initialValue);
+          initialValue !== undefined &&
+          !this.isConstantExpression(initialValue);
         result.push({
           mangledName,
           cppType,
@@ -11957,15 +11975,17 @@ export class CodeGenerator {
   ): string {
     // An index reaching another lock's getter or reference: read here, before
     // this lock is taken, not at the statement start (item 139)
-    const early = this.accessSteps(target)
-      .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
-      .filter(
+    const early = this.variableIndices(target).filter(
+      (ix) => !this.argumentSnapshots.has(ix),
+    );
+    // One that runs code too: once, and not while this lock is held
+    if (
+      early.some(
         (ix) =>
-          !this.isConstantExpression(ix) &&
-          !this.argumentSnapshots.has(ix) &&
+          this.runsCode(ix) ||
           this.indexTakesOtherLock(ix, target.name.toUpperCase()),
-      );
-    if (early.length > 0) {
+      )
+    ) {
       const reads = early.map((ix) => {
         const name = `__gri_${this.tempVarCounter++}`;
         const code = this.generateExpression(ix);
@@ -12031,9 +12051,9 @@ export class CodeGenerator {
       const lv = this.renderAccessTail(base, baseVar, nameUpper);
       const stored = this.bitStoredValue(
         baseVar,
-        `(${lv} & ~(1ULL << ${lastField})) | ((${tmp} ? 1ULL : 0ULL) << ${lastField})`,
+        `(__bv & ~(1ULL << ${lastField})) | ((${tmp} ? 1ULL : 0ULL) << ${lastField})`,
       );
-      return locked(`${lv} = ${stored};`);
+      return locked(`{ auto& __bv = ${lv}; __bv = ${stored}; }`);
     }
 
     if (this.indexesExternalString(target)) {
@@ -13625,15 +13645,60 @@ export class CodeGenerator {
         ) {
           reads = true;
         }
+        // An own PROPERTY reads the members of this block
+        if (
+          !reads &&
+          this.currentFBName !== undefined &&
+          !this.currentScopeVarTypes.has(read.name.toUpperCase()) &&
+          this.resolvePropertyName(this.currentFBName, read.name) !==
+            undefined &&
+          this.holdsOwnMember(bound)
+        ) {
+          reads = true;
+        }
       } else if (
-        writes &&
-        (n.kind === "FunctionCallExpression" ||
-          n.kind === "MethodCallExpression")
+        n.kind === "FunctionCallExpression" ||
+        n.kind === "MethodCallExpression"
       ) {
-        reads = true;
+        reads ||=
+          writes ||
+          this.methodReadsAny(
+            n as FunctionCallExpression | MethodCallExpression,
+            bound,
+          );
       }
     });
     return reads;
+  }
+
+  /** Whether one of the roots in `bound` is this instance or a member of it. */
+  private holdsOwnMember(bound: ReadonlySet<string>): boolean {
+    if (bound.size === 0) return false;
+    return (
+      bound.has("THIS") ||
+      this.memberBlocks(this.currentFBName ?? this.currentProgramName).some(
+        (b) =>
+          b.declarations.some((d) =>
+            d.names.some((n) => bound.has(n.toUpperCase())),
+          ),
+      )
+    );
+  }
+
+  /** Whether `call` is a METHOD's whose instance may be, or hold, one of the roots in `bound`. */
+  private methodReadsAny(
+    call: FunctionCallExpression | MethodCallExpression,
+    bound: ReadonlySet<string>,
+  ): boolean {
+    if (bound.size === 0) return false;
+    const method = this.calledMethod(call);
+    if (method === undefined) return false;
+    if (method.own) return this.holdsOwnMember(bound);
+    return (
+      !method.byValue ||
+      method.object === undefined ||
+      bound.has(method.object.toUpperCase())
+    );
   }
 
   /** The access steps of `v` after its root, in order. */
@@ -14033,46 +14098,95 @@ export class CodeGenerator {
     prop: string,
     kind: "GET" | "SET",
   ): { reads: boolean; writes: boolean } {
-    // A library or unresolved accessor: not known, taken as reading and writing nothing
-    const none = { reads: false, writes: false };
-    const owners = this.implementingPous(this.resolvedTypeName(type) ?? type);
-    if (owners === undefined || !this.ast) return none;
-    const get = kind === "GET";
+    if (!this.ast) return { reads: false, writes: false };
+    const name = this.resolvedTypeName(type) ?? type;
+    const owners = [
+      ...(this.implementingPous(name) ?? [name]),
+      // A call through an interface may also run a library block implementing it
+      ...(this.isUserInterface(name)
+        ? this.libraryImplementers(name.toUpperCase())
+        : []),
+    ];
     const out = { reads: false, writes: false };
     const fbs = this.ast.functionBlocks;
     const upper = prop.toUpperCase();
     for (const owner of owners) {
       // The nearest block declaring the property
-      let fb = declarationNamed(fbs, owner.toUpperCase());
+      let base: string | undefined = owner.toUpperCase();
+      let fb = declarationNamed(fbs, base);
       let decl: PropertyDeclaration | undefined;
       for (let depth = 0; fb !== undefined && depth < 32; depth++) {
         decl = declarationNamed(fb.properties, upper);
         if (decl !== undefined) break;
-        const base = fb.extends?.toUpperCase();
+        base = fb.extends?.toUpperCase();
         fb = declarationNamed(fbs, base);
       }
-      if (fb === undefined || decl === undefined) return none;
-      const methodName = get ? decl.getterMethod : decl.setterMethod;
-      const method =
-        methodName !== undefined
-          ? declarationNamed(fb.methods, methodName.toUpperCase())
-          : undefined;
-      if (methodName !== undefined && method === undefined) return none;
-      const e = this.bodyEffects(
-        method?.name ?? decl.name,
-        `${fb.name.toUpperCase()}.${upper}#${kind}`,
-        method?.varBlocks ??
-          (get ? decl.getterVarBlocks : decl.setterVarBlocks) ??
-          [],
-        method?.body ?? (get ? decl.getter : decl.setter) ?? [],
-        this.memberBlocks(fb.name),
-        { name: fb.name, program: false },
-      );
+      const e =
+        fb === undefined || decl === undefined
+          ? this.libraryAccessorEffectsOf(base, upper, kind)
+          : this.accessorBodyEffects(fb, decl, kind);
+      if (e === undefined) {
+        // Which block a library's interface refers to is not known
+        const any =
+          kind === "GET" && this.knownInterfaceTypes.has(name.toUpperCase());
+        return { reads: any, writes: any };
+      }
       out.reads ||= e.reads;
       // A getter storing into its instance changes what a later read gives
-      out.writes ||= e.writes || (get && e.instance);
+      out.writes ||= e.writes || (kind === "GET" && e.instance);
     }
     return out;
+  }
+
+  /** The effects of one accessor of `decl`, a PROPERTY `fb` declares; undefined without its body. */
+  private accessorBodyEffects(
+    fb: FunctionBlockDeclaration,
+    decl: PropertyDeclaration,
+    kind: "GET" | "SET",
+  ): BodyEffects | undefined {
+    const get = kind === "GET";
+    const methodName = get ? decl.getterMethod : decl.setterMethod;
+    const method =
+      methodName !== undefined
+        ? declarationNamed(fb.methods, methodName.toUpperCase())
+        : undefined;
+    if (methodName !== undefined && method === undefined) return undefined;
+    return this.bodyEffects(
+      method?.name ?? decl.name,
+      accessorKey(fb.name, decl.name, kind),
+      method?.varBlocks ??
+        (get ? decl.getterVarBlocks : decl.setterVarBlocks) ??
+        [],
+      method?.body ?? (get ? decl.getter : decl.setter) ?? [],
+      this.memberBlocks(fb.name),
+      { name: fb.name, program: false },
+    );
+  }
+
+  /**
+   * The effects of an accessor library block `owner`, or a library base of it,
+   * declares; undefined for no library block. One its archive does not record
+   * reads and writes its instance.
+   */
+  private libraryAccessorEffectsOf(
+    owner: string | undefined,
+    prop: string,
+    kind: "GET" | "SET",
+  ): BodyEffects | undefined {
+    let name = owner?.toUpperCase();
+    for (let depth = 0; name !== undefined && depth < 32; depth++) {
+      const key = accessorKey(name, prop, kind);
+      if (this.libraryAccessorEffects.has(key)) {
+        const e = this.libraryAccessorEffects.get(key);
+        return {
+          reads: e === undefined || e.reads === true,
+          writes: e?.writes === true,
+          instance: e === undefined || e.instance === true,
+        };
+      }
+      name = this.libraryFBExtends.get(name);
+    }
+    return undefined;
   }
 
   /**
@@ -14151,7 +14265,7 @@ export class CodeGenerator {
     }
   }
 
-  /** Each FUNCTION's and FUNCTION_BLOCK METHOD's effects (see CodeGenResult.pouEffects). */
+  /** The effects of each FUNCTION and of each METHOD and accessor of a FUNCTION_BLOCK (see CodeGenResult.pouEffects). */
   private collectPouEffects(ast: CompilationUnit): Map<string, BodyEffects> {
     const out = new Map<string, BodyEffects>();
     for (const f of ast.functions) {
@@ -14174,6 +14288,18 @@ export class CodeGenerator {
             { name: fb.name, program: false },
           ),
         );
+      }
+      for (const p of fb.properties) {
+        for (const kind of ["GET", "SET"] as const) {
+          const written = kind === "GET" ? p.getter : p.setter;
+          const effects =
+            written === undefined
+              ? undefined
+              : this.accessorBodyEffects(fb, p, kind);
+          if (effects !== undefined) {
+            out.set(accessorKey(fb.name, p.name, kind), effects);
+          }
+        }
       }
     }
     return out;
@@ -20516,9 +20642,9 @@ export class CodeGenerator {
     const lv = this.memberReferenceTail(base, split, split.rest.slice(0, -1));
     const stored = this.bitStoredValue(
       base,
-      `(${lv} & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`,
+      `(__bv & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`,
     );
-    return `{ const bool ${tmp} = static_cast<bool>(${value}); strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${lv} = ${stored}; }); }`;
+    return `{ const bool ${tmp} = static_cast<bool>(${value}); strucpp::iec_ref_lock(${args}, [&](auto* __glk){ auto& __bv = ${lv}; __bv = ${stored}; }); }`;
   }
 
   /** The shared references `stmt` reaches more than once, whose binding it reads once. */

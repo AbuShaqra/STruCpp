@@ -106,6 +106,7 @@ import type {
   LibraryTypeEntry,
   LibraryVarType,
 } from "./library-manifest.js";
+import { accessorKey } from "./library-manifest.js";
 import { inoutPositionsOf } from "./block-parameter-order.js";
 import type {
   ASTNode,
@@ -1703,7 +1704,13 @@ function buildLibraryManifest(
                   // interface arrays above are. A RETAINed instance retains these
                   // too; without them a retained TON keeps Q and ET and loses the
                   // state that makes them mean anything.
-                  properties: fb.properties.map(serializeProperty),
+                  properties: fb.properties.map((p) =>
+                    withAccessorEffects(
+                      serializeProperty(p),
+                      input.result.pouEffects,
+                      fb.name,
+                    ),
+                  ),
                   ...serializeEdgeInputs(fb),
                   ...serializeTemps(fb),
                   ...serializeMethodVariables(fb),
@@ -2907,6 +2914,23 @@ function recordedEffects(
       ...(e.writes ? { writes: true as const } : {}),
       ...(e.instance ? { instance: true as const } : {}),
     },
+  };
+}
+
+/** `entry`, a PROPERTY of `block`, with the effects of its accessors. */
+function withAccessorEffects(
+  entry: LibraryPropertyEntry,
+  effects: CompileResult["pouEffects"],
+  block: string,
+): LibraryPropertyEntry {
+  const of = (kind: "GET" | "SET"): LibraryEffects | undefined =>
+    recordedEffects(effects, accessorKey(block, entry.name, kind)).effects;
+  const get = of("GET");
+  const set = of("SET");
+  return {
+    ...entry,
+    ...(get !== undefined ? { getEffects: get } : {}),
+    ...(set !== undefined ? { setEffects: set } : {}),
   };
 }
 

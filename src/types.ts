@@ -351,7 +351,8 @@ export interface CompileResult {
 
   /**
    * With emitChunkMarkers (a library compile): each FUNCTION's and METHOD's
-   * effects beyond its parameters, by upper-case name (`F`, `FB.M`).
+   * effects beyond its parameters, by upper-case name (`F`, `FB.M`), and each
+   * PROPERTY accessor's (`FB.P#GET`).
    */
   pouEffects?: Map<
     string,
