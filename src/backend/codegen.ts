@@ -6598,8 +6598,13 @@ export class CodeGenerator {
       PROTECTED: [],
     };
     for (const method of methods) {
+      // The start-up code calls FB_init from outside the class
+      const startUp =
+        this.fbInitPlan !== undefined && method.name.toUpperCase() === FB_INIT;
       groups[
-        method.calledOnAnother === true ? "PUBLIC" : method.visibility
+        method.calledOnAnother === true || startUp
+          ? "PUBLIC"
+          : method.visibility
       ].push(method);
     }
 
