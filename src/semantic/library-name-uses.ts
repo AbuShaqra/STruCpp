@@ -93,7 +93,13 @@ export class UseCollector {
     locals: ReadonlySet<string>,
   ): void {
     const upper = head.toUpperCase();
-    if (!this.declared.all.has(upper) && !locals.has(upper)) {
+    const written: { namesList?: true; globalDot?: SourceSpan } =
+      node.kind === "ForStatement" ? {} : node;
+    if (written.namesList === true) return;
+    if (
+      !this.declared.all.has(upper) &&
+      (written.globalDot !== undefined || !locals.has(upper))
+    ) {
       this.pathHead?.(node, head);
     }
   }

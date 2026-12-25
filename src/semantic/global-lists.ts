@@ -1261,6 +1261,8 @@ export class GlobalListResolver {
     span: SourceSpan,
     scope: GlobalListScope,
     call: boolean,
+    /** `head` is a list, not another global of the name. */
+    namesList = false,
   ):
     | {
         list?: string;
@@ -1274,7 +1276,7 @@ export class GlobalListResolver {
       this.report({ message, span, featureRefusal: false });
       return undefined;
     };
-    if (scope.isGlobal(upper)) {
+    if (!namesList && scope.isGlobal(upper)) {
       if (!scope.hidesGlobal(upper)) return { name: head, tookMember: false };
       for (const list of this.lists.lists.values()) {
         if (list.variables.get(upper)?.toUpperCase() !== upper) continue;
@@ -1371,6 +1373,7 @@ export class GlobalListResolver {
         expr.sourceSpan,
         scope,
         false,
+        expr.namesList === true,
       );
       if (at === undefined) {
         this.refused.add(expr);
@@ -1455,7 +1458,14 @@ export class GlobalListResolver {
     }
     if (expr.globalDot !== undefined) {
       if (expr.instance !== undefined) return;
-      const at = this.dotTarget(head, member, expr.sourceSpan, scope, true);
+      const at = this.dotTarget(
+        head,
+        member,
+        expr.sourceSpan,
+        scope,
+        true,
+        expr.namesList === true,
+      );
       if (at === undefined) {
         this.refused.add(expr);
         return;

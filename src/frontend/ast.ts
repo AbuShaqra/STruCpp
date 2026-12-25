@@ -1312,6 +1312,8 @@ export interface FunctionCallExpression extends TypedNode {
   ownList?: string;
   /** Starts with a list for a library's namespace (`LA.g`): needs no feature named_global_lists. */
   listForNamespace?: true;
+  /** Written `NS.LIST.x`: the first name is the list's, whatever else has it. */
+  namesList?: true;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
   /** Set by the type checker: the library whose FUNCTION of a standard function's name is called. */
@@ -1569,6 +1571,8 @@ export interface VariableExpression extends TypedNode {
   ownList?: string;
   /** Starts with a list for a library's namespace (`LA.g`): needs no feature named_global_lists. */
   listForNamespace?: true;
+  /** Written `NS.LIST.x`: the first name is the list's, whatever else has it. */
+  namesList?: true;
   /** A name of its own list (settleOwnNames), or of a base's PRIVATE member (nameOuter), that is a value of the enumeration it is stored in. */
   enumValueOfTarget?: true;
   /** The leading dot (feature global_scope_operator): the name is a global's. */

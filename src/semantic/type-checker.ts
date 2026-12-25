@@ -19569,7 +19569,8 @@ export class TypeChecker {
     const resultOwner = this.callResultType(expr.object, scope);
     if (
       (expr.object.kind === "VariableExpression" &&
-        this.isMemberChain(expr.object)) ||
+        (this.isMemberChain(expr.object) ||
+          this.isStructObject(expr.object, scope))) ||
       resultOwner !== undefined
     ) {
       const object = expr.object;
@@ -19980,6 +19981,18 @@ export class TypeChecker {
     return (
       (this.hasMemberAccess(object) && root !== "THIS" && root !== "SUPER") ||
       ((root === "THIS" || root === "SUPER") && object.fieldAccess.length > 0)
+    );
+  }
+
+  /** A STRUCT variable alone, in a call written `NS.s.fb(...)`. */
+  private isStructObject(object: VariableExpression, scope: Scope): boolean {
+    if (object.libraryQualified === undefined || this.hasMemberAccess(object)) {
+      return false;
+    }
+    const owner = this.memberChainOwner(object, scope);
+    return (
+      owner !== undefined &&
+      this.resolveNamedType(this.aliasTarget(owner.name)).typeKind === "struct"
     );
   }
 

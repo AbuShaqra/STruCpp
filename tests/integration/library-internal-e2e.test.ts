@@ -921,6 +921,81 @@ ${name} := arr[1] * 1000 + st.f * 10 + tmr.q + tmr.M(k := 3) * 10 + UPPER_BOUND(
       if (hasGpp) expect(run(built)).toBe("1 27512");
     }, 120000);
 
+    it.each([
+      [
+        "a list through its library past a global of the list's name",
+        [
+          "TYPE ST_X : STRUCT red : INT := 500; END_STRUCT END_TYPE VAR_GLOBAL GVL_LB : ST_X; END_VAR " +
+            F("F_LA", "F_LA := GVL_LB.red;"),
+          "VAR_GLOBAL red : INT := 10; END_VAR " + F("F_LB", "F_LB := red;"),
+          F("F_LC", "F_LC := LB.GVL_LB.red;"),
+        ],
+        "500 10",
+      ],
+      [
+        "a library's names in the ACTIONs of a block, inside it and outside",
+        [
+          F("F_LA", "F_LA := 1;"),
+          "VAR_GLOBAL red : INT := 10; END_VAR " + F("F_LB", "F_LB := red;"),
+          "FUNCTION_BLOCK FB_C VAR n : INT; END_VAR ACTION A1 LB.red := LB.red + 1; END_ACTION END_FUNCTION_BLOCK " +
+            "ACTION FB_C.A2 n := LB.F_LB(); END_ACTION " +
+            F(
+              "F_LC",
+              "VAR x : FB_C; END_VAR x.A1(); x.A2(); F_LC := LB.GVL_LB.red * 100 + x.n;",
+            ),
+        ],
+        "1 1111",
+      ],
+      [
+        "its own global by a leading dot, beside another's INTERNAL value",
+        [
+          "VAR_GLOBAL red : INT := 100; END_VAR " +
+            F("F_LA", "VAR red : INT := 7; END_VAR F_LA := red + .red;"),
+          F("F_LB", "F_LB := 1;"),
+          "TYPE INTERNAL E_C : (red := 3) INT; END_TYPE " +
+            F("F_LC", "F_LC := red;"),
+        ],
+        "107 3",
+      ],
+      [
+        "a block in a STRUCT global of another library",
+        [
+          F("F_LA", "F_LA := 1;"),
+          "FUNCTION_BLOCK FB_T VAR_INPUT i : INT; END_VAR VAR_OUTPUT q : INT; END_VAR q := q + i; END_FUNCTION_BLOCK " +
+            "TYPE ST_T : STRUCT t : FB_T; END_STRUCT END_TYPE TYPE ST_U : STRUCT w : ST_T; END_STRUCT END_TYPE " +
+            "VAR_GLOBAL s : ST_T; u : ST_U; END_VAR",
+          F(
+            "F_LC",
+            "VAR n : INT; END_VAR LB.s.t(i := 2, q => n); LB.u.w.t(i := 3); F_LC := n * 10 + LB.u.w.t.q;",
+          ),
+        ],
+        "1 23",
+      ],
+      [
+        "an enumeration by its library that another declares too",
+        [
+          "TYPE E_1 : (lo := 11, blue := 14) INT; END_TYPE " +
+            F("F_LA", "F_LA := E_1.blue;"),
+          "TYPE E_1 : (lo := 1, blue := 4) INT; END_TYPE",
+          "TYPE E_A : LA.E_1; END_TYPE TYPE E_B : LB.E_1; END_TYPE " +
+            F(
+              "F_LC",
+              "VAR a : ARRAY[0..E_A.blue] OF INT; b : ARRAY[0..E_B.blue] OF INT; c : ARRAY[0..LA.E_1.lo] OF INT; END_VAR " +
+                "F_LC := UPPER_BOUND(a, 1) * 1000 + UPPER_BOUND(b, 1) * 100 + UPPER_BOUND(c, 1);",
+            ),
+        ],
+        "14 14411",
+      ],
+    ])(
+      "reaches %s",
+      (_, sources, result) => {
+        const built = build(sources, TWINCAT_PROFILE, "GVL_");
+        expect(built.errors).toEqual([]);
+        if (hasGpp) expect(run(built)).toBe(result);
+      },
+      120000,
+    );
+
     it("takes no bound from an alias that two libraries declare apart", () => {
       const E = (n: number): string =>
         `TYPE E_S : (red := ${n}, blue := ${n * 2}) INT; END_TYPE TYPE E_AL : E_S; END_TYPE `;
@@ -987,8 +1062,8 @@ describe("a group with a global of its own beside a loaded library's of the name
     "VAR_GLOBAL red : INT := 10; END_VAR FUNCTION F_LB : INT red := red + 1; F_LB := red; END_FUNCTION";
   const OWN =
     "VAR_GLOBAL red : INT := 100; END_VAR FUNCTION F_LD : INT red := red + 1; F_LD := red; END_FUNCTION";
-  const beside = (a: string, c: string): Built => {
-    const sources = { LA: a, LC: c, LD: OWN };
+  const beside = (a: string, c: string, d = OWN): Built => {
+    const sources = { LA: a, LC: c, LD: d };
     const loaded = compileStlib([{ source: LOADED, fileName: "LB.st" }], {
       name: "LB",
       version: "1.0.0",
@@ -1054,6 +1129,15 @@ int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.A.get() << " " <<
     },
     120000,
   );
+
+  it("takes a VAR_EXTERNAL for the library's own global", () => {
+    const { errors } = beside(
+      "FUNCTION F_LA : INT F_LA := LB.red + LD.red; END_FUNCTION",
+      "TYPE E_C : (red := 3, blue := 4) INT; END_TYPE FUNCTION F_LC : INT F_LC := red; END_FUNCTION",
+      "VAR_GLOBAL red : INT := 100; END_VAR FUNCTION F_LD : INT VAR_EXTERNAL red : INT; END_VAR red := red + 1; F_LD := red; END_FUNCTION",
+    );
+    expect(errors).toEqual([]);
+  });
 
   it("refuses a bare name that may be either", () => {
     const { errors } = beside(

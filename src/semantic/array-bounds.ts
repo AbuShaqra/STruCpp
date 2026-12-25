@@ -309,7 +309,7 @@ function recordedValue(value: LibraryEnumValue): {
 
 /**
  * The recorded values of library enumeration members by upper-case name, and
- * by `TYPE.MEMBER`, aliases of the type included. `null` means a name is
+ * by `TYPE.MEMBER` and `LIBRARY:TYPE.MEMBER`, aliases of the type included. `null` means a name is
  * ambiguous or its value is not recorded.
  */
 export function libraryEnumValueTable(
@@ -349,11 +349,13 @@ export function libraryEnumValueTable(
     });
   };
   const aliasesOf = new Map<LibraryTypeEntry, Set<string>>();
-  for (const names of declared) {
+  for (const [i, names] of declared.entries()) {
+    const library = archives[i]!.manifest.name;
     for (const [name, t] of names) {
       if (t.kind !== "alias") continue;
       for (const e of enumerationsOf(t, names)) {
-        aliasesOf.set(e, (aliasesOf.get(e) ?? new Set()).add(name));
+        const known = aliasesOf.get(e) ?? new Set<string>();
+        aliasesOf.set(e, known.add(name).add(`${library}:${name}`));
       }
     }
   }
@@ -365,6 +367,7 @@ export function libraryEnumValueTable(
       if (t.cppName !== undefined && t.cppName !== t.name) {
         names.push(t.cppName);
       }
+      names.push(...[t.name, t.cppName ?? t.name].map((n) => `${m.name}:${n}`));
       const numbers = recordedEnumNumbers(t.members);
       for (const [i, member] of t.members.entries()) {
         const exact = numbers[i]!;
@@ -654,7 +657,10 @@ class BoundResolver {
   /** Bare library enum member values; null when ambiguous or unknown. */
   private readonly libraryEnum: ReadonlyMap<string, LibraryEnumValue | null>;
   /** The unit's aliases of a TYPE it does not declare -> that TYPE, upper case. */
-  private readonly libraryAliases = new Map<string, string>();
+  private readonly libraryAliases = new Map<
+    string,
+    { name: string; library: string | undefined }
+  >();
   /** The enumerations a library's constants are of. */
   private readonly libraryEnumerations: ReadonlySet<string>;
   /** The member names of the enumeration whose value is being evaluated. */
@@ -771,10 +777,10 @@ class BoundResolver {
         seen.add(def.name.toUpperCase());
         const base = typeNamed(ast, def.name.toUpperCase());
         if (base === undefined) {
-          this.libraryAliases.set(
-            type.name.toUpperCase(),
-            def.name.toUpperCase(),
-          );
+          this.libraryAliases.set(type.name.toUpperCase(), {
+            name: def.name.toUpperCase(),
+            library: def.libraryQualified,
+          });
           break;
         }
         def = base.definition;
@@ -1703,8 +1709,16 @@ class BoundResolver {
     ) {
       return undefined;
     }
-    const type = this.libraryAliases.get(head) ?? head;
-    return this.libraryEnum.get(`${type}.${v.fieldAccess[0]!.toUpperCase()}`);
+    const { name, library } = this.libraryAliases.get(head) ?? {
+      name: head,
+      library: v.libraryQualified,
+    };
+    const value = `${name}.${v.fieldAccess[0]!.toUpperCase()}`;
+    const own =
+      library === undefined
+        ? undefined
+        : this.libraryEnum.get(`${library.toUpperCase()}:${value}`);
+    return own ?? this.libraryEnum.get(value);
   }
 
   /** The value of `v` where it is a name its own list declares; undefined for any other. */
