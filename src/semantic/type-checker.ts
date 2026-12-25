@@ -117,6 +117,7 @@ import type {
   StructElementInitializer,
   ArrayDefinition,
 } from "../frontend/ast.js";
+import { accessorAccess, type Accessor } from "./accessor-access.js";
 import { wholeCallResult } from "../frontend/ast.js";
 import type {
   AnySymbol,
@@ -2462,7 +2463,13 @@ export class TypeChecker {
       ) {
         return;
       }
-      this.refuseHiddenProperty(owner, step.name, expr, undefined);
+      this.refuseHiddenProperty(
+        owner,
+        step.name,
+        expr,
+        undefined,
+        step === steps[steps.length - 1],
+      );
       this.refuseMissingAccessor(
         owner,
         step.name,
@@ -3975,19 +3982,38 @@ export class TypeChecker {
     member: string,
     expr: { sourceSpan: SourceSpan },
     context: string | undefined,
+    /** Whether the access path ends at `member`. */
+    isLast: boolean,
+    /** An element of an instance initializer, which writes. */
+    initializer = false,
   ): void {
     const upper = member.toUpperCase();
+    const accessors = this.accessorsRun(
+      typeName,
+      member,
+      expr,
+      isLast,
+      initializer,
+    );
     const seenNames = new Set<string>();
     const seenLibraries = new Set<FunctionBlockSymbol>();
     let current: string | undefined = typeName.toUpperCase();
     let librarySymbol: FunctionBlockSymbol | undefined;
+    type Level = {
+      fb: FunctionBlockDeclaration;
+      prop: PropertyDeclaration;
+      library: boolean;
+    };
+    // Each accessor comes from the nearest PROPERTY of the name that has it
+    let nearest: Level | undefined;
+    const providers = new Map<Accessor, Level>();
     for (;;) {
       if (librarySymbol !== undefined) {
-        if (seenLibraries.has(librarySymbol)) return;
+        if (seenLibraries.has(librarySymbol)) break;
         seenLibraries.add(librarySymbol);
-        if (librarySymbol.libraryName === undefined) return;
+        if (librarySymbol.libraryName === undefined) break;
       } else if (current === undefined || seenNames.has(current)) {
-        return;
+        break;
       } else {
         seenNames.add(current);
       }
@@ -4001,56 +4027,152 @@ export class TypeChecker {
           fb = local;
         } else {
           const lib = this.symbolTables.lookupFunctionBlock(current!);
-          if (lib?.libraryName === undefined) return;
+          if (lib?.libraryName === undefined) break;
           librarySymbol = lib;
           continue;
         }
       }
       const prop = declarationNamed(fb.properties, upper);
       if (prop !== undefined) {
-        const internal = internalToOtherLibrary(
-          this.ast,
-          fb,
-          prop,
-          expr.sourceSpan.file,
-        );
-        if (prop.visibility === "PUBLIC" && internal === undefined) return;
-        if (this.testBody && !library) return;
-        const owner = fb.name.toUpperCase();
-        const inside =
-          !this.testBody &&
-          internal === undefined &&
-          context !== undefined &&
-          (prop.visibility === "PRIVATE"
-            ? context.toUpperCase() === owner
-            : this.fbLineage(context).has(owner));
-        if (inside) return;
-        const span = expr.sourceSpan;
-        const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:property:${upper}`;
-        if (this.unknownMemberReported.has(key)) return;
-        this.unknownMemberReported.add(key);
-        this.addError(
-          internal ??
-            (this.testBody
-              ? `Cannot access ${prop.visibility} property '${member}' of library FUNCTION_BLOCK '${fb.name}' from a test; a test reaches only the PUBLIC properties of a library block`
-              : prop.visibility === "PRIVATE"
-                ? `Cannot access PRIVATE property '${member}' of '${fb.name}' from outside '${fb.name}'.`
-                : `Cannot access PROTECTED property '${member}' of '${fb.name}' from '${context ?? "PROGRAM"}'.`),
-          span.startLine,
-          span.startCol,
-          span.file,
-        );
-        return;
+        // A base's PRIVATE property is another one, as in `hasAccessor`
+        if (nearest !== undefined && prop.visibility === "PRIVATE") break;
+        const level = { fb, prop, library };
+        nearest ??= level;
+        for (const accessor of accessors) {
+          if (prop[accessor] !== undefined && !providers.has(accessor)) {
+            providers.set(accessor, level);
+          }
+        }
+        if (accessors.every((a) => providers.has(a))) break;
       }
       if (librarySymbol !== undefined) {
         // Its own variable hides a PROPERTY of its base
-        if (ownLibraryVariable(librarySymbol, upper) !== undefined) return;
+        if (ownLibraryVariable(librarySymbol, upper) !== undefined) break;
         librarySymbol =
           this.symbolTables.lookupFunctionBlockBase(librarySymbol);
         continue;
       }
+      // So does a source block's; a VAR_TEMP is not inherited
+      const hides = fb.varBlocks.some(
+        (b) =>
+          b.blockType !== "VAR_TEMP" &&
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+      );
+      if (hides) break;
       current = fb.extends?.toUpperCase();
     }
+    if (nearest === undefined) return;
+    const fallback = nearest;
+    for (const accessor of accessors) {
+      const level = providers.get(accessor) ?? fallback;
+      if (this.refuseHiddenAccessor(level, accessor, member, expr, context)) {
+        return;
+      }
+    }
+  }
+
+  /** Refuse one accessor of a PROPERTY of `fb` that `context` does not reach; whether it was refused. */
+  private refuseHiddenAccessor(
+    {
+      fb,
+      prop,
+      library,
+    }: {
+      fb: FunctionBlockDeclaration;
+      prop: PropertyDeclaration;
+      library: boolean;
+    },
+    accessor: Accessor,
+    member: string,
+    expr: { sourceSpan: SourceSpan },
+    context: string | undefined,
+  ): boolean {
+    const access = accessorAccess(prop, accessor);
+    const { visibility } = access;
+    const own = accessor === "getter" ? prop.getterAccess : prop.setterAccess;
+    const name = accessor === "getter" ? "GET" : "SET";
+    const what = own !== undefined ? `${name} of property` : "property";
+    const internal = internalToOtherLibrary(
+      this.ast,
+      fb,
+      {
+        kind: prop.kind,
+        name: prop.name,
+        ...(access.internal === true ? { internal: true as const } : {}),
+      },
+      expr.sourceSpan.file,
+    );
+    if (visibility === "PUBLIC" && internal === undefined) return false;
+    if (this.testBody && !library) return false;
+    const owner = fb.name.toUpperCase();
+    const inside =
+      !this.testBody &&
+      internal === undefined &&
+      context !== undefined &&
+      (visibility === "PRIVATE"
+        ? context.toUpperCase() === owner
+        : this.fbLineage(context).has(owner));
+    if (inside) return false;
+    const span = expr.sourceSpan;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:property:${member.toUpperCase()}`;
+    if (this.unknownMemberReported.has(key)) return true;
+    this.unknownMemberReported.add(key);
+    this.addError(
+      internal ??
+        (this.testBody
+          ? `Cannot access ${visibility} ${what} '${member}' of library FUNCTION_BLOCK '${fb.name}' from a test; a test reaches only the PUBLIC properties of a library block`
+          : visibility === "PRIVATE"
+            ? `Cannot access PRIVATE ${what} '${member}' of '${fb.name}' from outside '${fb.name}'.`
+            : `Cannot access PROTECTED ${what} '${member}' of '${fb.name}' from '${context ?? "PROGRAM"}'.`),
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
+  }
+
+  /** Whether the access path `expr` ends at its member `upper`, the step `index` when given. */
+  private endsAt(
+    expr: { sourceSpan: SourceSpan },
+    upper: string,
+    index: number | undefined,
+  ): boolean {
+    const path = expr as VariableExpression | CallResultAccessExpression;
+    const steps: readonly AccessStep[] =
+      path.accessChain ??
+      (path.kind === "VariableExpression"
+        ? path.fieldAccess.map((name) => ({ kind: "field" as const, name }))
+        : []);
+    const last = steps[steps.length - 1];
+    return index !== undefined
+      ? index === steps.length - 1
+      : last === undefined ||
+          (last.kind === "field" && last.name.toUpperCase() === upper);
+  }
+
+  /** The accessors of PROPERTY `member` that `expr` runs, as in `refuseMissingAccessor`. */
+  private accessorsRun(
+    typeName: string,
+    member: string,
+    expr: { sourceSpan: SourceSpan },
+    isLast: boolean,
+    initializer: boolean,
+  ): Accessor[] {
+    const path = expr as VariableExpression | CallResultAccessExpression;
+    if (!initializer && !this.writeTargets.has(path)) return ["getter"];
+    if (!isLast) {
+      return this.selectsBitOf(path, member)
+        ? ["getter", "setter"]
+        : ["getter"];
+    }
+    const type = this.fbPropertyDeclaration(typeName, member)?.type;
+    const reference =
+      type !== undefined &&
+      (this.referenceShapeOfType(type)?.chain[0] === "reference_to" ||
+        this.isReferenceToAlias(type));
+    return reference && !this.rebindTargets.has(path) ? ["getter"] : ["setter"];
   }
 
   /** Default `VAR` members of source blocks are external under the TwinCAT/default flavour. */
@@ -4123,7 +4245,14 @@ export class TypeChecker {
     const owner = this.internalMemberOwner(this.aliasBase(typeName), member);
     if (owner === undefined) {
       const base = this.aliasBase(typeName);
-      this.refuseHiddenProperty(base, member, expr, context);
+      this.refuseHiddenProperty(
+        base,
+        member,
+        expr,
+        context,
+        initializer || this.endsAt(expr, upper, step?.index),
+        initializer,
+      );
       return true;
     }
     // An instance initializer writes; an access path writes when it is the target.
@@ -4307,7 +4436,7 @@ export class TypeChecker {
     );
   }
 
-  /** Whether the last step of `expr` is a bit of `member`, the step before it. */
+  /** Whether the last step of `expr` is a bit of `member`, the step (or bare name) before it. */
   private selectsBitOf(
     expr: VariableExpression | CallResultAccessExpression,
     member: string,
@@ -4317,7 +4446,10 @@ export class TypeChecker {
       (expr.kind === "VariableExpression"
         ? expr.fieldAccess.map((name) => ({ kind: "field", name }))
         : []);
-    const [before, last] = steps.slice(-2);
+    const [before, last] =
+      steps.length === 1 && expr.kind === "VariableExpression"
+        ? [{ kind: "field" as const, name: expr.name }, steps[0]]
+        : steps.slice(-2);
     return (
       last?.kind === "field" &&
       (/^\d+$/.test(last.name) || expr.namedBitIndex === true) &&
@@ -4440,19 +4572,28 @@ export class TypeChecker {
   ): void {
     if (
       expr.namesType === true ||
+      expr.typedLiteral === true ||
       expr.enumType !== undefined ||
       expr.enumValueOfTarget === true ||
       this.currentFBName === undefined ||
-      expr.fieldAccess.length > 0 ||
-      (expr.accessChain?.length ?? 0) > 0
+      // The value of the accessor being checked
+      expr.name.toUpperCase() === this.currentPropertyName
     ) {
       return;
     }
     const upper = expr.name.toUpperCase();
     const own = blockNamed(this.ast, this.currentFBName?.toUpperCase());
     if (own?.extends === undefined) return;
-    if (declarationNamed(own.properties, upper) !== undefined) return;
     const local = this.headSymbol(expr, scope);
+    // `E.m` of an enumeration E, `Prg.x` of a PROGRAM: not the PROPERTY
+    if (
+      (this.enumQualifying(expr, local) !== undefined &&
+        !this.ownPropertyHasMember(expr.name, expr.fieldAccess[0]!)) ||
+      (scope.lookup(expr.name)?.kind === "program" &&
+        expr.fieldAccess.length > 0)
+    ) {
+      return;
+    }
     if (local !== undefined && local.kind !== "functionBlock") {
       const declaredHere = own.varBlocks.some((b) =>
         b.declarations.some((d) =>
@@ -4461,7 +4602,16 @@ export class TypeChecker {
       );
       if (declaredHere || scope.lookupLocal(expr.name) !== undefined) return;
     }
-    this.refuseHiddenProperty(own.extends, expr.name, expr, this.currentFBName);
+    // One the block declares itself may have only one of the accessors
+    this.refuseHiddenProperty(
+      declarationNamed(own.properties, upper) !== undefined
+        ? own.name
+        : own.extends,
+      expr.name,
+      expr,
+      this.currentFBName,
+      expr.fieldAccess.length === 0 && (expr.accessChain?.length ?? 0) === 0,
+    );
   }
 
   /** `THIS.x` / `SUPER.x` in a block: x may be a base's PRIVATE variable. */
@@ -6371,7 +6521,9 @@ export class TypeChecker {
       call.kind === "MethodCallExpression"
         ? this.methodCallReturnType(call, scope)
         : call.functionName.includes(".")
-          ? this.dottedMethodAnywhere(call.functionName, scope)?.returnType
+          ? this.valueTypeOf(
+              this.dottedMethodAnywhere(call.functionName, scope),
+            )
           : undefined;
     if (result !== undefined) return this.arrayLevels(result);
     if (call.kind === "MethodCallExpression") return undefined;
@@ -18753,7 +18905,9 @@ export class TypeChecker {
     // only its own signature takes (OSCAT's ROUND(IN, N)).
     const overload = this.libraryOverload(expr);
     if (overload) {
-      if (overload.returnType === undefined) return undefined;
+      if (overload.returnType === undefined) {
+        return this.functionValueOutput(expr, overload);
+      }
       const result = this.libraryStructResult(overload.returnType);
       expr.resolvedType = result;
       return result;
@@ -18808,7 +18962,9 @@ export class TypeChecker {
           return real;
         }
       }
-      if (funcSymbol.returnType === undefined) return undefined;
+      if (funcSymbol.returnType === undefined) {
+        return this.functionValueOutput(expr, funcSymbol);
+      }
       let returnType = this.libraryStructResult(funcSymbol.returnType);
       // A stdlib overload returns a generic constraint (NOT -> ANY_BIT). When
       // the result type follows the first argument, use the operand's
@@ -19436,17 +19592,16 @@ export class TypeChecker {
       case "FunctionCallExpression":
         if (call.instance !== undefined) return undefined;
         if (call.functionName.includes(".")) {
-          return this.dottedMethodAnywhere(call.functionName, scope)
-            ?.returnType;
+          return this.valueTypeOf(
+            this.dottedMethodAnywhere(call.functionName, scope),
+          );
         }
         return (
-          this.ownMethod(call.functionName)?.returnType ??
-          this.symbolTables.lookupFunction(call.functionName)?.declaration
-            .returnType ??
-          this.findUserFunction(call.functionName)?.returnType
+          this.valueTypeOf(this.ownMethod(call.functionName)) ??
+          this.functionResultType(call.functionName)
         );
       case "MethodCallExpression":
-        return this.calledMethods.get(call)?.returnType;
+        return this.valueTypeOf(this.calledMethods.get(call));
       case "CallResultAccessExpression": {
         const type = call.resolvedType;
         if (type === undefined) return undefined;
@@ -21995,7 +22150,7 @@ export class TypeChecker {
 
   /** The first VAR_OUTPUT of a method, for the TwinCAT/CODESYS result rule. */
   private methodFirstOutput(
-    method: MethodDeclaration,
+    method: Pick<MethodDeclaration, "returnType" | "varBlocks">,
   ): { name: string; type: TypeReference } | undefined {
     if (method.returnType !== undefined) return undefined;
     for (const block of method.varBlocks) {
@@ -22006,6 +22161,29 @@ export class TypeChecker {
       }
     }
     return undefined;
+  }
+
+  /** The type of the first VAR_OUTPUT of a FUNCTION without a result, where its call may have it as value. */
+  private functionFirstOutput(fn: FunctionSymbol): IECType | undefined {
+    if (this.strict || !hasFeature(this.features, FEATURES.void_call_results)) {
+      return undefined;
+    }
+    const type =
+      fn.declaration.returnType === undefined
+        ? this.functionSymbolResult(fn)
+        : undefined;
+    return type && this.resolveNamedType(type.name);
+  }
+
+  /** The type of a call of a FUNCTION without a result used as a value. */
+  private functionValueOutput(
+    expr: FunctionCallExpression,
+    fn: FunctionSymbol,
+  ): IECType | undefined {
+    if (this.statementCalls.has(expr)) return undefined;
+    const type = this.functionFirstOutput(fn);
+    if (type !== undefined) expr.resolvedType = type;
+    return type;
   }
 
   /** The declared return type of a method, or its first VAR_OUTPUT in the default flavour. */
@@ -25439,6 +25617,15 @@ export class TypeChecker {
           this.checkFbInitArguments(decl, argumentScope);
         }
         if (!decl.initialValue) continue;
+        // Every call in it is a value, also one no other check types
+        walkAST(decl.initialValue, (node) => {
+          if (node.kind === "FunctionCallExpression") {
+            this.refuseValuelessMethodCall(
+              node as FunctionCallExpression,
+              scope,
+            );
+          }
+        });
         if (this.refuseAnyInputInitializer(decl)) continue;
         if (
           this.isReferenceToAlias(decl.type) &&
@@ -26380,7 +26567,7 @@ export class TypeChecker {
             bad = !this.isAddressArgument(value, scope);
           } else if (value.kind === "FunctionCallExpression") {
             const shapeKindOf = (
-              ret: TypeReference | undefined,
+              ret: AccessType | undefined,
             ): string | undefined => {
               if (ret === undefined) return undefined;
               let shape = this.referenceShapeOfType(ret);
@@ -26392,8 +26579,9 @@ export class TypeChecker {
             let kind: string | undefined;
             if (value.functionName.includes(".")) {
               kind = shapeKindOf(
-                this.dottedMethodAnywhere(value.functionName, scope)
-                  ?.returnType,
+                this.valueTypeOf(
+                  this.dottedMethodAnywhere(value.functionName, scope),
+                ),
               );
             } else if (
               value.functionName.toUpperCase() === "ADR" &&
@@ -26402,10 +26590,8 @@ export class TypeChecker {
               kind = "pointer_to";
             } else {
               kind = shapeKindOf(
-                this.ownMethod(value.functionName)?.returnType ??
-                  this.findUserFunction(value.functionName)?.returnType ??
-                  this.symbolTables.lookupFunction(value.functionName)
-                    ?.declaration.returnType,
+                this.valueTypeOf(this.ownMethod(value.functionName)) ??
+                  this.functionResultType(value.functionName),
               );
             }
             bad = kind !== "pointer_to";
@@ -26424,8 +26610,9 @@ export class TypeChecker {
                   : found === undefined
                     ? this.libraryChainMethod(owner, value.methodName)
                     : undefined;
-              if (method?.returnType !== undefined) {
-                let shape = this.referenceShapeOfType(method.returnType);
+              const result = this.valueTypeOf(method);
+              if (result !== undefined) {
+                let shape = this.referenceShapeOfType(result);
                 if (shape !== undefined && shape.chain.length === 0) {
                   shape = this.aliasExpandedShape(shape);
                 }
@@ -28520,10 +28707,7 @@ export class TypeChecker {
       if (e.instance !== undefined || e.functionName.includes(".")) {
         return undefined;
       }
-      const declared =
-        this.findUserFunction(e.functionName)?.returnType ??
-        this.symbolTables.lookupFunction(e.functionName)?.declaration
-          ?.returnType;
+      const declared = this.functionResultType(e.functionName);
       return declared !== undefined &&
         (declared.referenceKind ?? "none") === "none" &&
         declared.arrayDimensions === undefined
@@ -34997,7 +35181,7 @@ export class TypeChecker {
     if (isUntypedZero(bare)) return false;
     if (this.isIntegerValue(bare, scope)) return true;
     if (bare.kind !== "FunctionCallExpression") return false;
-    const result = this.findUserFunction(bare.functionName)?.returnType;
+    const result = this.valueTypeOf(this.findUserFunction(bare.functionName));
     if (
       result === undefined ||
       result.arrayDimensions !== undefined ||
@@ -41121,15 +41305,16 @@ export class TypeChecker {
     if (value.kind === "FunctionCallExpression") {
       if (value.functionName.includes(".")) {
         // `fb.M()`: the parser keeps a dotted call a FUNCTION call
-        result = this.dottedMethodAnywhere(
-          value.functionName,
-          scope,
-        )?.returnType;
+        result = this.valueTypeOf(
+          this.dottedMethodAnywhere(value.functionName, scope),
+        );
       } else {
         const sym = scope.lookup(value.functionName);
         result =
           this.passedArray(value, scope) ??
-          (sym?.kind === "function" ? sym.declaration.returnType : undefined);
+          (sym?.kind === "function"
+            ? this.functionSymbolResult(sym)
+            : undefined);
       }
     } else if (value.kind === "MethodCallExpression") {
       result = this.methodCallReturnType(value, scope);
@@ -41153,7 +41338,7 @@ export class TypeChecker {
     // (`arr[i].M()`, `a.b.M()`, `p^.M()`, `F().M()`) was resolved when the
     // call was checked
     const known = this.calledMethods.get(value);
-    if (known !== undefined) return known.returnType;
+    if (known !== undefined) return this.valueTypeOf(known);
     let object = value.object;
     while (object.kind === "ParenthesizedExpression")
       object = object.expression;
@@ -41165,10 +41350,9 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    return this.dottedMethodAnywhere(
-      `${object.name}.${value.methodName}`,
-      scope,
-    )?.returnType;
+    return this.valueTypeOf(
+      this.dottedMethodAnywhere(`${object.name}.${value.methodName}`, scope),
+    );
   }
 
   /**
@@ -45092,7 +45276,7 @@ export class TypeChecker {
     if (v.kind === "FunctionCallExpression") {
       if (v.instance !== undefined) return undefined;
       const [head = "", name = "", ...rest] = v.functionName.split(".");
-      if (name === "") return this.ownMethod(head)?.returnType;
+      if (name === "") return this.valueTypeOf(this.ownMethod(head));
       const sym = rest.length === 0 ? scope.lookup(head) : undefined;
       const owner =
         sym?.kind === "variable" ? sym.declaration?.type?.name : undefined;
@@ -45100,7 +45284,7 @@ export class TypeChecker {
         this.callResultType(v, scope) ??
         (owner === undefined
           ? undefined
-          : this.interfaceMethodNamed(owner, name)?.returnType)
+          : this.valueTypeOf(this.interfaceMethodNamed(owner, name)))
       );
     }
     if (v.kind !== "VariableExpression") return undefined;
@@ -46584,7 +46768,8 @@ export class TypeChecker {
     if (expr.kind === "FunctionCallExpression") {
       const fn = this.findUserFunction(expr.functionName);
       if (fn !== undefined) {
-        const shape = fn.returnType && this.referenceShapeOfType(fn.returnType);
+        const result = this.valueTypeOf(fn);
+        const shape = result && this.referenceShapeOfType(result);
         if (shape !== undefined) {
           return shape.chain.length === 0
             ? this.aliasExpandedShape(shape)
@@ -46600,8 +46785,7 @@ export class TypeChecker {
         if (shape !== undefined) return shape;
       }
       if (fn !== undefined) return undefined;
-      const ret = this.symbolTables.lookupFunction(expr.functionName)
-        ?.declaration.returnType;
+      const ret = this.functionResultType(expr.functionName);
       if (ret !== undefined) {
         const shape = this.referenceShapeOfType(ret);
         if (shape !== undefined) {
@@ -49373,6 +49557,10 @@ export class TypeChecker {
       this.libraryOverload(expr) ??
       this.symbolTables.lookupFunction(expr.functionName);
     if (fn === undefined || fn.declaration.returnType !== undefined) return;
+    if (this.functionFirstOutput(fn) !== undefined) {
+      expr.firstOutputResult = true;
+      return;
+    }
     this.addError(
       `FUNCTION '${fn.name}' returns no value: call it as a statement`,
       expr.sourceSpan.startLine,
@@ -57192,10 +57380,33 @@ export class TypeChecker {
 
   /** The declared result of the user or library FUNCTION `name`. */
   private functionResultType(name: string): AccessType | undefined {
-    return (
-      this.findUserFunction(name)?.returnType ??
-      this.symbolTables.lookupFunction(name)?.declaration?.returnType
-    );
+    const own = this.valueTypeOf(this.findUserFunction(name));
+    if (own !== undefined) return own;
+    const symbol = this.symbolTables.lookupFunction(name);
+    return symbol && this.functionSymbolResult(symbol);
+  }
+
+  /** The type of a call's value: the routine's result, else its first VAR_OUTPUT where that is the value. */
+  private valueTypeOf(
+    routine: Pick<MethodDeclaration, "returnType" | "varBlocks"> | undefined,
+  ): TypeReference | undefined {
+    if (routine === undefined || routine.returnType !== undefined) {
+      return routine?.returnType;
+    }
+    return !this.strict && hasFeature(this.features, FEATURES.void_call_results)
+      ? this.methodFirstOutput(routine)?.type
+      : undefined;
+  }
+
+  /** `valueTypeOf` of a FUNCTION's symbol: a library's has its outputs as parameters only. */
+  private functionSymbolResult(fn: FunctionSymbol): TypeReference | undefined {
+    const type = this.valueTypeOf(fn.declaration);
+    if (type !== undefined || fn.declaration.returnType !== undefined) {
+      return type;
+    }
+    return !this.strict && hasFeature(this.features, FEATURES.void_call_results)
+      ? fn.parameters.find((p) => p.isOutput)?.declaration.type
+      : undefined;
   }
 
   /** A call's declared result type (FUNCTION or METHOD, user, library or an INTERFACE's). */

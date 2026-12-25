@@ -25,6 +25,7 @@ import type {
   InterfaceDeclaration,
   MethodDeclaration,
   PropertyDeclaration,
+  DeclaredAccess,
   Visibility,
   TypeDeclaration,
   TypeDefinition,
@@ -268,6 +269,26 @@ function getFirstNode(
   const first = items[0];
   if (first && "children" in first) return first;
   return undefined;
+}
+
+/** The access specifier written after a declaration's keyword, or after GET or SET; the first one. */
+function declaredAccessOf(children: CstChildren): { access?: DeclaredAccess } {
+  const node = getFirstNode(children.pouAccessSpecifier);
+  if (node === undefined) return {};
+  const parts = node.children as CstChildren;
+  const token =
+    getFirstToken(parts.PUBLIC) ??
+    getFirstToken(parts.PRIVATE) ??
+    getFirstToken(parts.PROTECTED) ??
+    getFirstToken(parts.Identifier);
+  return token === undefined
+    ? {}
+    : {
+        access: {
+          specifier: token.image.toUpperCase() as VarAccess,
+          span: tokenToSourceSpan(token),
+        },
+      };
 }
 
 /**
@@ -664,6 +685,7 @@ export class ASTBuilder {
       kind: "ProgramDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...declaredAccessOf(children),
       ...headerSemicolonOf(children),
       varBlocks,
       methods,
@@ -740,6 +762,7 @@ export class ASTBuilder {
       kind: "FunctionDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...declaredAccessOf(children),
       ...headerSemicolonOf(children),
       ...(returnType !== undefined ? { returnType } : {}),
       varBlocks,
@@ -814,6 +837,7 @@ export class ASTBuilder {
       kind: "FunctionBlockDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...declaredAccessOf(children),
       ...headerSemicolonOf(children),
       isAbstract,
       isFinal,
@@ -864,6 +888,7 @@ export class ASTBuilder {
       kind: "InterfaceDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...declaredAccessOf(children),
       methods,
       properties,
       ...(extendsList !== undefined ? { extends: extendsList } : {}),
@@ -1075,12 +1100,15 @@ export class ASTBuilder {
     let getter: Statement[] | undefined;
     let getterVarBlocks: VarBlock[] = [];
     let setterVarBlocks: VarBlock[] = [];
+    let getterAccess: DeclaredAccess | undefined;
+    let setterAccess: DeclaredAccess | undefined;
     const getterNode = getFirstNode(children.propertyGetter);
     if (getterNode) {
       const getterChildren = getterNode.children as CstChildren;
       const getterStmtList = getFirstNode(getterChildren.statementList);
       getter = this.extractStatementsFromList(getterStmtList);
       getterVarBlocks = this.accessorVarBlocks(getterChildren);
+      getterAccess = declaredAccessOf(getterChildren).access;
     }
 
     // SET block
@@ -1091,6 +1119,7 @@ export class ASTBuilder {
       const setterStmtList = getFirstNode(setterChildren.statementList);
       setter = this.extractStatementsFromList(setterStmtList);
       setterVarBlocks = this.accessorVarBlocks(setterChildren);
+      setterAccess = declaredAccessOf(setterChildren).access;
     }
 
     return {
@@ -1106,6 +1135,8 @@ export class ASTBuilder {
       ...(headerSemicolon !== undefined ? { headerSemicolon } : {}),
       ...(getter !== undefined ? { getter } : {}),
       ...(setter !== undefined ? { setter } : {}),
+      ...(getterAccess !== undefined ? { getterAccess } : {}),
+      ...(setterAccess !== undefined ? { setterAccess } : {}),
       ...(getterVarBlocks.length > 0 ? { getterVarBlocks } : {}),
       ...(setterVarBlocks.length > 0 ? { setterVarBlocks } : {}),
     };
@@ -1169,6 +1200,7 @@ export class ASTBuilder {
       kind: "TypeDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...declaredAccessOf(children),
       definition,
       ...(defaultValue !== undefined ? { defaultValue } : {}),
       ...(colonlessStruct
@@ -4015,6 +4047,9 @@ export class ASTBuilder {
       kind: "StructInitializerExpression",
       sourceSpan: nodeToSourceSpan(node),
       elements,
+      ...(children.structElementInitializer === undefined
+        ? { emptyParens: true as const }
+        : {}),
     };
   }
 

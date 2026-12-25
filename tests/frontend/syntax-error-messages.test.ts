@@ -168,7 +168,7 @@ describe("an access specifier for a name", () => {
     ["INTERFACE Public END_INTERFACE", "PUBLIC", "INTERFACE"],
   ])("%s", (source, word, keyword) => {
     expect(hints(source)[0]).toBe(
-      `\`${word}\` is a keyword of IEC 61131-3 and cannot be the name declared by ${keyword}; rename it. An access specifier is not supported here.`,
+      `\`${word}\` is a keyword of IEC 61131-3 and cannot be the name declared by ${keyword}; rename it.`,
     );
   });
 

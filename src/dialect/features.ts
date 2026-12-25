@@ -221,8 +221,8 @@ export const FEATURES = Object.freeze(
       constructs: ["Trailing comma in a call argument list"],
     },
     empty_init_parens: {
-      docs: "empty init parentheses on an FB instance, `fb : FB_A()`",
-      summary: "empty init parentheses on an FB instance, fb : FB_A()",
+      docs: "empty init parentheses on an FB instance, `fb : FB_A()`, and an empty initial value of an FB instance or a STRUCT, `fb : FB_A := ()`",
+      summary: "empty init parentheses, fb : FB_A() and fb : FB_A := ()",
       constructs: ["Empty init parentheses"],
     },
     empty_array_literals: {
@@ -367,10 +367,12 @@ export const FEATURES = Object.freeze(
       constructs: ["An ARRAY as the element type of an ARRAY"],
     },
     void_call_results: {
-      docs: "a METHOD without a result used as a value, `x := fb.M()`: the value is its first `VAR_OUTPUT`; one without a `VAR_OUTPUT`, an ACTION and a FUNCTION without a result have none",
+      docs: "a METHOD or FUNCTION without a result used as a value, `x := fb.M()`: the value is its first `VAR_OUTPUT`; one without a `VAR_OUTPUT` and an ACTION have none",
       summary:
-        "using the call of a METHOD without a result as a value, its first VAR_OUTPUT",
-      constructs: ["A value-less METHOD call used as an expression"],
+        "using the call of a METHOD or FUNCTION without a result as a value, its first VAR_OUTPUT",
+      constructs: [
+        "A value-less METHOD or FUNCTION call used as an expression",
+      ],
     },
     action_arguments: {
       docs: "arguments on an ACTION call, binding its owner block inputs and outputs",
@@ -682,6 +684,17 @@ export const FEATURES = Object.freeze(
       docs: "`TO_TIME(p)`, `TO_LTIME(p)`, `TO_DT(p)` and the other conversions to a duration or a date convert the address a POINTER TO holds, with a warning; without it they are refused",
       summary: "TO_TIME, TO_DT ... of a pointer's address",
       constructs: ["address converted to a duration or a date"],
+    },
+    accessor_access_specifiers: {
+      docs: "an access specifier on one accessor of a `PROPERTY`, `SET PROTECTED`, which replaces the `PROPERTY`'s for it ([below](#access-specifiers-of-get-and-set))",
+      summary: "an access specifier on GET or SET of a PROPERTY",
+      constructs: ["Access specifier of GET", "Access specifier of SET"],
+    },
+    pou_access_specifiers: {
+      docs: "`PUBLIC`, `PRIVATE` and `PROTECTED` after `PROGRAM`, `FUNCTION`, `FUNCTION_BLOCK`, `INTERFACE` and `TYPE`, read without effect; `INTERNAL` there is IEC 61131-3's own (6.9.2) and needs no feature",
+      summary:
+        "PUBLIC, PRIVATE and PROTECTED on a PROGRAM, FUNCTION, FUNCTION_BLOCK, INTERFACE or TYPE",
+      constructs: ["PUBLIC, PRIVATE or PROTECTED of a declaration"],
     },
   } as const satisfies Record<string, FeatureSpec>),
 );

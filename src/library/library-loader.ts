@@ -1186,6 +1186,22 @@ export function registerLibrarySymbols(
                 : {}),
             },
             visibility: p.visibility ?? ("PUBLIC" as const),
+            ...(p.getVisibility !== undefined
+              ? {
+                  getterAccess: {
+                    specifier: p.getVisibility,
+                    span: createDefaultSourceSpan(),
+                  },
+                }
+              : {}),
+            ...(p.setVisibility !== undefined
+              ? {
+                  setterAccess: {
+                    specifier: p.setVisibility,
+                    span: createDefaultSourceSpan(),
+                  },
+                }
+              : {}),
             ...(p.get === true ? { getter: [] } : {}),
             ...(p.set === true ? { setter: [] } : {}),
             ...(p.isFinal === true ? { isFinal: true as const } : {}),

@@ -134,6 +134,8 @@ const EXPECTED_FEATURE_IDS = [
   "required_function_inputs",
   "constant_bit_access",
   "pointer_time_conversions",
+  "accessor_access_specifiers",
+  "pou_access_specifiers",
 ];
 
 const DEFAULT_FEATURE_IDS = [

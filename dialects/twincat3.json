@@ -116,7 +116,9 @@
     "no_ltime_timer_presets",
     "required_function_inputs",
     "constant_bit_access",
-    "pointer_time_conversions"
+    "pointer_time_conversions",
+    "accessor_access_specifiers",
+    "pou_access_specifiers"
   ],
   "semantics": {}
 }

@@ -263,6 +263,8 @@ export interface ActionDeclaration extends ASTNode {
 export interface ProgramDeclaration extends ASTNode {
   kind: "ProgramDeclaration";
   name: string;
+  /** The access specifier after the keyword (`FUNCTION INTERNAL F`). */
+  access?: DeclaredAccess;
   /** Span of a `;` after the header; needs feature pou_header_semicolon. */
   headerSemicolon?: SourceSpan;
   varBlocks: VarBlock[];
@@ -279,6 +281,8 @@ export interface ProgramDeclaration extends ASTNode {
 export interface FunctionDeclaration extends ASTNode {
   kind: "FunctionDeclaration";
   name: string;
+  /** The access specifier after the keyword (`FUNCTION INTERNAL F`). */
+  access?: DeclaredAccess;
   /** Span of a `;` after the header; needs feature pou_header_semicolon. */
   headerSemicolon?: SourceSpan;
   /** Absent for a FUNCTION without a result. */
@@ -297,6 +301,8 @@ export interface FunctionDeclaration extends ASTNode {
 export interface FunctionBlockDeclaration extends ASTNode {
   kind: "FunctionBlockDeclaration";
   name: string;
+  /** The access specifier after the keyword (`FUNCTION INTERNAL F`). */
+  access?: DeclaredAccess;
   /** Span of a `;` after the header; needs feature pou_header_semicolon. */
   headerSemicolon?: SourceSpan;
   isAbstract: boolean;
@@ -375,6 +381,8 @@ export interface MethodDeclaration extends ASTNode {
 export interface InterfaceDeclaration extends ASTNode {
   kind: "InterfaceDeclaration";
   name: string;
+  /** The access specifier after the keyword (`FUNCTION INTERNAL F`). */
+  access?: DeclaredAccess;
   extends?: string[];
   /** As for a FUNCTION_BLOCK. */
   circularExtends?: string;
@@ -407,6 +415,10 @@ export interface PropertyDeclaration extends ASTNode {
   headerSemicolon?: SourceSpan;
   getter?: Statement[];
   setter?: Statement[];
+  /** GET's own access specifier, which replaces the PROPERTY's. */
+  getterAccess?: DeclaredAccess;
+  /** SET's own access specifier, which replaces the PROPERTY's. */
+  setterAccess?: DeclaredAccess;
   /** The declaration part of GET, when it declares anything; lowered to `getterMethod`. */
   getterVarBlocks?: VarBlock[];
   /** The declaration part of SET, when it declares anything; lowered to `setterMethod`. */
@@ -489,6 +501,12 @@ export interface VarBlock extends ASTNode {
 
 /** A variable access specifier of a VAR section. */
 export type VarAccess = "PUBLIC" | "PRIVATE" | "PROTECTED" | "INTERNAL";
+
+/** An access specifier and where it is written. */
+export interface DeclaredAccess {
+  specifier: VarAccess;
+  span: SourceSpan;
+}
 
 /**
  * Single variable declaration
@@ -583,6 +601,8 @@ export interface VarDeclaration extends ASTNode {
 export interface TypeDeclaration extends ASTNode {
   kind: "TypeDeclaration";
   name: string;
+  /** The access specifier after the keyword (`FUNCTION INTERNAL F`). */
+  access?: DeclaredAccess;
   definition: TypeDefinition;
   /**
    * Default value attached to the type itself
@@ -1253,6 +1273,8 @@ export interface UnaryExpression extends TypedNode {
  */
 export interface FunctionCallExpression extends TypedNode {
   kind: "FunctionCallExpression";
+  /** A FUNCTION without a result used as a value: its first VAR_OUTPUT (feature void_call_results). */
+  firstOutputResult?: true;
   /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type. */
   boundAs?: string;
   functionName: string;
@@ -1742,6 +1764,8 @@ export interface StructElementInitializer extends ASTNode {
 export interface StructInitializerExpression extends TypedNode {
   kind: "StructInitializerExpression";
   elements: StructElementInitializer[];
+  /** Written `()`; needs feature empty_init_parens. */
+  emptyParens?: true;
   /** The value of a constant in place of its name: a member it leaves out has its own type's default. */
   whole?: true;
 }
