@@ -177,6 +177,7 @@ import {
   type AccessType,
   evalIntConst,
   implicitEnumBaseName,
+  reachedOnlyQualified,
 } from "./type-utils.js";
 import {
   type GlobalItem,
@@ -5737,7 +5738,11 @@ export class TypeChecker {
       value.kind === "VariableExpression" && !this.hasMemberAccess(value)
         ? this.headSymbol(value, scope)
         : undefined;
-    if (sym?.kind === "enumValue") return sym.enumType.toUpperCase();
+    if (sym?.kind === "enumValue") {
+      const meant =
+        value.kind === "VariableExpression" ? value.defaultEnumType : undefined;
+      return (meant ?? sym.enumType).toUpperCase();
+    }
     const valueOf =
       sym !== undefined && value.kind === "VariableExpression"
         ? this.enumValueType(value, sym)
@@ -8918,7 +8923,8 @@ export class TypeChecker {
     }
     // Inside a property, its own name is the value it returns or receives.
     if (expr.name.toUpperCase() === this.currentPropertyName) return undefined;
-    if (expr.enumType !== undefined) return enumNamed(expr.enumType);
+    const settled = expr.enumType ?? expr.defaultEnumType;
+    if (settled !== undefined) return enumNamed(settled);
     const owners = (this.ast?.types ?? []).filter(
       (t) =>
         t.definition.kind === "EnumDefinition" &&
@@ -29009,15 +29015,15 @@ export class TypeChecker {
       if (sym.resolvedType?.typeKind === "enum") {
         const type = sym.resolvedType as EnumType;
         if (
-          (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly ===
-            true ||
+          reachedOnlyQualified(sym.declaration) ||
           this.isQualifiedOnlyEnumType(type.name)
         ) {
           return;
         }
         if (
           (this.symbolTables.globalScope.definedByLibrary(type.name) ||
-            this.isLibraryValueName(upper)) &&
+            this.isLibraryValueName(upper) ||
+            value.defaultEnumType !== undefined) &&
           type.values.some((v) => v.toUpperCase() === upper)
         ) {
           value.enumType = type.name;
@@ -29108,7 +29114,7 @@ export class TypeChecker {
         return undefined;
       }
       const sym = this.headSymbol(e, scope);
-      if (sym?.kind === "enumValue") return sym.enumType;
+      if (sym?.kind === "enumValue") return e.defaultEnumType ?? sym.enumType;
       // A PROPERTY's value in its accessor, and one of the block or a base
       if (e.name.toUpperCase() === this.currentPropertyName) {
         return valueName(this.currentPropertyType);
@@ -29558,8 +29564,7 @@ export class TypeChecker {
         const type = sym.resolvedType as EnumType;
         if (
           !qualified &&
-          ((sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly ===
-            true ||
+          (reachedOnlyQualified(sym.declaration) ||
             this.isQualifiedOnlyEnumType(type.name))
         ) {
           return false;
@@ -29586,7 +29591,7 @@ export class TypeChecker {
     const local = typeNamed(this.ast, upper);
     if (local?.qualifiedOnly === true) return true;
     const sym = this.symbolTables.lookupType(upper);
-    if (sym?.declaration?.qualifiedOnly === true) {
+    if (reachedOnlyQualified(sym?.declaration)) {
       return true;
     }
     let current = upper;
@@ -29604,7 +29609,7 @@ export class TypeChecker {
       const nextLocal = typeNamed(this.ast, next);
       if (nextLocal?.qualifiedOnly === true) return true;
       const nextSym = this.symbolTables.lookupType(next);
-      if (nextSym?.declaration?.qualifiedOnly === true) {
+      if (reachedOnlyQualified(nextSym?.declaration)) {
         return true;
       }
       current = next;

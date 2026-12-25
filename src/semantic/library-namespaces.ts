@@ -189,6 +189,8 @@ export interface LibraryNamespaceOptions {
    * (see clash-renames.ts). Without it such a name is refused.
    */
   clashRenames?: ClashRenames;
+  /** Declarations of the archives renamed beforehand, which `NS.X` still names. */
+  renamedBefore?: ClashRenames;
   /** Declarations renamed whatever else names them, by library (`hiddenDeclarationRenames`). */
   renamedAnyway?: ClashRenames;
   /** The program is compiled already, with these renames: a name takes only one of them, or one its archives hold. */
@@ -433,6 +435,12 @@ export function lowerLibraryNamespaces(
     if (from === undefined) return info;
     return [...namespaces.values()].find((n) => n.library === from) ?? info;
   };
+  /** The name the declaration `name` of `info` has since `renamedBefore`. */
+  const renamedIn = (info: NamespaceInfo, name: string): string =>
+    info.source !== true &&
+    options.renamedBefore?.get(info.library)?.has(name.toUpperCase()) === true
+      ? clashRenamedName(name, info.library)
+      : name;
   /** The bundled libraries whose declarations a user library's replace. */
   const overridable = new Set(
     archives
@@ -1052,13 +1060,15 @@ export function lowerLibraryNamespaces(
    */
   const resolve = (
     ns: string,
-    name: string,
+    declaredName: string,
     span: SourceSpan,
     locals: ReadonlySet<string>,
     expected: "type" | "call" | "value" = "value",
   ): string | undefined => {
     const nsUpper = ns.toUpperCase();
-    const info = declaringNamespace(nsUpper, name.toUpperCase());
+    const info = declaringNamespace(nsUpper, declaredName.toUpperCase());
+    const name =
+      info === undefined ? declaredName : renamedIn(info, declaredName);
     const ownDeclared = declaredForSpan(span);
     const takenHere = groupMode ? takenForSpan(span) : taken;
     if (
@@ -1070,7 +1080,7 @@ export function lowerLibraryNamespaces(
       return undefined;
     }
     const upper = name.toUpperCase();
-    const written = `${info.spelled}.${name}`;
+    const written = `${info.spelled}.${declaredName}`;
     if (!options.enabled && !throughList.has(span)) {
       report(
         options.featureMessage(
@@ -1712,7 +1722,7 @@ export function lowerLibraryNamespaces(
             const info = namespaces.get(ns.toUpperCase())!;
             // A refused call stays qualified: no check of it follows
             if (
-              !info.functions.has(called.toUpperCase()) &&
+              !info.functions.has(renamedIn(info, called).toUpperCase()) &&
               !standsForStandard(info, called.toUpperCase())
             ) {
               if (options.enabled) {

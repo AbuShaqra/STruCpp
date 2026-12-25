@@ -281,6 +281,11 @@ END_PROGRAM`;
         path.resolve(__dirname, "../../libs/iec-standard-fb.stlib"),
       );
       expect(run(user, ["E"], { libraries: [bundled] })).toBe("1");
+      // Through a pointer to the bundled block itself
+      const through = (BASE.slice(BASE.indexOf("FUNCTION Drop")) + USER)
+        .replace("EXTENDS FB_B", "EXTENDS TON")
+        .replaceAll("POINTER TO FB_B", "POINTER TO TON");
+      expect(run(through, ["E"], { libraries: [bundled] })).toBe("3");
     }, 120000);
 
     it("with the base in a compiled library", () => {

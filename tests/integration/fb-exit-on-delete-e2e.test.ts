@@ -337,14 +337,14 @@ PROGRAM Main gp := __NEW(FB_); __DELETE(gp); IF gp <> 0 THEN T(-5); END_IF END_P
     );
   });
 
-  it("makes no call an archive does not record", () => {
+  it("runs the program's own over blocks whose archive records none", () => {
     const l1 = library("L1", L1, OFF);
     expect(
       trace("unrecorded", USER, {
         features: FEATURES,
         libraries: [l1, library("L2", L2, OFF, [l1])],
       }),
-    ).toBe(NO_CALLS);
+    ).toBe(`60 ${NO_CALLS}`);
   });
 
   it("runs at a __DELETE in a test file", () => {

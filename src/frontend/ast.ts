@@ -624,6 +624,8 @@ export interface TypeDeclaration extends ASTNode {
   extendsKeywordSpan?: SourceSpan;
   /** Set by `{attribute 'qualified_only'}`: an enumeration's members are reached only qualified. */
   qualifiedOnly?: true;
+  /** With `qualifiedOnly`, on a library's enumeration: an expected type still reaches the bare members. */
+  valuesByType?: true;
   /** Set by `{attribute 'strict'}`: an enumeration takes its own values only and no arithmetic. */
   strictEnum?: true;
   /** Set by `{attribute 'enable_dynamic_creation'}`: `__NEW` may create it. */
@@ -1067,6 +1069,8 @@ export interface ForStatement extends ASTNode {
   /** Set by the type checker: the type the variable and the end are compared in (feature same_width_comparison). */
   compareAs?: string;
   controlVariable: string;
+  /** The global variable list `controlVariable`, already its internal name, is of. */
+  globalList?: string;
   start: Expression;
   end: Expression;
   step?: Expression;
@@ -1593,6 +1597,8 @@ export interface VariableExpression extends TypedNode {
   namedBitWidth?: number;
   /** Set by the analyzer when a bare member of several enumerations is settled by the enum type it initialises or is assigned to: that enum's name. */
   enumType?: string;
+  /** The enumeration a bare value means where no expected type settles it, by its emitted name; see settleValuesBesideInternal. */
+  defaultEnumType?: string;
   /** Set by the type checker on `s[i]`, a character of a STRING or WSTRING. */
   stringElement?: true;
   /** Set by the analyzer on the operand of `SIZEOF(T)` / `XSIZEOF(T)` when it names a type, not a value in scope. */

@@ -1045,6 +1045,7 @@ export function registerLibrarySymbols(
       sourceSpan: createDefaultSourceSpan(),
       name: t.name,
       ...(t.qualifiedOnly === true ? { qualifiedOnly: true as const } : {}),
+      ...(t.valuesByType === true ? { valuesByType: true as const } : {}),
       ...(t.strict === true ? { strictEnum: true as const } : {}),
       // A struct with exported fields gets a REAL StructDefinition, not the
       // self-referential alias the other kinds fall back to.

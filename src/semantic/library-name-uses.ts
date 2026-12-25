@@ -14,6 +14,7 @@ import type {
   ASTNode,
   CompilationUnit,
   EnumDefinition,
+  ForStatement,
   FunctionBlockDeclaration,
   FunctionCallExpression,
   MethodCallExpression,
@@ -57,6 +58,9 @@ export interface SourceNames {
   types: ReadonlySet<string>;
 }
 
+/** A node that starts a path at a name written in it. */
+type PathNode = VariableExpression | FunctionCallExpression | ForStatement;
+
 /**
  * Collects each use of a library's name a rule has a message for, once per name per scope.
  * `scope` keys the POU (or test block) a use is in.
@@ -74,7 +78,22 @@ export class UseCollector {
     private readonly locate?: NameLocator,
     /** Upper-cased sibling library namespaces of a group compile. */
     private readonly siblingNamespaces: ReadonlySet<string> = new Set(),
+    /** Given each plain name `X` read as a value that nothing nearer declares. */
+    private readonly plainValue?: (v: VariableExpression) => void,
+    /** Given each node whose path starts at a name nothing nearer declares. */
+    private readonly pathHead?: (node: PathNode, head: string) => void,
   ) {}
+
+  private atHead(
+    node: PathNode,
+    head: string,
+    locals: ReadonlySet<string>,
+  ): void {
+    const upper = head.toUpperCase();
+    if (!this.declared.all.has(upper) && !locals.has(upper)) {
+      this.pathHead?.(node, head);
+    }
+  }
 
   /** Record `written` used bare at `span` in `scope`, `locals` hiding it. */
   use(
@@ -191,6 +210,12 @@ export class UseCollector {
             locals,
             parts.length > 1 ? "path" : "call",
           );
+          this.atHead(call, parts[0]!, locals);
+          break;
+        }
+        case "ForStatement": {
+          const loop = n as ForStatement;
+          this.atHead(loop, loop.controlVariable, locals);
           break;
         }
         case "VariableExpression": {
@@ -214,6 +239,22 @@ export class UseCollector {
             locals,
             v.fieldAccess.length > 0 ? "path" : "value",
           );
+          if (
+            this.plainValue !== undefined &&
+            v.fieldAccess.length === 0 &&
+            v.subscripts.length === 0 &&
+            (v.accessChain?.length ?? 0) === 0 &&
+            !v.isDereference &&
+            v.enumType === undefined &&
+            v.libraryQualified === undefined &&
+            !this.declared.all.has(v.name.toUpperCase()) &&
+            !locals.has(v.name.toUpperCase())
+          ) {
+            this.plainValue(v);
+          }
+          if (v.enumType === undefined && v.typedLiteral !== true) {
+            this.atHead(v, v.name, locals);
+          }
           break;
         }
         case "MethodCallExpression": {

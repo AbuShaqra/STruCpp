@@ -24,6 +24,7 @@ import type {
   VariableExpression,
   CompilationUnit,
   FunctionBlockDeclaration,
+  ForStatement,
   FunctionCallExpression,
   MethodDeclaration,
   PropertyDeclaration,
@@ -459,6 +460,11 @@ function collectReferencedNames(
       case "CallResultAccessExpression":
         addNamedBit(n as CallResultAccessExpression);
         break;
+      case "ForStatement": {
+        const upper = (n as ForStatement).controlVariable.toUpperCase();
+        if (!locals.reads.has(upper)) out.variables.add(upper);
+        break;
+      }
       case "TypeReference": {
         const tr = n as unknown as { name: string; elementTypeName?: string };
         out.types.add(tr.name.toUpperCase());

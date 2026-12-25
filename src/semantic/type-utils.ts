@@ -1126,6 +1126,14 @@ export function withLibraryEnumMembers(
   return merged;
 }
 
+/** Whether a bare value never means `declaration`'s, an enumeration, not even where its type is expected. */
+export function reachedOnlyQualified(declaration: object | undefined): boolean {
+  const type = declaration as
+    | { qualifiedOnly?: true; valuesByType?: true }
+    | undefined;
+  return type?.qualifiedOnly === true && type.valuesByType !== true;
+}
+
 /** An enumeration of a library, by its emitted name and the one it is declared under. */
 export interface LibraryEnumValues {
   name: string;

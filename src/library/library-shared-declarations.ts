@@ -182,6 +182,8 @@ export function planSharedDeclarationNames(
   elsewhere: NamedElsewhere = () => false,
   /** Names to give a C++ name of their own although one library declares them, by upper-cased library. */
   hidden: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  /** Of these, the names a bare use in another library does not mean. */
+  notBorrowed: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): SharedDeclarationPlan {
   const canonical = new Map<string, LibraryGroupLibrary>();
   for (const library of metadata.libraries) {
@@ -243,7 +245,11 @@ export function planSharedDeclarationNames(
     for (const [upper, declaration] of libraryDeclarations) {
       const all = declarationsByUpper.get(upper) ?? [];
       const libraries = new Set(all.map((d) => d.library.toUpperCase()));
-      if (libraries.size < 2 && hidden.get(libUpper)?.has(upper) !== true) {
+      if (
+        libraries.size < 2 &&
+        hidden.get(libUpper)?.has(upper) !== true &&
+        notBorrowed.get(libUpper)?.has(upper) !== true
+      ) {
         continue;
       }
       const base = `${upper}__${segment}`;
@@ -362,6 +368,9 @@ export function planSharedDeclarationNames(
       for (const [upper, plan] of byLibrary.get(declarer.name.toUpperCase()) ??
         []) {
         if (names.has(upper)) continue;
+        if (notBorrowed.get(declarer.name.toUpperCase())?.has(upper) === true) {
+          continue;
+        }
         if (elsewhere(upper, "other")) continue;
         if (own?.has(upper) === true) {
           // `VAR_GLOBAL fb1 : FB1` of another library's FB1: the type alone
