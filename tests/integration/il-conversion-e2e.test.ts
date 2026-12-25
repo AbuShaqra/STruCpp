@@ -68,6 +68,8 @@ interface Case {
   body: string;
   /** Variable → value after one cycle. */
   want: Record<string, number>;
+  /** Stores a BOOL in an INT on one path: an error under iec-3. */
+  storesBool?: true;
   /** The cycles run; 1 by default. */
   cycles?: number;
 }
@@ -185,6 +187,7 @@ const CASES: Case[] = [
     name: "a number carried past a label",
     vars: "a : INT := 5; b : INT;",
     body: "LD a\nGT 3\nJMPCN L\nLD a\nADD 1\nL:\nST b",
+    storesBool: true,
     want: { b: 6 },
   },
   {
@@ -322,12 +325,15 @@ describe.skipIf(!hasGpp)("values of IL bodies", () => {
   it.each(SETS)(
     "under %s",
     (name, options) => {
-      const result = compile(source(CASES), {
+      const cases = CASES.filter(
+        (c) => name !== "iec-3" || c.storesBool !== true,
+      );
+      const result = compile(source(cases), {
         headerFileName: "generated.hpp",
         ...options,
       });
       expect(result.errors).toEqual([]);
-      const runs = CASES.map((c, i) => {
+      const runs = cases.map((c, i) => {
         const shown = Object.keys(c.want)
           .map((v) => `std::cout << " " << +p.${v.toUpperCase()}.get();`)
           .join(" ");
@@ -343,13 +349,24 @@ describe.skipIf(!hasGpp)("values of IL bodies", () => {
       });
       const lines = out.split("\n");
       expect(
-        CASES.map((c, i) => `${c.name}: ${(lines[i] ?? "").trim()}`),
+        cases.map((c, i) => `${c.name}: ${(lines[i] ?? "").trim()}`),
       ).toEqual(
-        CASES.map((c) => `${c.name}: ${Object.values(c.want).join(" ")}`),
+        cases.map((c) => `${c.name}: ${Object.values(c.want).join(" ")}`),
       );
     },
     120_000,
   );
+});
+
+describe("IL that stores a BOOL in an INT on one path", () => {
+  it("is refused under iec-3", () => {
+    const { errors } = compile(source(CASES.filter((c) => c.storesBool)), {
+      dialect: "iec-3",
+    });
+    expect(errors.map((e) => e.message)).toEqual([
+      "Implicit conversion from BOOL to INT; convert it with BOOL_TO_INT",
+    ]);
+  });
 });
 
 describe("IL that is refused", () => {

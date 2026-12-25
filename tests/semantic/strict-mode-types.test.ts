@@ -197,6 +197,8 @@ END_PROGRAM
 });
 
 describe("strict mode: row c, BOOL <-> numbers", () => {
+  const stored = (type: string, line = 6): string =>
+    `${line}: Implicit conversion from BOOL to ${type}; convert it with BOOL_TO_${type}`;
   it("rejects both directions", () => {
     pin(
       prog(DECLS, "b := i;"),
@@ -204,15 +206,30 @@ describe("strict mode: row c, BOOL <-> numbers", () => {
       [nar("INT", "BOOL")],
       [`6: ${conv("INT", "BOOL")}`],
     );
-    pin(prog(DECLS, "i := b;"), [], [], [`6: ${conv("BOOL", "INT")}`]);
-    pin(prog(DECLS, "r := b;"), [], [], [`6: ${conv("BOOL", "REAL")}`]);
+    pin(
+      prog(DECLS, "i := b;"),
+      [],
+      [stored("INT")],
+      [`6: ${conv("BOOL", "INT")}`],
+    );
+    pin(
+      prog(DECLS, "r := b;"),
+      [],
+      [stored("REAL")],
+      [`6: ${conv("BOOL", "REAL")}`],
+    );
     pin(
       prog(DECLS, "b := r;"),
       [],
       [nar("REAL", "BOOL")],
       [`6: ${conv("REAL", "BOOL")}`],
     );
-    pin(prog(DECLS, "i := TRUE;"), [], [], [`6: ${conv("BOOL", "INT")}`]);
+    pin(
+      prog(DECLS, "i := TRUE;"),
+      [],
+      [stored("INT")],
+      [`6: ${conv("BOOL", "INT")}`],
+    );
   });
   it("accepts the literals 0 and 1 for a BOOL, as matiec does", () => {
     pin(prog(DECLS, "b := 1;"), [], [], []);
@@ -255,6 +272,7 @@ END_PROGRAM
       src,
       [],
       [
+        stored("INT", 11),
         "13: The number 2 stored in a BOOL is TRUE, as every number but 0 is; write TRUE or FALSE",
       ],
       [`11: ${conv("BOOL", "INT")}`, `13: ${conv("INT", "BOOL")}`],
