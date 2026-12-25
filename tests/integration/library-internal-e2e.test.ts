@@ -42,11 +42,12 @@ interface Built {
 const reloaded = (archive: StlibArchive): StlibArchive =>
   loadStlibArchive(JSON.parse(JSON.stringify(archive)));
 
-const alone = (sources: string[], options: Options): Built => {
+/** `prefix` goes before the library's name in the name of its file, and so of its global list. */
+const alone = (sources: string[], options: Options, prefix = ""): Built => {
   const built: Built = { archives: [], errors: [], warnings: [] };
   sources.forEach((source, i) => {
     const name = `L${"ABC"[i]!}`;
-    const r = compileStlib([{ source, fileName: `${name}.st` }], {
+    const r = compileStlib([{ source, fileName: `${prefix}${name}.st` }], {
       name,
       version: "1.0.0",
       namespace: name.toLowerCase(),
@@ -61,18 +62,18 @@ const alone = (sources: string[], options: Options): Built => {
   return built;
 };
 
-const group = (sources: string[], options: Options): Built => {
+const group = (sources: string[], options: Options, prefix = ""): Built => {
   const name = (i: number): string => `L${"ABC"[i]!}`;
   const r = compileLibraries(
     {
       libraries: sources.map((_, i) => ({
         name: name(i),
-        files: [`${name(i)}.st`],
+        files: [`${prefix}${name(i)}.st`],
       })),
     },
     sources.map((source, i) => ({
       library: name(i),
-      fileName: `${name(i)}.st`,
+      fileName: `${prefix}${name(i)}.st`,
       source,
     })),
     { ...options },
@@ -879,6 +880,47 @@ ${name} := arr[1] * 1000 + st.f * 10 + tmr.q + tmr.M(k := 3) * 10 + UPPER_BOUND(
       expect(errors.join()).toContain("needs the feature");
     });
 
+    it("reads values through a library's own alias of another library's enumeration", () => {
+      const built = build(
+        [
+          "TYPE E_T : (red := 3, blue := 4) INT; END_TYPE " +
+            F("F_LA", "F_LA := E_T.blue;"),
+          "TYPE E_2 : E_T; END_TYPE " + F("F_LB", "F_LB := E_2.blue;"),
+          "TYPE E_3 : E_2; END_TYPE " +
+            F(
+              "F_LC",
+              "VAR CONSTANT c : INT := E_3.blue; END_VAR VAR k : INT := E_2.blue; m : INT := E_3#red; " +
+                "a : ARRAY[0..E_3.blue] OF INT; b : ARRAY[0..E_2#red] OF INT; d : ARRAY[0..c] OF INT; END_VAR " +
+                "F_LC := k + m * 10 + UPPER_BOUND(a, 1) * 100 + UPPER_BOUND(b, 1) * 1000 + UPPER_BOUND(d, 1) * 5000;",
+            ),
+        ],
+        TWINCAT_PROFILE,
+      );
+      expect(built.errors).toEqual([]);
+      if (hasGpp) expect(run(built)).toBe("4 23434");
+    }, 120000);
+
+    it("reaches a list through its library past a local of the list's name", () => {
+      const built = build(
+        [
+          F("F_LA", "F_LA := 1;"),
+          "FUNCTION_BLOCK FB_T VAR_INPUT i : INT; END_VAR VAR_OUTPUT q : INT; END_VAR q := q + i; END_FUNCTION_BLOCK " +
+            "VAR_GLOBAL red : INT := 10; f : FB_T; ar : ARRAY[0..2] OF INT; END_VAR VAR_GLOBAL CONSTANT cst : INT := 4; END_VAR " +
+            F("F_LB", "F_LB := red;"),
+          F(
+            "F_LC",
+            "VAR GVL_LB : ARRAY[0..2] OF INT; red : INT := 1; x : ARRAY[0..LB.GVL_LB.cst] OF INT; END_VAR " +
+              "LB.GVL_LB.f(i := 5); LB.GVL_LB.ar[1] := 7; LB.GVL_LB.red := LB.GVL_LB.red + 1; " +
+              "F_LC := LB.GVL_LB.red + GVL_LB[0] + red + LB.GVL_LB.f.q * 100 + LB.GVL_LB.ar[1] * 1000 + UPPER_BOUND(x, 1) * 5000;",
+          ),
+        ],
+        TWINCAT_PROFILE,
+        "GVL_",
+      );
+      expect(built.errors).toEqual([]);
+      if (hasGpp) expect(run(built)).toBe("1 27512");
+    }, 120000);
+
     it("takes no bound from an alias that two libraries declare apart", () => {
       const E = (n: number): string =>
         `TYPE E_S : (red := ${n}, blue := ${n * 2}) INT; END_TYPE TYPE E_AL : E_S; END_TYPE `;
@@ -933,3 +975,91 @@ ${name} := arr[1] * 1000 + st.f * 10 + tmr.q + tmr.M(k := 3) * 10 + UPPER_BOUND(
     });
   },
 );
+
+describe("a group with a global of its own beside a loaded library's of the name", () => {
+  let tempDir: string;
+  beforeAll(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-two-globals-"));
+  });
+  afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  const LOADED =
+    "VAR_GLOBAL red : INT := 10; END_VAR FUNCTION F_LB : INT red := red + 1; F_LB := red; END_FUNCTION";
+  const OWN =
+    "VAR_GLOBAL red : INT := 100; END_VAR FUNCTION F_LD : INT red := red + 1; F_LD := red; END_FUNCTION";
+  const beside = (a: string, c: string): Built => {
+    const sources = { LA: a, LC: c, LD: OWN };
+    const loaded = compileStlib([{ source: LOADED, fileName: "LB.st" }], {
+      name: "LB",
+      version: "1.0.0",
+      namespace: "lb",
+      stNamespace: "LB",
+      ...TWINCAT_PROFILE,
+    });
+    expect(loaded.errors).toEqual([]);
+    const b = reloaded(loaded.archive);
+    const r = compileLibraries(
+      {
+        libraries: Object.keys(sources).map((name) => ({
+          name,
+          files: [`${name}.st`],
+        })),
+      },
+      Object.entries(sources).map(([library, source]) => ({
+        library,
+        fileName: `${library}.st`,
+        source,
+      })),
+      { ...TWINCAT_PROFILE, dependencies: [b] },
+    );
+    return {
+      archives: [b, ...r.archives.map(reloaded)],
+      errors: r.errors.map((e) => e.message),
+      warnings: [],
+    };
+  };
+
+  it.each([
+    ["an open value", "", "E_C.red"],
+    ["an INTERNAL value", " INTERNAL", "red"],
+  ])(
+    "tells both apart by their libraries, beside %s",
+    (_, access, value) => {
+      const built = beside(
+        "FUNCTION F_LA : INT LD.red := LD.red + 1; F_LA := LB.red + LD.red; END_FUNCTION",
+        `TYPE${access} E_C : (red := 3, blue := 4) INT; END_TYPE FUNCTION F_LC : INT LB.red := LB.red + 1; LD.red := LD.red + 1; F_LC := ${value} + LB.red + LD.red; END_FUNCTION`,
+      );
+      expect(built.errors).toEqual([]);
+      if (!hasGpp) return;
+      const r = compile(
+        "PROGRAM MAIN VAR a, b, c, d : INT; END_VAR a := F_LA(); b := F_LB(); c := F_LC(); d := F_LD(); END_PROGRAM",
+        {
+          headerFileName: "generated.hpp",
+          libraries: built.archives,
+          ...TWINCAT_PROFILE,
+        },
+      );
+      expect(r.errors.map((e) => e.message)).toEqual([]);
+      expect(
+        compileAndRunStandalone({
+          tempDir,
+          pchPath: createPCH(tempDir),
+          headerCode: r.headerCode,
+          cppCode: r.cppCode,
+          mainCode: `#include <iostream>
+int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.A.get() << " " << +m.B.get() << " " << +m.C.get() << " " << +m.D.get(); }`,
+          testName: `two${access.trim()}`,
+        }).trim(),
+      ).toBe("111 11 117 103");
+    },
+    120000,
+  );
+
+  it("refuses a bare name that may be either", () => {
+    const { errors } = beside(
+      "FUNCTION F_LA : INT F_LA := red; END_FUNCTION",
+      "TYPE E_C : (red := 3, blue := 4) INT; END_TYPE FUNCTION F_LC : INT F_LC := 1; END_FUNCTION",
+    );
+    expect(errors.join()).toContain("red");
+  });
+});

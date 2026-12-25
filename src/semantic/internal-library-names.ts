@@ -441,21 +441,26 @@ export function globalsBehindOwnValues(
     if (
       globals.length === 0 ||
       having.length === 0 ||
-      units.some(({ unit }) => declares(unit, upper)) ||
-      // Which of several a VAR_EXTERNAL names is not told
-      (globals.length > 1 && units.some(({ unit }) => isExternal(unit, upper)))
+      having.some(({ unit }) => declares(unit, upper))
     ) {
+      continue;
+    }
+    const isSeveral =
+      globals.length > 1 || units.some(({ unit }) => declares(unit, upper));
+    // Which of several a VAR_EXTERNAL names is not told
+    if (isSeveral && units.some(({ unit }) => isExternal(unit, upper))) {
       continue;
     }
     // Elsewhere in the group the name means the global, if nothing else open has it
     const isShared =
-      globals.length > 1 ||
+      isSeveral ||
       having.some(({ values }) => values.get(upper) === true) ||
       all.some((d) => d.kind === "enumeration value" && !d.internal);
     if (
       isShared &&
       units.some(
-        ({ unit, values }) => !values.has(upper) && mentions(unit, upper),
+        ({ unit, values }) =>
+          !values.has(upper) && !declares(unit, upper) && mentions(unit, upper),
       )
     ) {
       continue;
@@ -674,12 +679,6 @@ export function settleValuesBesideInternal(
         meant.set(upper, owner.enumeration);
       }
     }
-    /** The globals of other libraries that the library names bare, by their names now. */
-    const loadedOf = new Map(
-      [...loadedAs].filter(
-        ([upper]) => !owners.get(upper)?.some((o) => o.library === name),
-      ),
-    );
     if (
       meant.size === 0 &&
       globalOf.size === 0 &&
@@ -700,6 +699,14 @@ export function settleValuesBesideInternal(
           b.declarations.flatMap(namesInList).map((n) => n.toUpperCase()),
         ),
     );
+    /** The globals of other libraries that the library names bare, by their names now. */
+    const loadedOf = new Map(
+      [...loadedAs].filter(
+        ([upper]) =>
+          !ownGlobals.has(upper) &&
+          !owners.get(upper)?.some((o) => o.library === name),
+      ),
+    );
     const withoutGlobals = declaredNames({ ...others, globalVarBlocks: [] });
     const markGlobal = (
       node: PathNode,
@@ -707,9 +714,11 @@ export function settleValuesBesideInternal(
       /** A name now, or a variable of a list of the group. */
       global: GlobalOwner | string,
     ): void => {
+      // `LD.red` of the group is that list's already
+      if (node.kind !== "ForStatement" && node.ownList !== undefined) return;
       if (typeof global !== "string" && node.kind !== "ForStatement") {
         // As a name of the list's own declarations
-        node.ownList ??= global.list;
+        node.ownList = global.list;
       } else if (node.kind === "ForStatement") {
         node.controlVariable =
           typeof global === "string" ? global : global.name;

@@ -653,6 +653,8 @@ class BoundResolver {
   private readonly cyclicKeys = new Set<string>();
   /** Bare library enum member values; null when ambiguous or unknown. */
   private readonly libraryEnum: ReadonlyMap<string, LibraryEnumValue | null>;
+  /** The unit's aliases of a TYPE it does not declare -> that TYPE, upper case. */
+  private readonly libraryAliases = new Map<string, string>();
   /** The enumerations a library's constants are of. */
   private readonly libraryEnumerations: ReadonlySet<string>;
   /** The member names of the enumeration whose value is being evaluated. */
@@ -768,7 +770,13 @@ class BoundResolver {
       ) {
         seen.add(def.name.toUpperCase());
         const base = typeNamed(ast, def.name.toUpperCase());
-        if (base === undefined) break;
+        if (base === undefined) {
+          this.libraryAliases.set(
+            type.name.toUpperCase(),
+            def.name.toUpperCase(),
+          );
+          break;
+        }
         def = base.definition;
       }
       if (seen.size === 0 || def.kind !== "EnumDefinition") continue;
@@ -1695,7 +1703,8 @@ class BoundResolver {
     ) {
       return undefined;
     }
-    return this.libraryEnum.get(`${head}.${v.fieldAccess[0]!.toUpperCase()}`);
+    const type = this.libraryAliases.get(head) ?? head;
+    return this.libraryEnum.get(`${type}.${v.fieldAccess[0]!.toUpperCase()}`);
   }
 
   /** The value of `v` where it is a name its own list declares; undefined for any other. */
