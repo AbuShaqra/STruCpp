@@ -9292,20 +9292,25 @@ export class TypeChecker {
             step.name,
             this.ast,
           );
-          // A pointer member (`h.ps^`): the non-elementary target of its type
-          fieldPointee =
-            fieldDecl !== undefined &&
-            (fieldDecl.type.referenceKind === "pointer_to" ||
-              fieldDecl.type.referenceKind === "ref_to") &&
-            (fieldDecl.type.referenceChain?.length ?? 1) === 1 &&
-            fieldDecl.type.arrayDimensions === undefined &&
-            this.elementaryTypes[this.aliasBase(fieldDecl.type.name)] ===
-              undefined
-              ? this.aliasBase(fieldDecl.type.name)
-              : undefined;
           const fieldType =
             this.resolveFieldTypeAnywhere(currentTypeName, step.name) ??
             this.numericPropertyType(currentTypeName, step.name);
+          // A library block's PROPERTY has a field's type here, without its levels
+          const memberType =
+            fieldDecl?.type ??
+            (fieldType !== undefined
+              ? this.fbPropertyType(this.aliasBase(currentTypeName), step.name)
+              : undefined);
+          // A pointer member (`h.ps^`): the non-elementary target of its type
+          fieldPointee =
+            memberType !== undefined &&
+            (memberType.referenceKind === "pointer_to" ||
+              memberType.referenceKind === "ref_to") &&
+            (memberType.referenceChain?.length ?? 1) === 1 &&
+            memberType.arrayDimensions === undefined &&
+            this.elementaryTypes[this.aliasBase(memberType.name)] === undefined
+              ? this.aliasBase(memberType.name)
+              : undefined;
           const propType =
             fieldType === undefined
               ? this.fbPropertyType(this.aliasBase(currentTypeName), step.name)
@@ -9319,6 +9324,14 @@ export class TypeChecker {
               false,
               false,
               { index, scope },
+            );
+          } else {
+            this.refuseHiddenProperty(
+              this.aliasBase(currentTypeName),
+              step.name,
+              expr,
+              this.currentFBName,
+              index === expr.accessChain.length - 1,
             );
           }
           this.refuseMissingAccessor(
