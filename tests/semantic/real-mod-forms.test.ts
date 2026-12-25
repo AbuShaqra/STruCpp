@@ -247,6 +247,57 @@ END_PROGRAM
       ).toEqual([del("an ARRAY")]);
     });
 
+    it(`takes THIS and a pointer THIS was stored in, not THIS^ (${label})`, () => {
+      const inMethod = (line: string): string[] =>
+        errors(
+          `{attribute 'enable_dynamic_creation'}
+FUNCTION_BLOCK FB
+VAR n : INT; q : POINTER TO FB; END_VAR
+METHOD Dispose : BOOL
+VAR p : POINTER TO FB; END_VAR
+${line}
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR p : POINTER TO FB; END_VAR
+p := __NEW(FB);
+IF p <> 0 THEN p^.Dispose(); END_IF;
+END_PROGRAM
+`,
+          options,
+        );
+      expect(inMethod("__DELETE(THIS);")).toEqual([]);
+      expect(inMethod("__DELETE((THIS));")).toEqual([]);
+      expect(inMethod("__DELETE(THIS^);")).toEqual([
+        del(`the instance THIS^; write p := THIS; __DELETE(p) with a local p`),
+      ]);
+      expect(inMethod("__DELETE(THIS^.n);")).toEqual([del("INT")]);
+      expect(inMethod("__DELETE(THIS^.q);")).toEqual([]);
+      expect(inMethod("p := THIS; __DELETE(p);")).toEqual([]);
+    });
+
+    it(`refuses THIS outside a block once (${label})`, () => {
+      expect(errors(src("x : INT;", "__DELETE(THIS);"), options)).toEqual([
+        "THIS exists only in a FUNCTION_BLOCK, which has instances",
+      ]);
+    });
+
+    it(`stores the ENO of a block behind a pointer before its body (${label})`, () => {
+      const { cppCode } = compile(
+        `FUNCTION_BLOCK FB VAR n : INT; END_VAR n := 1; END_FUNCTION_BLOCK
+PROGRAM Main VAR p : POINTER TO FB; b : BOOL; END_VAR p := __NEW(FB); p^(); p^(EN := b); END_PROGRAM`,
+        options,
+      );
+      const lines = cppCode.split("\n").filter((l) => /iec_deref\(P/.test(l));
+      expect(lines.map((l) => /ENO = \w+|\)\(\)/.exec(l)?.[0])).toEqual([
+        "ENO = true",
+        ")()",
+        "ENO = true",
+        ")()",
+        "ENO = false",
+      ]);
+    });
+
     it(`refuses __NEW stored into a REF_TO (${label})`, () => {
       expect(
         errors(src("r : REF_TO INT;", "r := __NEW(INT);"), options),

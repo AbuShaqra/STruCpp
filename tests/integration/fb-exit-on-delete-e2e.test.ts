@@ -115,6 +115,46 @@ const RUNS: Array<[string, string, string, string, string]> = [
     "1000",
   ],
   [
+    "THIS in a METHOD, of a derived object and by an INTERFACE too, and in a body",
+    `${TRACE}INTERFACE IE METHOD Dispose : BOOL END_METHOD END_INTERFACE
+FUNCTION_BLOCK ABSTRACT EB IMPLEMENTS IE
+VAR k : INT := 5; END_VAR
+METHOD FINAL Dispose : BOOL
+k := k + 1; T(k); __DELETE(THIS); Dispose := TRUE;
+END_METHOD
+METHOD FB_exit : BOOL VAR_INPUT bInCopyCode : BOOL; END_VAR T(1); END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK ED EXTENDS EB
+METHOD FB_exit : BOOL VAR_INPUT bInCopyCode : BOOL; END_VAR T(2); END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK EO
+METHOD FB_exit : BOOL VAR_INPUT bInCopyCode : BOOL; END_VAR T(3); END_METHOD
+IF TRUE THEN __DELETE((THIS)); END_IF
+END_FUNCTION_BLOCK
+`,
+    "p : POINTER TO ED; i : IE; o : POINTER TO EO;",
+    `p := __NEW(ED); IF p^.Dispose() THEN T(1000); END_IF
+p := __NEW(ED); i := p^; IF i.Dispose() THEN T(1001); END_IF
+o := __NEW(EO); o^(); T(1002);`,
+    "6 2 1 1000 6 2 1 1001 3 1002",
+  ],
+  [
+    "THIS and a pointer member in a GET, a SET and an ACTION",
+    `${TRACE}FUNCTION_BLOCK EG
+VAR m : POINTER TO INT; me : POINTER TO EG; END_VAR
+METHOD FB_exit : BOOL VAR_INPUT bInCopyCode : BOOL; END_VAR T(1); END_METHOD
+PROPERTY G : INT GET G := 3; __DELETE(THIS); END_GET SET __DELETE(THIS); END_SET END_PROPERTY
+PROPERTY GM : INT GET __DELETE(m); __DELETE(THIS^.m); GM := 4; END_GET END_PROPERTY
+METHOD Act : INT __DELETE(THIS); Act := 5; END_METHOD
+METHOD Own : INT me := THIS; __DELETE(me); Own := 6; END_METHOD
+END_FUNCTION_BLOCK
+`,
+    "p : POINTER TO EG;",
+    `p := __NEW(EG); T(p^.GM); T(p^.G);
+p := __NEW(EG); p^.G := 1; p := __NEW(EG); T(p^.Act()); p := __NEW(EG); T(p^.Own());`,
+    "4 1 3 1 1 5 1 6",
+  ],
+  [
     "a STRUCT and an ARRAY TYPE",
     BLOCKS,
     "s : POINTER TO ST; a : POINTER TO AR;",
