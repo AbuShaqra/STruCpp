@@ -6017,17 +6017,6 @@ export class CodeGenerator {
       this.emitHeader("");
       this.emitHeader("    // FB_exit when __DELETE frees the instance");
       this.emitHeader(`    virtual void ${FB_EXIT_ALL}();`);
-    } else if (
-      this.fbExitPlan?.needsRootExit(
-        fb,
-        this.options.emitChunkMarkers === true,
-      ) === true
-    ) {
-      this.emitHeader("");
-      this.emitHeader(
-        "    // A derived block's runs through a pointer to this one",
-      );
-      this.emitHeader(`    virtual void ${FB_EXIT_ALL}() {}`);
     }
 
     // Virtual destructor (needed for classes with virtual methods)
@@ -19498,8 +19487,9 @@ export class CodeGenerator {
     // enumerator. Never an ADR/REF operand, nor the return variable of the
     // POU being generated.
     const enumEntry = this.enumMemberToType.get(nameUpper);
+    const enumMeant = enumEntry && (expr.defaultEnumType ?? enumEntry.typeName);
     if (
-      enumEntry?.typeName &&
+      enumMeant &&
       this.addressOperandDepth === 0 &&
       ((!this.currentScopeVarTypes.has(nameUpper) &&
         this.inheritedMemberTypeName(nameUpper) === undefined) ||
@@ -19514,7 +19504,7 @@ export class CodeGenerator {
       expr.fieldAccess.length === 0 &&
       (!expr.accessChain || expr.accessChain.length === 0)
     ) {
-      return `${this.enumInBody(enumEntry.typeName)}::${expr.name}`;
+      return `${this.enumInBody(enumMeant)}::${expr.name}`;
     }
 
     // Enum qualified access: TrafficState.RED → TrafficState::RED

@@ -532,6 +532,10 @@ export interface LibraryTypeEntry {
   members?: Array<{ name: string; value?: number | string }>;
   /** Set by `{attribute 'qualified_only'}`: the members are reached only qualified. */
   qualifiedOnly?: true;
+  /** Never in an archive: `qualifiedOnly` for this compile, but an expected type still reaches the values. */
+  valuesByType?: true;
+  /** Never in an archive: the library compiled declares a type of the name, an identical copy of another library's. */
+  besideCopy?: true;
   /** An alias of BIT (`baseType` BOOL); absent in older archives. */
   bit?: true;
   /** Set by `{attribute 'strict'}`: the enumeration takes its own values only. */

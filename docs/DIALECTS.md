@@ -1151,8 +1151,9 @@ NULL, as TwinCAT does. IEC 61131-3 has no such method.
 
 - **When.** `p` is not NULL and the object has an FB_exit: its own, an inherited one, or that of an instance it holds. The object
   counts, not the declared type of `p^`: a derived block behind a POINTER TO its base runs its own, also where the base has none. A
-  STRUCT or an ARRAY TYPE holding blocks counts too. Behind a POINTER TO a library's block without an FB_exit the
-  object is only freed when the library was compiled before this rule (rebuild it) or without the feature, as the bundled `TON`.
+  STRUCT or an ARRAY TYPE holding blocks counts too. This holds behind a
+  POINTER TO a library's block too, whatever the library was compiled with, and to a bundled one such as `TON`: `__NEW` records
+  the type it made.
 - **A block that frees itself in its body** (`__DELETE(THIS)`, or through another pointer to it) runs FB_exit there. The memory is
   given back when the call `p^(x := 1, y => i)` that runs the body has read the outputs. This holds without the feature too.
 - **Order.** For one instance: the body of its FB_exit, then the FB_exit of each instance it holds itself (in declaration order,
@@ -1271,7 +1272,9 @@ by an older version refuses nothing until it is compiled again.
 
 Where another library, the program or IEC 61131-3 has an open declaration of the same name, the bare name means that one: a program gets the
 standard `TON` though a library has an `INTERNAL` `TON` of its own, which that library's blocks go on using. The same holds for a value
-of an `INTERNAL` enumeration. A library that writes `NS.X` for the `INTERNAL` one means it with the bare `X` too.
+of an `INTERNAL` enumeration, in a library that uses another of its values too: where the expected type does not tell which is meant,
+it is the library's own, else the open one. `NS.X` names the `INTERNAL` one, also beside a bare `X`. All of this is the same for
+libraries compiled one by one and as a group.
 
 The same holds for an `INTERNAL` `METHOD`, `PROPERTY`, `GET` or `SET` of a library's block (TwinCAT C0292, C0293), also in a block derived
 from it, bare or through `THIS^` and `SUPER^`: `Cannot call INTERNAL method 'M' of 'FB': it is open to library 'LibA' only.` A derived

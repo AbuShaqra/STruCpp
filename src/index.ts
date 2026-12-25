@@ -31,7 +31,10 @@ import {
 import type { InternalAccess } from "./semantic/group-internal.js";
 import {
   hiddenInternalNames,
+  hiddenSiblingNames,
   internalLibraryNameUses,
+  settleValuesBesideInternal,
+  type GroupLibraries,
   withInternalValuesHidden,
   siblingInternalNameUses,
 } from "./semantic/internal-library-names.js";
@@ -101,6 +104,7 @@ import type {
   EnumType,
   TestFile,
   CallResultAccessExpression,
+  ForStatement,
   FunctionCallExpression,
   FunctionBlockDeclaration,
   InterfaceDeclaration,
@@ -730,6 +734,9 @@ function testFileUses(testFile: TestFile): {
         } else if (node.kind === "VariableExpression") {
           const upper = (node as VariableExpression).name.toUpperCase();
           if (!variables.has(upper)) globals.add(upper);
+        } else if (node.kind === "ForStatement") {
+          const upper = (node as ForStatement).controlVariable.toUpperCase();
+          if (!variables.has(upper)) globals.add(upper);
         } else if (node.kind === "TypeReference") {
           const type = node as TypeReference;
           types.add(type.name.toUpperCase());
@@ -1026,6 +1033,11 @@ function shakeLibraryChunks(
       case "CallResultAccessExpression":
         addNamedBit(node as CallResultAccessExpression, localVars);
         break;
+      case "ForStatement": {
+        const upper = (node as ForStatement).controlVariable.toUpperCase();
+        if (!localVars.has(upper)) variableNames.add(upper);
+        break;
+      }
       case "TypeReference": {
         const tr = node as TypeReference;
         typeNames.add(tr.name.toUpperCase());
@@ -3358,6 +3370,22 @@ function runPipeline(
         })),
       );
     }
+    // The bare name of an INTERNAL declaration means an open one of the name
+    const loadedLibraries = mergedOptions.libraries ?? [];
+    const hideInternalNames = (group?: GroupLibraries): void => {
+      const hidden = hiddenInternalNames(
+        loadedLibraries,
+        group,
+        group === undefined ? libraryReexports : [],
+      );
+      if (hidden.size === 0) return;
+      const renamed = renameClashingDeclarations(loadedLibraries, hidden);
+      if (renamed.errors.length > 0) return;
+      mergedOptions.libraries = renamed.archives;
+      internalRenames = hidden;
+    };
+    let groupLibraries: GroupLibraries | undefined;
+    let hiddenSiblings: ReadonlyMap<string, ReadonlySet<string>> = new Map();
     if (groupMetadata !== undefined) {
       const assigned = assignLibraryGroupOwnership(ast, groupMetadata);
       groupOwnership = assigned.ownership;
@@ -3381,6 +3409,16 @@ function runPipeline(
           libraryOwnership: groupOwnership,
         };
       }
+      groupLibraries = {
+        ast,
+        siblings: buildSiblingLibraryNamespaces(ast, groupMetadata),
+        ownerOf: groupOwnerOf(groupMetadata),
+      };
+      hideInternalNames(groupLibraries);
+      hiddenSiblings = hiddenSiblingNames(
+        groupLibraries,
+        mergedOptions.libraries ?? [],
+      );
       // A bare name a loaded archive or a standard function has is not a sibling's
       const archives = mergedOptions.libraries ?? [];
       namedElsewhere = (upper, kind): boolean =>
@@ -3411,6 +3449,7 @@ function runPipeline(
         ),
         namedElsewhere,
         hidden,
+        hiddenSiblings,
       );
       libraryReexports = groupSharedPlan.renames.flatMap((r) =>
         r.mergedInto === undefined
@@ -3494,18 +3533,7 @@ function runPipeline(
       groupMetadata === undefined
         ? undefined
         : buildSiblingLibraryNamespaces(ast, groupMetadata);
-    // The bare name of an INTERNAL declaration means an open one of the name
-    if (groupMetadata === undefined) {
-      const hidden = hiddenInternalNames(ast, mergedOptions.libraries ?? []);
-      const renamed = renameClashingDeclarations(
-        mergedOptions.libraries ?? [],
-        hidden,
-      );
-      if (hidden.size > 0 && renamed.errors.length === 0) {
-        mergedOptions.libraries = renamed.archives;
-        internalRenames = hidden;
-      }
-    }
+    if (groupMetadata === undefined) hideInternalNames();
     // A bare name two libraries declare is the first's: warned, before the
     // lowerings make `NS.X` bare and hoist an array of arrays' element out of
     // its POU (each use is seen in its own POU, with its locals)
@@ -3550,27 +3578,28 @@ function runPipeline(
       );
     }
     const internalUses =
-      groupMetadata !== undefined && siblingNamespacesForWarnings !== undefined
+      groupLibraries !== undefined
         ? siblingInternalNameUses(
-            ast,
-            siblingNamespacesForWarnings,
-            groupOwnerOf(groupMetadata),
-            mergedOptions.libraries ?? [],
+            groupLibraries,
+            loadedLibraries,
+            internalRenames,
+            hiddenSiblings,
             locateSuperArgument,
           )
         : internalLibraryNameUses(
             ast,
-            mergedOptions.libraries ?? [],
+            loadedLibraries,
             mergedOptions.libraryName,
+            internalRenames,
             locateSuperArgument,
+            libraryReexports,
           );
-    if (groupMetadata === undefined) {
-      mergedOptions.libraries = withInternalValuesHidden(
-        ast,
-        mergedOptions.libraries ?? [],
-        internalUses,
-      );
-    }
+    mergedOptions.libraries = withInternalValuesHidden(
+      ast,
+      mergedOptions.libraries ?? [],
+      internalUses,
+      groupMetadata === undefined ? libraryReexports : [],
+    );
     // Libraries that share their INTERNAL items still build, with a warning
     if (
       (groupMetadata !== undefined ||
@@ -3699,6 +3728,7 @@ function runPipeline(
       mergedOptions.libraries ?? [],
       {
         clashRenames,
+        renamedBefore: internalRenames,
         ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
         bundledForms: bundledForms(dialect.features),
@@ -3787,6 +3817,21 @@ function runPipeline(
       for (const [library, names] of hiddenTypes) {
         for (const name of names) addClashRename(clashRenames, library, name);
       }
+    }
+    if (
+      groupLibraries !== undefined ||
+      mergedOptions.libraryName !== undefined
+    ) {
+      settleValuesBesideInternal(
+        ast,
+        groupLibraries ?? { name: mergedOptions.libraryName! },
+        mergedOptions.libraries ?? [],
+        libraryReexports,
+        (library, name) =>
+          groupSharedPlan?.byLibrary
+            .get(library.toUpperCase())
+            ?.get(name.toUpperCase())?.types?.emittedName ?? name,
+      );
     }
     // A refused `NS.N` bound is not reported again as no constant
     const refusedAt = new Set(

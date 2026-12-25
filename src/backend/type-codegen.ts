@@ -1508,7 +1508,7 @@ export class TypeCodeGenerator {
     const enumName =
       enumEntry === undefined
         ? this.options.libraryEnumOfValue?.(nameUpper)
-        : enumEntry.typeName;
+        : (expr.defaultEnumType ?? enumEntry.typeName);
     if (
       enumName &&
       expr.fieldAccess.length === 0 &&

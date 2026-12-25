@@ -354,7 +354,11 @@ export function libraryEnumValueTable(
           ? Number(exact)
           : exact;
         if (t.qualifiedOnly !== true) add(member.name, value);
-        for (const name of names) add(`${name}.${member.name}`, value);
+        for (const name of names) {
+          // Bare it is the copy's
+          if (t.besideCopy === true && name === t.name) continue;
+          add(`${name}.${member.name}`, value);
+        }
       }
     }
   }

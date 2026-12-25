@@ -442,3 +442,283 @@ TYPE E_PubB : (Helper, run, b_x); END_TYPE`;
     expect(call("LB.F_X")).toEqual([]);
   });
 });
+
+/** LA's INTERNAL names, which LB or the standard declares openly. */
+const CLASH_A = `FUNCTION INTERNAL LIMIT : INT VAR_INPUT a : INT; END_VAR LIMIT := a + 100; END_FUNCTION
+FUNCTION INTERNAL F_X : INT VAR_INPUT a : INT; END_VAR F_X := 1; END_FUNCTION
+TYPE INTERNAL T_S : STRUCT a : INT; END_STRUCT; END_TYPE
+TYPE INTERNAL E_I : (red := 1, pink := 3) INT; END_TYPE
+FUNCTION_BLOCK INTERNAL FB_X VAR_OUTPUT o : INT := 7; END_VAR END_FUNCTION_BLOCK
+FUNCTION F_LA : INT VAR s : T_S; x : FB_X; END_VAR s.a := F_X(1); F_LA := s.a + LIMIT(red) + x.o; END_FUNCTION
+`;
+const CLASH_B = `FUNCTION F_X : INT VAR_INPUT a : INT; END_VAR F_X := 2; END_FUNCTION
+TYPE T_S : STRUCT b : INT; END_STRUCT; END_TYPE
+TYPE E_O : (red := 10, green := 12) INT; END_TYPE
+FUNCTION_BLOCK FB_X VAR_OUTPUT o : INT := 70; END_VAR END_FUNCTION_BLOCK
+`;
+
+describe.each(BUILDS)(
+  "a bare name beside another library's INTERNAL one, libraries built %s",
+  (_, build) => {
+    let tempDir = "";
+    let pchPath = "";
+    beforeAll(() => {
+      if (!hasGpp) return;
+      tempDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "strucpp-internal-bare-"),
+      );
+      pchPath = createPCH(tempDir);
+    });
+    afterAll(() => {
+      if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+    let count = 0;
+    /** What F_LA and F_LC of a program over `sources` return. */
+    const run = (built: Built): string => {
+      expect(built.errors).toEqual([]);
+      const r = compile(
+        "PROGRAM MAIN VAR a, c : INT; END_VAR a := F_LA(); c := F_LC(); END_PROGRAM",
+        {
+          headerFileName: "generated.hpp",
+          libraries: built.archives,
+          ...TWINCAT_PROFILE,
+        },
+      );
+      expect(r.errors.map((e) => e.message)).toEqual([]);
+      return compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode,
+        cppCode: r.cppCode,
+        mainCode: `#include <iostream>
+int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.A.get() << " " << +m.C.get(); }`,
+        testName: `bare${count++}`,
+      }).trim();
+    };
+    const three = (body: string, before = ""): Built =>
+      build(
+        [CLASH_A, CLASH_B, `${before}FUNCTION F_LC : INT ${body} END_FUNCTION`],
+        TWINCAT_PROFILE,
+      );
+
+    it.skipIf(!hasGpp)(
+      "means the open one",
+      () => {
+        const built = three(
+          "VAR s : T_S; x : FB_X; END_VAR s.b := F_X(1); F_LC := s.b + LIMIT(1, 9, 3) + x.o + red;",
+        );
+        expect(internal(built.warnings)).toEqual([]);
+        expect(run(built)).toBe("109 85");
+      },
+      120000,
+    );
+
+    it.skipIf(!hasGpp)(
+      "does so where NS.X names the INTERNAL one too",
+      () => {
+        const built = three(
+          "VAR s : T_S; i : LA.T_S; x : FB_X; y : LA.FB_X; END_VAR s.b := F_X(1); i.a := LA.F_X(1); " +
+            "F_LC := s.b + i.a + LIMIT(1, 9, 3) + LA.LIMIT(0) + x.o + y.o;",
+        );
+        expect(internal(built.warnings)).toEqual([
+          uses("FUNCTION 'F_X'", "LC"),
+          uses("FUNCTION 'LIMIT'", "LC"),
+          uses("FUNCTION_BLOCK 'FB_X'", "LC"),
+          uses("TYPE 'T_S'", "LC"),
+        ]);
+        expect(run(built)).toBe("109 183");
+      },
+      120000,
+    );
+
+    it.skipIf(!hasGpp)(
+      "does so for a value beside another of the INTERNAL enumeration",
+      () => {
+        const built = three(
+          "VAR n : INT := red; END_VAR CASE n OF red: n := n + 1; END_CASE; F_LC := n + pink + green + red;",
+        );
+        expect(internal(built.warnings)).toEqual([
+          "Library 'LC' uses value 'pink' of INTERNAL TYPE 'E_I' of library 'LA', which is open to 'LA' only",
+        ]);
+        expect(run(built)).toBe("109 36");
+      },
+      120000,
+    );
+
+    it.skipIf(!hasGpp)(
+      "means the library's own first",
+      () => {
+        const own =
+          "TYPE E_C : (red := 40, pink := 50) INT; END_TYPE FUNCTION F_X : INT F_X := 5; END_FUNCTION ";
+        const built = build(
+          [
+            CLASH_A,
+            "FUNCTION F_LB : INT F_LB := 1; END_FUNCTION",
+            `${own}FUNCTION F_LC : INT VAR e : E_C := pink; red1 : INT; END_VAR red1 := red; F_LC := red1 + e + F_X(); END_FUNCTION`,
+          ],
+          TWINCAT_PROFILE,
+        );
+        expect(internal(built.warnings)).toEqual([]);
+        expect(run(built)).toBe("109 95");
+      },
+      120000,
+    );
+
+    it.skipIf(!hasGpp)(
+      "gives a shared value its meaning in every position",
+      () => {
+        const body =
+          "VAR CONSTANT k : INT := red; END_VAR VAR arr : ARRAY[0..red] OF INT; two : ARRAY[0..k] OF INT; s : T_C; e : E_O := red; r : INT; END_VAR " +
+          "CASE e OF red: r := 100; green: r := 200; END_CASE; IF red = e THEN r := r + 1; END_IF; " +
+          "F_LC := r + k + s.a + TO_INT(SIZEOF(arr) + SIZEOF(two)) + MAX(red, 2);";
+        const built = three(
+          body,
+          "TYPE T_C : STRUCT a : INT := red; z : E_O := red; END_STRUCT; END_TYPE ",
+        );
+        expect(internal(built.warnings)).toEqual([]);
+        expect(run(built)).toBe("109 175");
+      },
+      120000,
+    );
+
+    const ENUM = "TYPE INTERNAL E_S : (red := 1, blue := 2) INT; END_TYPE ";
+    const TYPES =
+      "TYPE INTERNAL T_S : STRUCT a : INT := 3; END_STRUCT; END_TYPE " + ENUM;
+    const OPEN =
+      "TYPE T_S : STRUCT a : INT := 300; END_STRUCT; END_TYPE TYPE E_S : (red := 5, blue := 2) INT; END_TYPE ";
+    const F = (name: string, body: string): string =>
+      `FUNCTION ${name} : INT ${body} END_FUNCTION`;
+    const own = (name: string): string =>
+      F(name, `VAR s : T_S; e : E_S := red; END_VAR ${name} := s.a * 10 + e;`);
+    const E_O = "TYPE E_O : (red := 10, blue := 20) INT; END_TYPE ";
+    const BLOCK =
+      "FUNCTION_BLOCK FB_A VAR_INPUT i : E_S; END_VAR VAR_OUTPUT e : E_S := blue; END_VAR IF i = red THEN e := red; END_IF END_FUNCTION_BLOCK ";
+    const SHARED =
+      "VAR_GLOBAL red : INT := 10; END_VAR VAR_GLOBAL CONSTANT tan1 : INT := 5; END_VAR ";
+    const READS = (name: string): string =>
+      F(
+        name,
+        `VAR arr : ARRAY[0..tan1] OF INT; END_VAR ${name} := red + TO_INT(SIZEOF(arr));`,
+      );
+    const LISTS = ["GVL", "l0", "l1", "l2", "a", "b", "c"];
+    const USES = (name: string): string =>
+      F(
+        name,
+        `VAR bb : ARRAY[0..cst] OF INT; ${LISTS.map((l) => `${l} : INT;`).join(" ")} END_VAR
+arr[1] := 4; st.f := 5; tmr(i := 6); FOR red := 0 TO 2 DO st.f := st.f + 1; END_FOR
+${name} := arr[1] * 1000 + st.f * 10 + tmr.q + tmr.M(k := 3) * 10 + UPPER_BOUND(bb, 1);`,
+      );
+    const E_S_OPEN = "TYPE E_S : (red := 10, blue := 20) INT; END_TYPE ";
+    const BOUND = (name: string): string =>
+      F(
+        name,
+        `VAR CONSTANT k : INT := blue; END_VAR VAR arr : ARRAY[0..k] OF INT; END_VAR ${name} := k * 10 + UPPER_BOUND(arr, 1);`,
+      );
+    // Each library's own function returns the first and last number
+    it.skipIf(!hasGpp).each([
+      [
+        "a value of an enumeration declared alike in two libraries",
+        [
+          ENUM + F("F_LA", "F_LA := red;"),
+          E_O + F("F_LB", "F_LB := red;"),
+          ENUM + F("F_LC", "F_LC := red;"),
+        ],
+        "1 1",
+      ],
+      [
+        "the open one last",
+        [
+          ENUM + F("F_LA", "F_LA := red;"),
+          ENUM + F("F_LB", "F_LB := red;"),
+          E_O + F("F_LC", "F_LC := red;"),
+        ],
+        "1 10",
+      ],
+      [
+        "types declared alike in two libraries",
+        [TYPES + own("F_LA"), OPEN + own("F_LB"), TYPES + own("F_LC")],
+        "31 31",
+      ],
+      [
+        "the expected type of an INTERNAL enumeration",
+        [
+          ENUM + BLOCK + F("F_LA", "F_LA := red;"),
+          E_O,
+          F(
+            "F_LC",
+            "VAR f : FB_A; END_VAR f(i := red); IF f.e = red THEN F_LC := 1; ELSE F_LC := 2; END_IF CASE f.e OF red: F_LC := F_LC + 10; END_CASE",
+          ),
+        ],
+        "1 11",
+      ],
+      [
+        "a global named like an INTERNAL value",
+        [
+          "TYPE INTERNAL E_A : (red := 1, tan1 := 3) INT; END_TYPE " +
+            F("F_LA", "F_LA := red + tan1;"),
+          SHARED + READS("F_LB"),
+          READS("F_LC"),
+        ],
+        "4 22",
+      ],
+      [
+        "a global of each kind of use, its list named like a local",
+        [
+          "TYPE INTERNAL E_A : (red := 1, arr := 2, st := 3, tmr := 4, cst := 5) INT; END_TYPE " +
+            F("F_LA", "F_LA := red + arr + st + tmr + cst;"),
+          "TYPE T_Q : STRUCT f : INT; END_STRUCT; END_TYPE FUNCTION_BLOCK FB_B VAR_INPUT i : INT; END_VAR VAR_OUTPUT q : INT; END_VAR METHOD M : INT VAR_INPUT k : INT; END_VAR M := k * 2; END_METHOD q := i + 1; END_FUNCTION_BLOCK " +
+            "VAR_GLOBAL red : INT; arr : ARRAY[0..3] OF INT; st : T_Q; tmr : FB_B; END_VAR VAR_GLOBAL CONSTANT cst : INT := 6; END_VAR " +
+            USES("F_LB"),
+          USES("F_LC"),
+        ],
+        "15 4153",
+      ],
+      [
+        "a global a FOR loop only counts with",
+        [
+          F("F_LA", "F_LA := 1;"),
+          "VAR_GLOBAL cnt : INT; END_VAR " +
+            F("F_LB", "FOR cnt := 0 TO 2 DO F_LB := F_LB + 1; END_FOR"),
+          F("F_LC", "FOR cnt := 0 TO 3 DO F_LC := F_LC + 1; END_FOR"),
+        ],
+        "1 4",
+      ],
+      [
+        "a copy's value as a bound, an open enumeration of the name first",
+        [
+          E_S_OPEN + F("F_LA", "F_LA := red;"),
+          ENUM + BOUND("F_LB"),
+          ENUM + BOUND("F_LC"),
+        ],
+        "10 22",
+      ],
+    ])(
+      "%s",
+      (_name, sources, expected) => {
+        const built = build(sources, TWINCAT_PROFILE);
+        expect(internal(built.warnings)).toEqual([]);
+        expect(run(built)).toBe(expected);
+      },
+      120000,
+    );
+
+    it("still tells of one that no open declaration has", () => {
+      expect(
+        internal(
+          build(
+            [
+              CLASH_A,
+              "FUNCTION F_LB : INT F_LB := 1; END_FUNCTION",
+              "FUNCTION F_LC : INT VAR s : T_S; END_VAR F_LC := s.a + F_X(1) + pink; END_FUNCTION",
+            ],
+            TWINCAT_PROFILE,
+          ).warnings,
+        ),
+      ).toEqual([
+        uses("FUNCTION 'F_X'", "LC"),
+        uses("TYPE 'T_S'", "LC"),
+        "Library 'LC' uses value 'pink' of INTERNAL TYPE 'E_I' of library 'LA', which is open to 'LA' only",
+      ]);
+    });
+  },
+);

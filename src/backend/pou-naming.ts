@@ -419,6 +419,9 @@ class PouRenamer {
         case "VariableExpression": {
           const v = n as VariableExpression;
           if (v.enumType !== undefined) v.enumType = this.typeName(v.enumType);
+          if (v.defaultEnumType !== undefined) {
+            v.defaultEnumType = this.typeName(v.defaultEnumType);
+          }
           // `E#A` and `E.A` name an enumeration type.
           const upper = v.name.toUpperCase();
           if (v.namesType === true) {

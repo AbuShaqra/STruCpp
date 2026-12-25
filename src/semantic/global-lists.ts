@@ -915,6 +915,13 @@ export class GlobalListResolver {
   ): void {
     const owners = this.lists.ambiguous.get(name.toUpperCase());
     if (!owners || scope.resolvesOtherwise(name)) return;
+    // Settled as a value: the variable is another library's
+    if (
+      node !== undefined &&
+      (node as Partial<VariableExpression>).defaultEnumType !== undefined
+    ) {
+      return;
+    }
     if (node !== undefined) this.refused.add(node);
     this.report({
       message: `'${name}' is ${this.places(name, owners)}; qualify it as ${this.choices(name, owners).join(" or ")}`,

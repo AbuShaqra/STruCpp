@@ -29,9 +29,12 @@ struct iec_heap_size {
     static constexpr std::size_t value = sizeof(T) == 0 ? 1 : sizeof(T);
 };
 
-/** What precedes each allocation: its size, padded so that the object keeps the alignment of malloc. */
+/** What precedes each allocation, padded so that the object keeps the alignment of malloc. */
 union iec_heap_header {
-    std::size_t size;
+    struct {
+        std::size_t size;
+        void (*exit)(void*);  // runs the FB_exit work of the type it was allocated as
+    } info;
     std::max_align_t align;
 };
 
@@ -40,7 +43,8 @@ inline void* iec_heap_alloc(std::size_t size) {
     void* mem = std::malloc(sizeof(iec_heap_header) + size);
     if (!mem) return nullptr;
     iec_heap_header* header = static_cast<iec_heap_header*>(mem);
-    header->size = size;
+    header->info.size = size;
+    header->info.exit = nullptr;
     return header + 1;
 }
 
@@ -50,7 +54,16 @@ inline void iec_heap_free(void* object) {
 
 /** The bytes `object`, which iec_heap_alloc returned, was allocated with. */
 inline std::size_t iec_heap_bytes(const void* object) {
-    return (static_cast<const iec_heap_header*>(object) - 1)->size;
+    return (static_cast<const iec_heap_header*>(object) - 1)->info.size;
+}
+
+template<typename T>
+void iec_exit_as(void* object);
+
+/** Runs the FB_exit work of `object` as the type iec_new made it, whatever the pointer to it names. */
+inline void iec_heap_exit(void* object) {
+    void (*const exit)(void*) = (static_cast<iec_heap_header*>(object) - 1)->info.exit;
+    if (exit) exit(object);
 }
 
 /** Destroys and frees an object of iec_new. */
@@ -137,7 +150,9 @@ template<typename T>
 T* iec_new() {
     void* mem = detail::iec_heap_alloc(detail::iec_heap_size<T>::value);
     if (!mem) return nullptr;
-    return new (mem) T();  // Placement new for construction
+    T* object = new (mem) T();  // Placement new for construction
+    (static_cast<detail::iec_heap_header*>(mem) - 1)->info.exit = &detail::iec_exit_as<T>;
+    return object;
 }
 
 /**
@@ -154,6 +169,7 @@ T* iec_new_array(std::uint64_t count) {
     for (std::uint64_t i = 0; i < count; ++i) {
         new (&arr[i]) T();  // Construct each element
     }
+    (static_cast<detail::iec_heap_header*>(mem) - 1)->info.exit = &detail::iec_exit_as<T>;
     return arr;
 }
 
@@ -226,13 +242,18 @@ void iec_exit(T& x) {
     detail::exit_object(x, 0);
 }
 
+template<typename T>
+void detail::iec_exit_as(void* object) {
+    iec_exit(*static_cast<T*>(object));
+}
+
 /** As iec_delete, after the FB_exit work of the object (feature fb_exit). */
 template<typename T>
 void iec_delete_exit(T*& ptr) {
     T* object = ptr;
     if (object) {
         const bool released = detail::iec_is_released(object);
-        if (!released) iec_exit(*object);
+        if (!released) detail::iec_heap_exit(object);
         ptr = nullptr;
         if (!released) detail::iec_release(object);
     }
@@ -243,7 +264,7 @@ void iec_delete_exit(IEC_Ptr<T>& ptr) {
     T* object = ptr.get();
     if (object) {
         const bool released = detail::iec_is_released(object);
-        if (!released) iec_exit(*object);
+        if (!released) detail::iec_heap_exit(object);
         ptr = nullptr;
         if (!released) detail::iec_release(object);
     }

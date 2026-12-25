@@ -2856,6 +2856,7 @@ export function compileLibrary(
     { formatVersion: 1, manifest: builtManifest, chunks, dependencies: [] },
     usedLibraries,
     emitted.constantReads?.get(options.name.toUpperCase()),
+    dependencies,
   );
   return {
     success: true,
@@ -3469,6 +3470,7 @@ export function compileLibraries(
       archive,
       [...archives, ...usedLibraries],
       emittedResult.constantReads?.get(archive.manifest.name.toUpperCase()),
+      dependencies,
     );
     if (uses.length > 0) archive.uses = uses;
   }

@@ -9,16 +9,29 @@
  * An archive older than the record (`internal`) refuses nothing.
  */
 
-import type { ASTNode, CompilationUnit, TestFile } from "../frontend/ast.js";
+import { walkAST } from "../ast-utils.js";
+import type {
+  ASTNode,
+  CompilationUnit,
+  TestFile,
+  TypeReference,
+  VarBlock,
+  VarDeclaration,
+  VariableExpression,
+} from "../frontend/ast.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import {
   addClashRename,
   clashRenameRefusal,
   clashRenameTakenBy,
+  declaredBeside,
   type ClashRenames,
 } from "../library/clash-renames.js";
-import { isStandardFunctionName } from "../library/library-merged-declarations.js";
+import {
+  isStandardFunctionName,
+  type LibraryReexport,
+} from "../library/library-merged-declarations.js";
 import { librarySpelling } from "../library/override-library.js";
 import { withLibraryOverrides } from "../library/override-library.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
@@ -32,12 +45,14 @@ import {
   collectTestFileUses,
   collectUses,
   declaredNames,
+  namespaceNames,
   ownedBy,
   testFileDeclaredNames,
   UseCollector,
   type NamePosition,
   type NameRule,
 } from "./library-name-uses.js";
+import { ELEMENTARY_TYPES } from "./type-utils.js";
 
 type Kind = "function" | "type" | "global" | "enumeration value";
 
@@ -47,6 +62,8 @@ interface Declared {
   /** `INTERNAL FUNCTION 'F'`, `value 'e' of INTERNAL TYPE 'E'`, for the message. */
   what: string;
   kind: Kind;
+  /** Of a value: its enumeration. */
+  enumeration?: string;
   library: string;
   namespace: string;
   internal: boolean;
@@ -107,6 +124,7 @@ function declarationsIn(archives: readonly StlibArchive[]): Declarations {
           kind: "enumeration value",
           what: `value '${member.name}' of INTERNAL TYPE '${t.name}'`,
           name: member.name,
+          enumeration: t.name,
           internal: t.internal === true,
         });
       }
@@ -125,6 +143,18 @@ function groupDeclarations(
   for (const sibling of siblings) {
     const own = ownedBy(ast, sibling.name.toUpperCase(), ownerOf);
     const at = { library: sibling.name, namespace: sibling.stNamespace };
+    for (const block of own.globalVarBlocks) {
+      if (isQualifiedList(block)) continue;
+      for (const name of block.declarations.flatMap(namesInList)) {
+        add(result, {
+          ...at,
+          kind: "global",
+          what: `INTERNAL global variable '${name}'`,
+          name,
+          internal: false,
+        });
+      }
+    }
     for (const [what, nodes] of [
       ["FUNCTION", own.functions],
       ["FUNCTION_BLOCK", own.functionBlocks],
@@ -154,6 +184,7 @@ function groupDeclarations(
             kind: "enumeration value",
             what: `value '${member.name}' of INTERNAL TYPE '${node.name}'`,
             name: member.name,
+            enumeration: node.name,
             internal,
           });
         }
@@ -178,12 +209,23 @@ const KINDS: Record<NamePosition, readonly Kind[]> = {
 function internalRule(
   declarations: Declarations,
   user: string | undefined,
+  /** Whether the bare name does not reach the declaration. */
+  isHidden: (d: Declared, upper: string) => boolean = () => false,
+  /** Declarations of `user` that another library's stand for. */
+  copies: readonly LibraryReexport[] = [],
 ): NameRule {
+  const isOwnCopy = (d: Declared): boolean =>
+    copies.some(
+      (c) =>
+        c.from.toUpperCase() === d.library.toUpperCase() &&
+        c.name.toUpperCase() === (d.enumeration ?? d.name).toUpperCase(),
+    );
   const candidates = (upper: string, position: NamePosition): Declared[] =>
     (declarations.get(upper) ?? []).filter(
       (d) =>
         KINDS[position].includes(d.kind) &&
-        d.library.toUpperCase() !== user?.toUpperCase(),
+        d.library.toUpperCase() !== user?.toUpperCase() &&
+        !isOwnCopy(d),
     );
   const message = (d: Declared, hint = ""): string =>
     (user === undefined
@@ -193,7 +235,13 @@ function internalRule(
   const isValue = (d: Declared): boolean => d.kind === "enumeration value";
   return {
     bare: (upper, position) => {
-      const list = candidates(upper, position);
+      const isOwn = (d: Declared): boolean =>
+        d.library.toUpperCase() === user?.toUpperCase() &&
+        KINDS[position].includes(d.kind);
+      if (declarations.get(upper)?.some(isOwn) === true) return undefined;
+      const list = candidates(upper, position).filter(
+        (d) => isValue(d) || !isHidden(d, upper),
+      );
       // The type a value is for chooses among enumerations: an open one may be meant
       if (list.some((d) => isValue(d) && !d.internal)) return undefined;
       const used = list.find((d) => !isValue(d)) ?? list[0];
@@ -235,41 +283,67 @@ function namespacesOf(declarations: Declarations): Map<string, Set<string>> {
   return result;
 }
 
+/** Whether the sources ask for `LIST.x`: not where only a value of the name does (separateEnumNames). */
+const isQualifiedList = (block: VarBlock): boolean =>
+  block.qualifiedOnly === true && block.enumWithName === undefined;
+
+/** The names `d` declares in its list: one several lists or a value share was renamed. */
+const namesInList = (d: VarDeclaration): string[] =>
+  d.names.map((n) => d.listRenames?.[n.toUpperCase()] ?? n);
+
+/** What the libraries of a group compile are, for the names they use. */
+export interface GroupLibraries {
+  ast: CompilationUnit;
+  siblings: readonly SiblingLibraryNamespace[];
+  ownerOf: (node: ASTNode) => string | undefined;
+}
+
+/** Whether `copies` tell that the library compiled declares `upper` of `library` too. */
+const isCopy = (
+  copies: readonly LibraryReexport[],
+  library: string,
+  upper: string,
+): boolean =>
+  copies.some(
+    (c) =>
+      c.from.toUpperCase() === library.toUpperCase() &&
+      c.name.toUpperCase() === upper,
+  );
+
+/** Whether `list` has an open declaration, an enumeration's value aside. */
+const isOpenIn = (list: readonly Declared[] | undefined): boolean =>
+  list?.some((d) => !d.internal && d.kind !== "enumeration value") === true;
+
 /**
- * The INTERNAL declarations of `archives` whose name another library declares
- * openly, or a standard function or block has: renamed, they leave the bare
- * name to that one. One `ast` writes as `NS.X` stays, as it is meant.
+ * The INTERNAL declarations of `archives` whose name another library, one of
+ * `group` too, declares openly, or a standard function or block has: renamed,
+ * they leave the bare name to that one. The lowering of `NS.X` follows.
  */
 export function hiddenInternalNames(
-  ast: CompilationUnit,
   archives: readonly StlibArchive[],
+  group?: GroupLibraries,
+  /** Copies taken out of the library compiled: their bare name means the archive's. */
+  copies: readonly LibraryReexport[] = [],
 ): ClashRenames {
   const renames: ClashRenames = new Map();
   const declarations = declarationsIn(archives);
   if (!hasInternal(declarations)) return renames;
-  const named = new Set<string>();
-  const qualified = new UseCollector(
-    {
-      bare: () => undefined,
-      qualified: (namespace, upper) => {
-        named.add(`${namespace}.${upper}`);
-        return undefined;
-      },
-    },
-    namespacesOf(declarations),
-    declaredNames(ast),
-  );
-  collectUses(qualified, ast, ast, archives);
+  const siblings =
+    group && groupDeclarations(group.ast, group.siblings, group.ownerOf);
   for (const [upper, all] of declarations) {
-    const list = all.filter((d) => d.kind !== "enumeration value");
-    if (!isStandardFunctionName(upper) && list.every((d) => d.internal)) {
+    if (
+      !isStandardFunctionName(upper) &&
+      !isOpenIn(all) &&
+      !isOpenIn(siblings?.get(upper))
+    ) {
       continue;
     }
-    for (const { internal, archive, library, namespace } of list) {
+    for (const { internal, archive, library, kind } of all) {
       if (
         !internal ||
+        kind === "enumeration value" ||
         archive === undefined ||
-        named.has(`${namespace.toUpperCase()}.${upper}`) ||
+        isCopy(copies, library, upper) ||
         clashRenameRefusal(archive, upper, archives, true) !== undefined ||
         clashRenameTakenBy(archives, upper, library) !== undefined
       ) {
@@ -282,16 +356,303 @@ export function hiddenInternalNames(
 }
 
 /**
+ * The INTERNAL declarations of the libraries of `group` whose name another of
+ * them or one of `archives` declares openly, or a standard function has, by
+ * upper-cased library: a bare name elsewhere means the open one.
+ */
+export function hiddenSiblingNames(
+  group: GroupLibraries,
+  archives: readonly StlibArchive[],
+): Map<string, Set<string>> {
+  const result = new Map<string, Set<string>>();
+  const declarations = groupDeclarations(
+    group.ast,
+    group.siblings,
+    group.ownerOf,
+  );
+  if (!hasInternal(declarations)) return result;
+  const loaded = declarationsIn(archives);
+  for (const [upper, list] of declarations) {
+    if (
+      !isStandardFunctionName(upper) &&
+      !isOpenIn(list) &&
+      !isOpenIn(loaded.get(upper))
+    ) {
+      continue;
+    }
+    for (const { internal, kind, library } of list) {
+      if (!internal || kind === "enumeration value") continue;
+      const key = library.toUpperCase();
+      result.set(key, (result.get(key) ?? new Set<string>()).add(upper));
+    }
+  }
+  return result;
+}
+
+/** An enumeration whose values bare names may mean, by its emitted name. */
+interface ValueOwner {
+  enumeration: string;
+  library: string;
+  internal: boolean;
+}
+
+/** The enumeration a bare value in `library` means, where it differs from the usual lookup. */
+function valueMeant(
+  list: readonly ValueOwner[],
+  library: string,
+  /** A global of the group has the name too. */
+  besideGlobal: boolean,
+): ValueOwner | undefined {
+  if (list.length < 2) {
+    const [only] = list;
+    return besideGlobal && only?.library === library ? only : undefined;
+  }
+  const own = list.filter((o) => o.library === library);
+  const left = own.length > 0 ? own : list.filter((o) => !o.internal);
+  return new Set(left.map((o) => o.enumeration.toUpperCase())).size === 1
+    ? left[0]
+    : undefined;
+}
+
+/** A global with the name of an enumeration's value (separateEnumNames). */
+interface GlobalOwner {
+  library: string;
+  list: string;
+  /** Its name after the renames. */
+  name: string;
+}
+
+/**
+ * Upper-cased name → the global a bare name of `library` means
+ * though an enumeration has a value of the name: its own global's, else the
+ * only one of its group where the others' enumerations are INTERNAL.
+ */
+function globalsMeant(
+  library: string,
+  globals: ReadonlyMap<string, readonly GlobalOwner[]>,
+  owners: ReadonlyMap<string, readonly ValueOwner[]>,
+): Map<string, GlobalOwner> {
+  const meant = new Map<string, GlobalOwner>();
+  for (const [upper, list] of globals) {
+    const values = owners.get(upper) ?? [];
+    const own = list.filter((g) => g.library === library);
+    if (
+      values.length === 0 ||
+      values.some(
+        (o) => o.library === library || (own.length === 0 && !o.internal),
+      )
+    ) {
+      continue;
+    }
+    const [only, ...more] = own.length > 0 ? own : list;
+    if (only !== undefined && more.length === 0) meant.set(upper, only);
+  }
+  return meant;
+}
+
+/**
+ * Sets `defaultEnumType` on each bare value that several enumerations have:
+ * the library's own, else the only one that is not INTERNAL in another. In a
+ * group, resolves the uses of a global whose name a value has too.
+ * Call once the declarations have their emitted names.
+ */
+export function settleValuesBesideInternal(
+  ast: CompilationUnit,
+  library: { name: string } | GroupLibraries,
+  archives: readonly StlibArchive[],
+  /** Copies taken out of the sources: another library's declaration is theirs too. */
+  copies: readonly LibraryReexport[] = [],
+  /** The emitted name of a declaration of the group. */
+  emittedName: (library: string, name: string) => string = (_, name) => name,
+): void {
+  const isCopied = (enumeration: string, from: string): string[] =>
+    copies
+      .filter(
+        (c) =>
+          c.from.toUpperCase() === from &&
+          [c.name, emittedName(c.from, c.name)].some(
+            (n) => n.toUpperCase() === enumeration.toUpperCase(),
+          ),
+      )
+      .map((c) => c.library.toUpperCase());
+  const globals = new Map<string, GlobalOwner[]>();
+  const owners = new Map<string, ValueOwner[]>();
+  const add = (members: readonly { name: string }[], o: ValueOwner): void => {
+    for (const { name } of members) {
+      const upper = name.toUpperCase();
+      const list = owners.get(upper) ?? [];
+      list.push(o);
+      owners.set(upper, list);
+    }
+  };
+  const compiled =
+    "siblings" in library
+      ? library.siblings.map(({ name }) => ({
+          name: name.toUpperCase(),
+          view: ownedBy(ast, name.toUpperCase(), library.ownerOf),
+        }))
+      : [{ name: library.name.toUpperCase(), view: ast }];
+  for (const { name, view } of compiled) {
+    for (const t of view.types) {
+      if (
+        t.definition.kind !== "EnumDefinition" ||
+        t.qualifiedOnly === true ||
+        t.inline?.owner !== undefined
+      ) {
+        continue;
+      }
+      for (const holder of new Set([name, ...isCopied(t.name, name)])) {
+        add(t.definition.members, {
+          enumeration: t.name,
+          library: holder,
+          internal: t.access?.specifier === "INTERNAL",
+        });
+      }
+    }
+    if (!("siblings" in library)) continue;
+    for (const block of view.globalVarBlocks) {
+      const list = block.globalListName;
+      if (list === undefined || block.enumWithName === undefined) continue;
+      for (const d of block.declarations) {
+        for (const [i, declared] of namesInList(d).entries()) {
+          const upper = declared.toUpperCase();
+          const known = globals.get(upper) ?? [];
+          known.push({ library: name, list, name: d.names[i]! });
+          globals.set(upper, known);
+        }
+      }
+    }
+  }
+  for (const { manifest } of archives) {
+    for (const t of manifest.types) {
+      if (t.qualifiedOnly === true) continue;
+      const from = manifest.name.toUpperCase();
+      for (const holder of new Set([from, ...isCopied(t.name, from)])) {
+        add(t.members ?? [], {
+          enumeration: t.cppName ?? t.name,
+          library: holder,
+          internal: t.internal === true,
+        });
+      }
+    }
+  }
+  for (const { name, view } of compiled) {
+    const meant = new Map<string, string>();
+    const globalOf = globalsMeant(name, globals, owners);
+    for (const [upper, list] of owners) {
+      const owner = valueMeant(list, name, globals.has(upper));
+      if (owner !== undefined && !globalOf.has(upper)) {
+        meant.set(upper, owner.enumeration);
+      }
+    }
+    if (meant.size === 0 && globalOf.size === 0) continue;
+    // An enumeration's own declaration names no value of another
+    const others: CompilationUnit = {
+      ...view,
+      types: view.types.filter((t) => t.definition.kind !== "EnumDefinition"),
+    };
+    const ownGlobals = new Set(
+      others.globalVarBlocks
+        .filter((b) => !isQualifiedList(b))
+        .flatMap((b) =>
+          b.declarations.flatMap(namesInList).map((n) => n.toUpperCase()),
+        ),
+    );
+    const withoutGlobals = declaredNames({ ...others, globalVarBlocks: [] });
+    const collector = new UseCollector(
+      { bare: () => undefined },
+      namespaceNames(archives),
+      // A global of its own is what `globalOf` tells of
+      withoutGlobals,
+      undefined,
+      undefined,
+      (v) => {
+        const upper = v.name.toUpperCase();
+        if (globalOf.has(upper) || ownGlobals.has(upper)) return;
+        const enumeration = meant.get(upper);
+        if (enumeration !== undefined) v.defaultEnumType = enumeration;
+      },
+      (node, head) => {
+        const global = globalOf.get(head.toUpperCase());
+        if (global === undefined) return;
+        if (node.kind === "ForStatement") {
+          node.controlVariable = global.name;
+          node.globalList = global.list;
+          return;
+        }
+        // As a name of the list's own declarations
+        node.ownList = global.list;
+      },
+    );
+    collectUses(collector, others, ast, archives);
+  }
+  spellConstantValues(ast);
+}
+
+/**
+ * Writes `E#v` for the settled values in bounds, lengths and constants of an
+ * elementary type: these are computed by name, and expect no enumeration.
+ */
+function spellConstantValues(ast: CompilationUnit): void {
+  const spell = (root: ASTNode): void =>
+    walkAST(root, (node) => {
+      if (node.kind !== "VariableExpression") return;
+      const v = node as VariableExpression;
+      if (v.defaultEnumType === undefined) return;
+      v.fieldAccess = [v.name];
+      v.accessChain = [{ kind: "field", name: v.name }];
+      v.name = v.defaultEnumType;
+      v.typedLiteral = true;
+      delete v.defaultEnumType;
+    });
+  walkAST(ast, (node) => {
+    if (node.kind === "TypeReference") {
+      // walkAST does not enter these
+      const type = node as TypeReference;
+      for (const e of [
+        ...(type.unresolvedArray?.dimensions ?? []).flatMap((d) => [
+          d.start,
+          d.end,
+        ]),
+        type.lengthExpression,
+        type.elementLengthExpression,
+      ]) {
+        if (e !== undefined) spell(e);
+      }
+    } else if (
+      node.kind === "ArrayDefinition" ||
+      node.kind === "SubrangeDefinition"
+    ) {
+      spell(node);
+    } else if (node.kind === "VarBlock" && (node as VarBlock).isConstant) {
+      for (const d of (node as VarBlock).declarations) {
+        if (
+          d.initialValue !== undefined &&
+          ELEMENTARY_TYPES[d.type.name.toUpperCase()] !== undefined
+        ) {
+          spell(d.initialValue);
+        }
+      }
+    }
+  });
+}
+
+/**
  * `archives` with each INTERNAL enumeration that shares a value with an open
  * one, with one of `ast` or with another open declaration, as qualified-only:
- * the bare name is the other's.
+ * the bare name is the other's, unless the expected type is the enumeration.
  * One of which `uses` tell that another value is used keeps them all.
  */
 export function withInternalValuesHidden(
   ast: CompilationUnit,
   archives: readonly StlibArchive[],
   uses: readonly CompileError[],
+  /** Copies taken out of the library compiled: the archive's stays its own. */
+  copies: readonly LibraryReexport[] = [],
 ): StlibArchive[] {
+  const isBesideCopy = (library: string, upper: string): boolean =>
+    copies.some((c) => c.name.toUpperCase() === upper) &&
+    !isCopy(copies, library, upper);
   const open = new Set<string>();
   for (const { definition, qualifiedOnly } of ast.types) {
     if (definition.kind !== "EnumDefinition" || qualifiedOnly === true) {
@@ -299,30 +660,48 @@ export function withInternalValuesHidden(
     }
     for (const m of definition.members) open.add(m.name.toUpperCase());
   }
-  const types = archives.flatMap((a) => a.manifest.types);
-  for (const t of types) {
+  const types = archives.flatMap((a) =>
+    a.manifest.types.map((t) => ({ t, library: a.manifest.name })),
+  );
+  // A use is told by the declared name, a renamed enumeration's too
+  const told = (library: string, name: string): string =>
+    ` of INTERNAL TYPE '${declaredBeside(name, library)}'`;
+  for (const { t } of types) {
     if (t.internal === true || t.qualifiedOnly === true) continue;
     for (const m of t.members ?? []) open.add(m.name.toUpperCase());
   }
   for (const [upper, list] of declarationsIn(archives)) {
     if (list.some((d) => !d.internal)) open.add(upper);
   }
-  const hidden = types.filter(
-    (t) =>
+  const hiding = types.filter(
+    ({ t, library }) =>
       t.internal === true &&
       t.qualifiedOnly !== true &&
-      !uses.some((u) => u.message.includes(` of INTERNAL TYPE '${t.name}'`)) &&
+      !isCopy(copies, library, t.name.toUpperCase()) &&
+      !uses.some((u) => u.message.includes(told(library, t.name))) &&
       t.members?.some((m) => open.has(m.name.toUpperCase())) === true,
   );
-  if (hidden.length === 0) return [...archives];
+  if (hiding.length === 0 && copies.length === 0) return [...archives];
+  const hidden = new Set(hiding.map(({ t }) => t));
   return archives.map((a) =>
-    a.manifest.types.some((t) => hidden.includes(t))
+    a.manifest.types.some(
+      (t) =>
+        hidden.has(t) || isBesideCopy(a.manifest.name, t.name.toUpperCase()),
+    )
       ? {
           ...a,
           manifest: {
             ...a.manifest,
             types: a.manifest.types.map((t) =>
-              hidden.includes(t) ? { ...t, qualifiedOnly: true as const } : t,
+              hidden.has(t)
+                ? {
+                    ...t,
+                    qualifiedOnly: true as const,
+                    valuesByType: true as const,
+                  }
+                : isBesideCopy(a.manifest.name, t.name.toUpperCase())
+                  ? { ...t, besideCopy: true as const }
+                  : t,
             ),
           },
         }
@@ -338,12 +717,20 @@ export function internalLibraryNameUses(
   ast: CompilationUnit,
   archives: readonly StlibArchive[],
   library: string | undefined,
+  /** Those of {@link hiddenInternalNames}, `archives` being as loaded. */
+  hidden: ClashRenames,
   locate?: NameLocator,
+  copies: readonly LibraryReexport[] = [],
 ): CompileError[] {
   const declarations = archiveDeclarations(archives);
   if (!hasInternal(declarations)) return [];
   const c = new UseCollector(
-    internalRule(declarations, library),
+    internalRule(
+      declarations,
+      library,
+      (d, upper) => hidden.get(d.library)?.has(upper) === true,
+      copies,
+    ),
     namespacesOf(declarations),
     declaredNames(ast),
     locate,
@@ -354,10 +741,12 @@ export function internalLibraryNameUses(
 
 /** The uses, in a group compile, of what another library of the group or an archive declares INTERNAL. */
 export function siblingInternalNameUses(
-  ast: CompilationUnit,
-  siblings: readonly SiblingLibraryNamespace[],
-  ownerOf: (node: ASTNode) => string | undefined,
+  { ast, siblings, ownerOf }: GroupLibraries,
   archives: readonly StlibArchive[],
+  /** Those of {@link hiddenInternalNames}, `archives` being as loaded. */
+  hidden: ClashRenames,
+  /** Those of {@link hiddenSiblingNames}. */
+  hiddenSiblings: ReadonlyMap<string, ReadonlySet<string>>,
   locate?: NameLocator,
 ): CompileError[] {
   // A library of the group comes before an archive
@@ -370,7 +759,11 @@ export function siblingInternalNameUses(
   return siblings.flatMap((sibling) => {
     const view = ownedBy(ast, sibling.name.toUpperCase(), ownerOf);
     const c = new UseCollector(
-      internalRule(declarations, sibling.name),
+      internalRule(declarations, sibling.name, (d, upper) =>
+        d.archive === undefined
+          ? hiddenSiblings.get(d.library.toUpperCase())?.has(upper) === true
+          : hidden.get(d.library)?.has(upper) === true,
+      ),
       namespaces,
       declaredNames(view),
       locate,

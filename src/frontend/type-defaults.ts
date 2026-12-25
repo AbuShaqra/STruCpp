@@ -984,6 +984,7 @@ function pastTestNames<T>(
       changes.name = alias;
     } else if (
       node.enumType === undefined &&
+      node.defaultEnumType === undefined &&
       node.typedLiteral !== true &&
       (node.fieldAccess?.length ?? 0) === 0
     ) {

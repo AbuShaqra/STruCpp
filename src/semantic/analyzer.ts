@@ -256,6 +256,7 @@ import {
   ELEMENTARY_TYPES,
   enumBehindAlias,
   isTypeInCategory,
+  reachedOnlyQualified,
 } from "./type-utils.js";
 import {
   accessIndices,
@@ -12544,9 +12545,8 @@ export class SemanticAnalyzer {
         const type = sym.resolvedType as EnumType;
         const enumDecl = this.symbolTables.lookupType(type.name)?.declaration;
         if (
-          (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly ===
-            true ||
-          enumDecl?.qualifiedOnly === true
+          reachedOnlyQualified(sym.declaration) ||
+          reachedOnlyQualified(enumDecl)
         ) {
           return undefined;
         }
@@ -12937,7 +12937,7 @@ export class SemanticAnalyzer {
           );
           break;
         case "ForStatement":
-          if (!this.listRefused.has(stmt)) {
+          if (!this.listRefused.has(stmt) && stmt.globalList === undefined) {
             this.checkNameDeclared(
               stmt.controlVariable,
               scope,
@@ -13042,7 +13042,7 @@ export class SemanticAnalyzer {
           !this.listRefused.has(expr) &&
           !this.qualifiesUndefinedType(expr)
         ) {
-          this.checkNameDeclared(expr.name, scope, ctx, expr.sourceSpan);
+          this.checkNameDeclared(expr.name, scope, ctx, expr.sourceSpan, expr);
           this.refuseTempThroughThis(expr, ctx);
           this.refuseFunctionName(expr.name, scope, ctx, expr.sourceSpan);
           if (
@@ -14322,6 +14322,7 @@ export class SemanticAnalyzer {
     scope: Scope,
     ctx: UndeclaredVarContext,
     sourceSpan: { startLine: number; startCol: number; file?: string },
+    expr?: VariableExpression,
   ): void {
     const upper = name.toUpperCase();
     if (this.namesValuelessPou(upper, scope, ctx)) {
@@ -14400,7 +14401,7 @@ export class SemanticAnalyzer {
     // 6. Enum member names (bare enum values like Stopped, Running, Manual)
     const enumEntry = this.enumMemberMap.get(upper);
     if (enumEntry) {
-      if (enumEntry.typeName === null) {
+      if (enumEntry.typeName === null && expr?.defaultEnumType === undefined) {
         // Ambiguous — member exists in multiple enum types
         const types = enumEntry.conflictingTypes.join("' or '");
         this.addError(

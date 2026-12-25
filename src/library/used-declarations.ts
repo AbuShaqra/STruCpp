@@ -6,6 +6,7 @@
  * its C++ takes what the names stand for now: an archive records a digest of
  * each declaration used, so that a change of one is noticed.
  */
+import { declaredBeside } from "./clash-renames.js";
 import {
   declarationText,
   declaredNamesOf,
@@ -199,8 +200,20 @@ export function usesOf(
   archive: StlibArchive,
   others: readonly StlibArchive[],
   reads: Iterable<string> = [],
+  /** `others` as loaded: one renamed for this compile is recorded as declared. */
+  loaded: readonly StlibArchive[] = [],
 ): LibraryUse[] {
   const own = archive.manifest.name;
+  const asLoaded = (use: Used): Used => {
+    const { name } = use.owner.manifest;
+    const owner = loaded.find((a) => a.manifest.name === name);
+    if (owner === undefined || owner === use.owner) return use;
+    const declared = declaredBeside(use.declaration.entry.name, name);
+    const declaration = indexOf(owner)
+      .declared.get(declared.toUpperCase())
+      ?.find((d) => d.kind === use.declaration.kind);
+    return declaration === undefined ? use : { ...use, owner, declaration };
+  };
   const byName = new Map(others.map((a) => [a.manifest.name, a]));
   const used = new Map<ManifestDeclaration, Used>();
   const queue: Used[] = [];
@@ -249,6 +262,7 @@ export function usesOf(
     }
   }
   return [...used.values()]
+    .map(asLoaded)
     .filter(({ declaration }) => !isMadeName(declaration.entry.name))
     .map(({ owner, declaration, values }): LibraryUse => {
       const parts = partsOf(declaration);
