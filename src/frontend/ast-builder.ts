@@ -7,7 +7,8 @@
  * the parser into the Abstract Syntax Tree (AST) defined in ast.ts.
  */
 
-import { holdsCall, walkAST } from "../ast-utils.js";
+import { writeOutFor } from "./for-target.js";
+import { walkAST } from "../ast-utils.js";
 import type { CstNode, IToken } from "chevrotain";
 import {
   decodeStringLiteral,
@@ -2799,24 +2800,7 @@ export class ASTBuilder {
     const target = variableNodes[0]
       ? this.buildVariableExpression(variableNodes[0])
       : this.createDummyVariable(node);
-    // `r REF= F().a;`: built like a primary expression, for the type checker to refuse.
-    const callNode = getFirstNode(children.callResultTarget);
-    const thisNode = getFirstNode(children.thisAccess);
-    const constantNode = getFirstNode(children.expression);
-    // `r REF= (k)`: the variable itself
-    let constant = constantNode
-      ? this.buildExpression(constantNode)
-      : undefined;
-    while (constant?.kind === "ParenthesizedExpression") {
-      constant = constant.expression;
-    }
-    const source =
-      constant ??
-      (callNode ? this.buildPrimaryExpression(callNode) : undefined) ??
-      (thisNode ? this.buildThisAccessExpression(thisNode) : undefined) ??
-      (variableNodes[1]
-        ? this.buildVariableExpression(variableNodes[1])
-        : this.createDummyVariable(node));
+    const source = this.buildRefSource(children, node, variableNodes[1]);
 
     return {
       kind: "RefAssignStatement",
@@ -2895,7 +2879,10 @@ export class ASTBuilder {
     let stored: Expression | undefined;
     for (let i = targets.length - 1; i >= 0; i--) {
       const target = targets[i]!();
-      const read = stored === undefined ? value : targets[i + 1]!();
+      const read =
+        stored === undefined
+          ? value
+          : { ...targets[i + 1]!(), made: "copy" as const };
       if (stored !== undefined) this.shareIndices(stored, read);
       out.push({
         kind: "AssignmentStatement",
@@ -2903,6 +2890,7 @@ export class ASTBuilder {
         target,
         value: read,
         chained: true,
+        ...(i > 0 ? { made: "node" as const } : {}),
         ...(stored !== undefined ? { readsTarget: true as const } : {}),
       });
       stored = target;
@@ -2959,6 +2947,7 @@ export class ASTBuilder {
     const bool = (b: boolean): LiteralExpression => ({
       kind: "LiteralExpression",
       sourceSpan: value.sourceSpan,
+      made: "copy",
       literalType: "BOOL",
       value: b,
       rawValue: b ? "TRUE" : "FALSE",
@@ -2998,6 +2987,7 @@ export class ASTBuilder {
             {
               kind: "IfStatement",
               sourceSpan,
+              made: "copy",
               condition: structuredClone(target),
               thenStatements: [],
               elsifClauses: [],
@@ -3006,7 +2996,14 @@ export class ASTBuilder {
           ]
         : call === undefined
           ? []
-          : [{ kind: "FunctionCallStatement", sourceSpan, call }],
+          : [
+              {
+                kind: "FunctionCallStatement",
+                sourceSpan,
+                made: "copy",
+                call,
+              },
+            ],
     };
   }
 
@@ -3022,13 +3019,14 @@ export class ASTBuilder {
         (operator.children as CstChildren).Identifier,
       )[0]?.image.toUpperCase() === "S";
     const sourceSpan = nodeToSourceSpan(node);
-    const read = buildTarget();
+    const read = { ...buildTarget(), made: "copy" as const };
     const target = buildTarget();
     this.shareIndices(target, read);
     const valueExpr: BinaryExpression = set
       ? {
           kind: "BinaryExpression",
           sourceSpan,
+          made: "node",
           operator: "OR",
           left: read,
           right: value,
@@ -3036,11 +3034,13 @@ export class ASTBuilder {
       : {
           kind: "BinaryExpression",
           sourceSpan,
+          made: "node",
           operator: "AND",
           left: read,
           right: {
             kind: "UnaryExpression",
             sourceSpan,
+            made: "node",
             operator: "NOT",
             // Code generation writes only the parentheses the tree holds
             operand: {
@@ -3059,7 +3059,11 @@ export class ASTBuilder {
     };
   }
 
-  /** Mark the calls two copies of one target start with, and their indices with calls, to be computed once. */
+  /**
+   * Mark the calls two copies of one target start with, and their indices, to
+   * be computed once. A name may be a PROPERTY: code generation leaves out
+   * the indices that run no code.
+   */
   private shareIndices(target: Expression, copy: Expression): void {
     if (
       target.kind === "CallResultAccessExpression" &&
@@ -3081,7 +3085,9 @@ export class ASTBuilder {
     const copies = indices(copy);
     for (const [i, index] of indices(target).entries()) {
       const other = copies[i];
-      if (other === undefined || !holdsCall(index)) continue;
+      if (other === undefined || index.kind === "LiteralExpression") {
+        continue;
+      }
       index.computedOnce = other.computedOnce = ++this.sharedIndexCount;
     }
   }
@@ -3127,9 +3133,16 @@ export class ASTBuilder {
       const elsifStatements = this.extractStatementsFromList(
         statementLists[i + 1],
       );
+      const last = statementLists[i + 1] ?? expressions[i + 1];
+      const keyword = tokenToSourceSpan(elsifTokens[i]!);
+      const end = last !== undefined ? spanOfNode(last) : keyword;
       elsifClauses.push({
         kind: "ElsifClause",
-        sourceSpan: tokenToSourceSpan(elsifTokens[i]!),
+        // An empty statement list has no end of its own
+        sourceSpan:
+          end.endLine >= keyword.endLine
+            ? { ...keyword, endLine: end.endLine, endCol: end.endCol }
+            : keyword,
         condition: elsifCondition,
         statements: elsifStatements,
       });
@@ -3187,22 +3200,6 @@ export class ASTBuilder {
       ? getAllNodes((stmtListNode.children as CstChildren).statement).length
       : 0;
 
-    // A refused control variable (the parse error says so): a loop, for the checks of its body
-    if (children.memberSteps !== undefined || children.THIS !== undefined) {
-      return {
-        kind: "WhileStatement",
-        sourceSpan: nodeToSourceSpan(node),
-        condition: {
-          kind: "LiteralExpression",
-          sourceSpan: nodeToSourceSpan(node),
-          literalType: "BOOL",
-          value: true,
-          rawValue: "TRUE",
-        },
-        body,
-      };
-    }
-
     // Use conditional spreading for optional step to comply with exactOptionalPropertyTypes
     const forStmt: ForStatement = {
       kind: "ForStatement",
@@ -3217,17 +3214,62 @@ export class ASTBuilder {
         : {}),
       ...this.unterminatedEnd(children, "END_FOR"),
     };
+    const target = this.forTarget(children, identifiers[0]);
+    const loop: Statement[] =
+      target === undefined ? [forStmt] : writeOutFor(forStmt, target);
     if (permissiveEnd && endExpr !== undefined && endValue !== undefined) {
       const init: AssignmentStatement = {
         kind: "AssignmentStatement",
         sourceSpan: endExpr.sourceSpan,
-        target: endExpr,
+        made: "node",
+        target: { ...structuredClone(endExpr), made: "copy" },
         value: endValue,
         permissiveForEnd: true,
       };
-      return [init, forStmt];
+      return [init, ...loop];
     }
-    return forStmt;
+    return loop.length === 1 ? forStmt : loop;
+  }
+
+  /** The control variable of a FOR written with a path: `s.a`, `ar[1]`, `p^` or `THIS^.a`. */
+  private forTarget(
+    children: CstChildren,
+    name: IToken | undefined,
+  ): VariableExpression | undefined {
+    const stepsNode = getFirstNode(children.memberSteps);
+    const own = getFirstToken(children.THIS);
+    if (stepsNode === undefined && own === undefined) return undefined;
+    const steps = stepsNode
+      ? this.buildAccessChain(stepsNode.children as CstChildren, 0)
+      : [];
+    const first = tokenToSourceSpan((own ?? name)!);
+    const last = stepsNode ? nodeToSourceSpan(stepsNode) : first;
+    const sourceSpan = {
+      ...first,
+      endLine: last.endLine,
+      endCol: last.endCol,
+    };
+    if (own !== undefined) {
+      const caret = steps[0]?.kind === "dereference";
+      const [member, ...rest] = caret ? steps.slice(1) : steps;
+      if (member?.kind === "field") {
+        return {
+          ...this.selfAccessVariable("THIS", member.name, rest, sourceSpan),
+          ...(caret ? { selfCaret: true as const } : {}),
+        };
+      }
+    }
+    return {
+      kind: "VariableExpression",
+      sourceSpan,
+      name: (own ?? name)!.image,
+      subscripts: steps.flatMap((s) =>
+        s.kind === "subscript" ? s.indices : [],
+      ),
+      fieldAccess: steps.flatMap((s) => (s.kind === "field" ? [s.name] : [])),
+      isDereference: steps.some((s) => s.kind === "dereference"),
+      accessChain: steps,
+    };
   }
 
   /**
@@ -5269,19 +5311,27 @@ export class ASTBuilder {
     };
   }
 
-  /** The source of a THIS or SUPER member's `REF=`: a variable, `THIS^` or `THIS.x`. */
-  private buildRefSource(children: CstChildren, node: CstNode): Expression {
-    const thisNode = getFirstNode(children.thisAccess);
-    if (thisNode) return this.buildThisAccessExpression(thisNode);
-    const superNode = getFirstNode(children.superAccess);
-    if (superNode) return this.buildSuperAccessExpression(superNode);
+  /** The source of `REF=`: the variable `sourceNode`, `THIS^`, `THIS.x`, a call and its selectors, or a constant. */
+  private buildRefSource(
+    children: CstChildren,
+    node: CstNode,
+    sourceNode: CstNode | undefined,
+  ): Expression {
     const constantNode = getFirstNode(children.expression);
     if (constantNode) {
-      return (
-        this.buildExpression(constantNode) ?? this.createDummyLiteral(node)
-      );
+      // `r REF= (k)`: the variable itself
+      let constant = this.buildExpression(constantNode);
+      while (constant?.kind === "ParenthesizedExpression") {
+        constant = constant.expression;
+      }
+      if (constant !== undefined) return constant;
     }
-    const sourceNode = getFirstNode(children.variable);
+    // `r REF= F().a`: built like a primary expression, for the type checker to judge
+    const callNode = getFirstNode(children.callResultTarget);
+    const call = callNode && this.buildPrimaryExpression(callNode);
+    if (call !== undefined) return call;
+    const thisNode = getFirstNode(children.thisAccess);
+    if (thisNode) return this.buildThisAccessExpression(thisNode);
     return sourceNode
       ? this.buildVariableExpression(sourceNode)
       : this.createDummyVariable(node);
@@ -5338,7 +5388,11 @@ export class ASTBuilder {
         kind: "RefAssignStatement",
         sourceSpan: nodeToSourceSpan(node),
         target,
-        source: this.buildRefSource(children, node),
+        source: this.buildRefSource(
+          children,
+          node,
+          getFirstNode(children.variable),
+        ),
       };
     }
 
@@ -5433,7 +5487,11 @@ export class ASTBuilder {
           kind: "RefAssignStatement",
           sourceSpan: nodeToSourceSpan(node),
           target: buildTarget(),
-          source: this.buildRefSource(children, node),
+          source: this.buildRefSource(
+            children,
+            node,
+            getFirstNode(children.variable),
+          ),
         };
       }
       const exprNode = getFirstNode(children.expression);
@@ -6018,6 +6076,7 @@ function setFileOnSpans(root: unknown, fileName: string): void {
     ) {
       (span as Record<string, unknown>).file = fileName;
     }
+    if (node instanceof Map) stack.push(...node.values());
     for (const [key, value] of Object.entries(obj)) {
       if (key === "sourceSpan") continue;
       if (Array.isArray(value)) {

@@ -329,7 +329,7 @@ END_PROGRAM
       const errors = (body: string): string =>
         messages(build(TYPES + pou("S", body) + main("S", "")).errors).join();
       expect(errors("F.fb(b := 4, q := z);")).toContain(
-        "FI has no input or output named B",
+        "FI has no input or output named b",
       );
       expect(errors("F.n.fb(b := 4, q := z);")).toContain("no input or output");
       expect(errors("F.fb(a := 's', q := z);")).toContain(
@@ -339,8 +339,8 @@ END_PROGRAM
       expect(errors("F.x(a := 4);")).toContain("Cannot call 'F.x'");
       expect(errors("F.n(a := 4);")).toContain("Cannot call 'F.n'");
       expect(errors("F.fs(a := 4);")).toContain("Cannot call 'F.fs'");
-      expect(errors("F.nope();")).toContain("Cannot call method 'NOPE'");
-      expect(errors("F.fb.nope();")).toContain("has no method 'NOPE'");
+      expect(errors("F.nope();")).toContain("Cannot call method 'nope'");
+      expect(errors("F.fb.nope();")).toContain("has no method 'nope'");
     });
   }
 

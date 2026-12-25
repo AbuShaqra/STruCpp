@@ -7,9 +7,12 @@
  * for cross-library function resolution.
  */
 
+import { globalConstantProblem } from "../global-constants.js";
+import { recordedEnumNumbers } from "./constant-lookup.js";
 import type {
   LibraryGlobalEntry,
   LibraryManifest,
+  LibraryUse,
   LibraryTypeEntry,
   LibraryFunctionEntry,
   LibraryFBEntry,
@@ -387,13 +390,14 @@ export function buildLibraryTypeDefinition(
 }
 
 /** An integer literal expression of `value`, as the parser builds one. */
-function integerLiteral(value: number): Expression {
+function integerLiteral(value: number | bigint): Expression {
+  const digits = String(value).replace("-", "");
   const literal: Expression = {
     kind: "LiteralExpression",
     sourceSpan: createDefaultSourceSpan(),
     literalType: "INT",
-    value: Math.abs(value),
-    rawValue: String(Math.abs(value)),
+    value: Number(digits),
+    rawValue: digits,
   };
   return value < 0
     ? {
@@ -410,6 +414,7 @@ function libraryEnumDefinition(
   t: LibraryTypeEntry,
   members: NonNullable<LibraryTypeEntry["members"]>,
 ): EnumDefinition {
+  const numbers = recordedEnumNumbers(members);
   return {
     kind: "EnumDefinition",
     sourceSpan: createDefaultSourceSpan(),
@@ -427,13 +432,11 @@ function libraryEnumDefinition(
     ...(typeof t.defaultMember === "string"
       ? { defaultValue: t.defaultMember }
       : {}),
-    members: members.map((m) => ({
+    members: members.map((m, i) => ({
       kind: "EnumMember" as const,
       sourceSpan: createDefaultSourceSpan(),
       name: m.name,
-      ...(typeof m.value === "number"
-        ? { value: integerLiteral(m.value) }
-        : {}),
+      ...(m.value !== undefined ? { value: integerLiteral(numbers[i]!) } : {}),
     })),
   };
 }
@@ -488,6 +491,9 @@ function makeVarSymbol(
     // block, whatever the instance's own qualifier — so the manifest's flag
     // travels onto the symbol rather than being re-derived at the use site.
     isRetain: v.retain === true,
+    ...(v.readOnly === true && direction !== "inout"
+      ? { isReadOnly: true as const }
+      : {}),
     ...(v.nonRetain === true ? { isNonRetain: true as const } : {}),
     ...(v.static === true ? { isStatic: true as const } : {}),
     // Only present when the library's codegen mangled the member; the walk
@@ -1121,11 +1127,9 @@ export function registerLibrarySymbols(
       const bareType = symbolTables.globalScope.lookupTypeLikeLocal(t.name);
       const enumType =
         t.cppName !== undefined && bareType !== typeSymbol ? t.cppName : t.name;
-      // A value without one written follows the one before it.
-      let next = 0;
-      t.members.forEach((m) => {
-        const value = typeof m.value === "number" ? m.value : next;
-        next = value + 1;
+      const numbers = recordedEnumNumbers(t.members);
+      t.members.forEach((m, i) => {
+        const value = Number(numbers[i]!);
         try {
           symbolTables.globalScope.defineFromLibrary(
             {
@@ -1758,6 +1762,31 @@ function recoverParameters(manifest: LibraryManifest, chunks: unknown[]): void {
   }
 }
 
+/** The well-formed entries of an archive's `uses`; one of a later compiler's making is left out. */
+function loadedUses(value: unknown): LibraryUse[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const isCount = (n: unknown): boolean =>
+    n === undefined || (Number.isInteger(n) && Number(n) >= 0);
+  return value.filter((use: unknown): use is LibraryUse => {
+    if (typeof use !== "object" || use === null) return false;
+    const u = use as Record<string, unknown>;
+    return (
+      typeof u.library === "string" &&
+      typeof u.name === "string" &&
+      typeof u.digest === "string" &&
+      ["type", "functionBlock", "interface", "function", "global"].includes(
+        String(u.kind),
+      ) &&
+      (u.values === undefined || u.values === true) &&
+      isCount(u.inputs) &&
+      isCount(u.outputs) &&
+      (u.members === undefined ||
+        (Array.isArray(u.members) &&
+          u.members.every((m) => typeof m === "string")))
+    );
+  });
+}
+
 /**
  * Load a `.stlib` archive from a parsed JSON object.
  * Validates the archive structure including formatVersion, manifest, headerCode,
@@ -1838,6 +1867,9 @@ export function loadStlibArchive(json: unknown): StlibArchive {
     }>;
   }
 
+  const uses = loadedUses(obj.uses);
+  if (uses !== undefined) archive.uses = uses;
+
   // Optional globalConstants
   if (
     obj.globalConstants !== null &&
@@ -1849,12 +1881,13 @@ export function loadStlibArchive(json: unknown): StlibArchive {
     for (const [key, val] of Object.entries(
       obj.globalConstants as Record<string, unknown>,
     )) {
-      if (typeof val !== "number") {
+      const problem = globalConstantProblem(key, val);
+      if (problem !== undefined) {
         throw new LibraryManifestError(
-          `Invalid stlib archive: globalConstants["${key}"] must be a number, got ${typeof val}`,
+          `Invalid stlib archive: globalConstants: ${problem}`,
         );
       }
-      gc[key] = val;
+      gc[key] = val as number;
     }
     archive.globalConstants = gc;
   }

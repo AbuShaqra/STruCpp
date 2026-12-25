@@ -11,6 +11,7 @@
  */
 
 import type {
+  AssignmentStatement,
   Statement,
   EnumType,
   Expression,
@@ -37,6 +38,7 @@ import {
   sourceNamesOverLibraryEnums,
   withLibraryEnumMembers,
 } from "../semantic/type-utils.js";
+import { lookupBaseType } from "../semantic/iec-types-data.js";
 import { FbExitPlan } from "../semantic/fb-exit.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { walkAST } from "../ast-utils.js";
@@ -59,6 +61,26 @@ function namesIn(value: Expression | undefined): Set<string> {
     }
   });
   return names;
+}
+
+/** The access to what the first `count` steps of `target` lead to. */
+function upToStep(
+  target: VariableExpression,
+  count: number,
+): VariableExpression {
+  const steps = (
+    target.accessChain ??
+    target.fieldAccess.map((name) => ({ kind: "field" as const, name }))
+  ).slice(0, count);
+  return {
+    kind: "VariableExpression",
+    sourceSpan: target.sourceSpan,
+    name: target.name,
+    subscripts: [],
+    isDereference: false,
+    fieldAccess: steps.flatMap((s) => (s.kind === "field" ? [s.name] : [])),
+    accessChain: steps,
+  };
 }
 
 /** The access to member `names` of what `instance` names. */
@@ -486,6 +508,22 @@ export class TestCodeGenerator extends CodeGenerator {
     return this.scalarTypeInit(type);
   }
 
+  /** Whether `type` may be an ARRAY, a STRUCT, a block or a PROGRAM: it is not elementary, a reference or an INTERFACE. */
+  holdsMembers(type: TypeReference): boolean {
+    if (
+      (type.referenceKind ?? "none") !== "none" ||
+      (type.referenceChain?.length ?? 0) > 0
+    ) {
+      return false;
+    }
+    if (type.arrayDimensions !== undefined) return true;
+    const base = this.comparedAliasBase(type.name);
+    return (
+      lookupBaseType(base) === undefined &&
+      !this.knownInterfaceTypes.has(base.toUpperCase())
+    );
+  }
+
   /** The C++ name a SETUP member is declared under. */
   setupDeclarationName(name: string): string {
     return this.setupMangledNames.get(name.toUpperCase()) ?? name;
@@ -547,6 +585,26 @@ export class TestCodeGenerator extends CodeGenerator {
       indent,
     );
     return this.output.splice(before);
+  }
+
+  /** The value an output has before a test sets it, put back when the test is over. */
+  protected override keepMockedOutput(
+    stmt: AssignmentStatement,
+    indent: string,
+  ): void {
+    const { target, mockedOutput } = stmt;
+    if (
+      mockedOutput === undefined ||
+      mockedOutput.reference ||
+      target.kind !== "VariableExpression"
+    ) {
+      return;
+    }
+    const { steps } = mockedOutput;
+    const instance = upToStep(target, steps - 1);
+    const flag = this.generateLvalue(withMembers(instance, ["__mocked_"]));
+    const output = this.generateLvalue(upToStep(target, steps));
+    this.emit(`${indent}strucpp::mock_keep_output(${flag}, ${output});`);
   }
 
   /** How often the mocked `instance` was called, as a C++ expression. */
@@ -614,7 +672,7 @@ export class TestCodeGenerator extends CodeGenerator {
           isDereference: false,
         });
         const spelled =
-          this.options.spellings?.(member.toUpperCase()) ?? member;
+          this.options.spellings?.(member.toUpperCase(), name) ?? member;
         return `if (e == strucpp::enum_number(${enumerator})) return "${spelled}";`;
       });
       return `strucpp::ShownEnum{strucpp::enum_number(${value}), [](int64_t e) -> const char* { ${names.join(" ")} return nullptr; }}`;
@@ -745,6 +803,11 @@ export class TestCodeGenerator extends CodeGenerator {
   /** Generate C++ statement(s) and append to output buffer. */
   emitStatement(stmt: Statement, indent: string): void {
     this.generateStatements([stmt], indent);
+  }
+
+  /** Generate C++ statements that follow each other and append to output buffer. */
+  emitStatements(stmts: Statement[], indent: string): void {
+    this.generateStatements(stmts, indent);
   }
 
   /** Emit a nested assertion or mock statement through `emitter`. */

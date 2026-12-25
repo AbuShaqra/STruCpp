@@ -301,6 +301,8 @@ class PouRenamer {
       string,
       LibraryFunctionCppName
     >,
+    /** Upper-cased names of the unit's own FUNCTIONs: a bare call is one of theirs. */
+    private readonly ownFunctions: ReadonlySet<string> = new Set(),
   ) {}
 
   /** The C++ name of the library FUNCTION `call` calls, when it has one of its own. */
@@ -314,7 +316,7 @@ class PouRenamer {
     const ours =
       call.libraryFunction !== undefined
         ? call.libraryFunction.toUpperCase() === fn.library
-        : this.std.lookup(upper) === undefined;
+        : !this.ownFunctions.has(upper) && this.std.lookup(upper) === undefined;
     return ours ? fn.cppName : undefined;
   }
 
@@ -702,6 +704,7 @@ export function renameRuntimeCollidingPous(
     functions,
     enumTypes,
     library.functions,
+    new Set(ast.functions.map((f) => f.name.toUpperCase())),
   );
   renamersByUnit.set(ast, renamer);
 
@@ -794,6 +797,7 @@ export function renameRuntimeCollidingPous(
         for (const m of fb.methods) names.add(m.name.toUpperCase());
         base = fb.extends?.toUpperCase();
       }
+      for (const n of owner.functionsPastPrivate ?? []) names.delete(n);
     }
     return names;
   };

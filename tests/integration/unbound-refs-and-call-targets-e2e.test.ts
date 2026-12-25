@@ -219,7 +219,7 @@ describe("an untyped constant expression as a FOR bound", () => {
 describe("a call of the own body through THIS", () => {
   const RUN = `FUNCTION_BLOCK A VAR_INPUT a : INT; END_VAR VAR_OUTPUT q : INT; END_VAR VAR n : INT; END_VAR
 METHOD PUBLIC M : INT THIS^(a := 3, q => M); END_METHOD
-METHOD PUBLIC K : INT THIS^(4); K := q; END_METHOD
+METHOD PUBLIC K : INT THIS^(a := 4); K := q; END_METHOD
 METHOD PUBLIC E THIS^(); END_METHOD
 n := n + 1; q := n * 10 + a;
 END_FUNCTION_BLOCK

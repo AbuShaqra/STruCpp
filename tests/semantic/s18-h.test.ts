@@ -319,7 +319,7 @@ END_PROGRAM`,
       { features: QUERY_FEATURES },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Interface 'IA' has no method 'NOPE'",
+      "Interface 'IA' has no method 'Nope'",
     ]);
   });
 

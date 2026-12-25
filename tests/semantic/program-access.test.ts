@@ -92,7 +92,7 @@ END_PROGRAM
     expect(lines(compile(src, ON))).toEqual([
       "20:8: VAR_TEMP 'tmp' of PROGRAM PRG_A cannot be reached from another POU",
       "21:8: PROGRAM PRG_A has no variable 'NOPE'",
-      "22:3: PROGRAM PRG_A has no method or action 'MISSING'",
+      "22:3: PROGRAM PRG_A has no method or action 'Missing'",
     ]);
   });
 

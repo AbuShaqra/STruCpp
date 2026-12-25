@@ -276,8 +276,11 @@ PROGRAM cycle boundaries, so every elementary leaf can be forced on its own.
 ### Line Mapping
 
 The code generator tracks ST source line -> C++ output line correspondence in `lineMap` for debugger
-integration and diagnostics against the original ST source. Optional `#line` directives and source comments
-can be emitted for direct C++ debugging. With `#line` directives on, a `#line` naming the generated file
+integration and diagnostics against the original ST source. In the result of `compile()`, `lineMap` (the
+C++ file) and `headerLineMap` (the header) hold the lines of the primary source only; `lineMapsByFile` has both
+maps of every source by its file name, the primary one and each of `additionalSources`. With the option
+`lineMapping: false`, `lineMap` and `headerLineMap` are empty and `lineMapsByFile` is absent. Optional `#line`
+directives can be emitted for direct C++ debugging. With `#line` directives on, a `#line` naming the generated file
 (`cppFileName`, default `generated.cpp`, or `headerFileName`) follows each body. It is numbered and named per
 output after generation: in each per-TU `cppFiles` entry it names that file and counts that file's lines; in
 the concatenated `cppCode` and in the header it names `cppFileName`/`headerFileName` and counts theirs.

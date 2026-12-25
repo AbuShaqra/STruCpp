@@ -334,7 +334,7 @@ ${CFG}`,
         .map((w) => w.message)
         .filter((m) => m.includes("not debuggable")),
     ).toEqual([
-      "RP is not debuggable: a POINTER TO holds an address, which the debugger cannot show or write.",
+      "RP is not debuggable: a POINTER TO holds an address, which the debugger cannot show or write. RETAIN does not keep it.",
     ]);
   });
 });

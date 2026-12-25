@@ -72,7 +72,7 @@ describe("global named like a runtime name", () => {
     expect(r.cppCode).toContain(
       "DIVTIME->write(strucpp::iec_add<DINT_t>({DIVTIME->read(), 1}));",
     );
-    expect(r.debugTableCpp).toContain("(void*)&DIVTIME_.value");
+    expect(r.debugTableCpp).toContain("(void*)&::strucpp::DIVTIME_.value");
   });
 
   it("renames a library global in the library and its user", () => {

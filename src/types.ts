@@ -10,7 +10,7 @@
  * Compilation options for the STruC++ compiler.
  */
 export interface CompileOptions {
-  /** Enable debug mode with additional output */
+  /** Mark empty bodies and the set-up of tasks by comments in the C++; the code is the same. */
   debug: boolean;
 
   /**
@@ -46,23 +46,24 @@ export interface CompileOptions {
    */
   pragmaDefines?: Record<string, string>;
 
-  /** Generate line mapping between ST and C++ */
+  /** Fill `lineMap`, `headerLineMap` and `lineMapsByFile` of the result; false leaves them empty (default true). */
   lineMapping: boolean;
 
-  /** Optimization level (0 = none, 1 = basic, 2 = full) */
+  /** Has no effect: the generated C++ is the same at each level. Kept for compatibility. */
   optimizationLevel: 0 | 1 | 2;
 
-  /** Output directory for generated files */
+  /** Has no effect: compile() writes no file. Kept for compatibility. */
   outputDir?: string;
 
   /** Include #line directives in generated C++ */
   lineDirectives?: boolean;
 
-  /** Absolute source path used in #line directives (for debugger file resolution).
-   *  Falls back to fileName when not set. */
+  /** Absolute path of the primary source used in #line directives (for debugger
+   *  file resolution). Falls back to fileName when not set. The code of
+   *  `additionalSources` names their own `fileName`. */
   lineDirectiveFileName?: string;
 
-  /** Include ST source as comments in generated C++ */
+  /** Has no effect: no ST source is written into the C++. Kept for compatibility. */
   sourceComments?: boolean;
 
   /** Header filename to use in #include directive (default: "generated.hpp") */
@@ -217,7 +218,7 @@ export interface CompileError {
   /** End line number (1-indexed). Falls back to line if not set. */
   endLine?: number;
 
-  /** End column number (1-indexed). Falls back to column if not set. */
+  /** The column after the last one (1-indexed). Falls back to column + 1 if not set. */
   endColumn?: number;
 
   /** Severity of the message */
@@ -249,8 +250,15 @@ export interface CompileError {
   /** Containing POU kind. */
   pouKind?: "PROGRAM" | "FUNCTION" | "FUNCTION_BLOCK";
 
+  /** The METHOD, ACTION or PROPERTY of the POU that holds the error (uppercased). */
+  memberName?: string;
+
+  /** Kind of `memberName`; an accessor of a PROPERTY is its GET or SET. */
+  memberKind?: "METHOD" | "ACTION" | "GET" | "SET";
+
   /**
-   * Which structural section of the POU the error sits in:
+   * Which structural section of the POU the error sits in, or of its member
+   * when `memberName` is set:
    *   - 'var-block': inside any VAR…END_VAR block
    *   - 'body': in the executable body
    *   - 'interface': in the POU header / between sections (rare)
@@ -258,9 +266,11 @@ export interface CompileError {
   section?: "var-block" | "body" | "interface";
 
   /**
-   * 1-indexed line within the POU body (only set when section === 'body').
-   * The OpenPLC Editor's Monaco body view starts at line 1 with the first
-   * body statement, so this matches what the user sees.  For 'var-block'
+   * 1-indexed line within the body of the POU, or of its member when
+   * `memberName` is set (only set when section === 'body').  The body starts
+   * behind the header and the VAR blocks at its first line that is not blank,
+   * be it a comment, a directive, an IL instruction or a statement, so this
+   * matches the OpenPLC Editor's Monaco body view.  For 'var-block'
    * the editor uses `line` directly because the var block is at the top of
    * the per-POU file and lines align.
    */
@@ -284,6 +294,15 @@ export interface LineMapEntry {
 
   /** Last C++ line for this ST line */
   cppEndLine: number;
+}
+
+/** The line maps of one ST source. */
+export interface SourceLineMaps {
+  /** ST line to C++ implementation lines */
+  lineMap: Map<number, LineMapEntry>;
+
+  /** ST line to C++ header lines */
+  headerLineMap: Map<number, LineMapEntry>;
 }
 
 /**
@@ -332,7 +351,8 @@ export interface CompileResult {
 
   /**
    * With emitChunkMarkers (a library compile): each FUNCTION's and METHOD's
-   * effects beyond its parameters, by upper-case name (`F`, `FB.M`).
+   * effects beyond its parameters, by upper-case name (`F`, `FB.M`), and each
+   * accessor's (`FB.P#GET`, `FB.P#SET`).
    */
   pouEffects?: Map<
     string,
@@ -361,11 +381,17 @@ export interface CompileResult {
   /** With emitChunkMarkers and feature fb_exit: the FUNCTION_BLOCKs and STRUCTs (upper case) with FB_exit work, manifest `fbExit`. */
   fbExitTypes?: Set<string>;
 
-  /** Line mapping from ST line numbers to C++ implementation line ranges */
+  /**
+   * Line mapping from the primary source's line numbers to C++ implementation
+   * line ranges. Empty when the option `lineMapping` is off.
+   */
   lineMap: Map<number, LineMapEntry>;
 
-  /** Line mapping from ST line numbers to C++ header line ranges */
+  /** Line mapping from the primary source's line numbers to C++ header line ranges */
   headerLineMap: Map<number, LineMapEntry>;
+
+  /** The line maps of each source by its file name, the primary source and `additionalSources`. */
+  lineMapsByFile?: Map<string, SourceLineMaps>;
 
   /** Compilation errors */
   errors: CompileError[];
@@ -373,7 +399,7 @@ export interface CompileResult {
   /** Compilation warnings */
   warnings: CompileError[];
 
-  /** Optional debug information */
+  /** Never set; the debug table is `debugMap` and `debugTableCpp`. Kept for compatibility. */
   debugInfo?: unknown;
 
   /** Parsed AST (only populated on successful compilation) */
@@ -393,6 +419,9 @@ export interface CompileResult {
 
   /** Declarations a compiled library exports that are another library's. */
   libraryReexports?: readonly import("./library/library-merged-declarations.js").LibraryReexport[];
+
+  /** What the constant expressions of each compiled library read. */
+  constantReads?: import("./library/constant-reads.js").ConstantReads;
 
   /**
    * With cppNamesAsDeclared: the libraries as this compile named them. One

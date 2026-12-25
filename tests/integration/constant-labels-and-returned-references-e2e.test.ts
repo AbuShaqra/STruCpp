@@ -504,10 +504,10 @@ describe.skipIf(!hasGpp)(
         }).errors.map((e) => e.message);
       expect(errors("FR().Inc(d := 2)")).toEqual([]);
       expect(errors("FR().Inc(zz := 2)")).toEqual([
-        "Method 'Inc' of 'FB_C' has no parameter named 'ZZ'",
+        "Method 'Inc' of 'FB_C' has no parameter named 'zz'",
       ]);
       expect(errors("FR().Nope(1)")).toEqual([
-        "Function block 'FB_C' has no method 'NOPE'",
+        "Function block 'FB_C' has no method 'Nope'",
       ]);
       expect(errors("FR().Inc(1, 2)")).toEqual([
         "Method 'Inc' of 'FB_C' takes 1 argument, got 2",

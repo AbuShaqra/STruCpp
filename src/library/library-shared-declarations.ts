@@ -48,6 +48,7 @@ import type {
   LibraryManifest,
   StlibArchive,
 } from "./library-manifest.js";
+import { clashRenamedName } from "./clash-renames.js";
 import { listQualifiedName } from "../semantic/global-lists.js";
 import { libraryStNamespace } from "../semantic/library-namespaces.js";
 import {
@@ -179,6 +180,8 @@ export function planSharedDeclarationNames(
   metadata: LibraryGroupCompileMetadata,
   merged: MergedDeclarations = new Map(),
   elsewhere: NamedElsewhere = () => false,
+  /** Names to give a C++ name of their own although one library declares them, by upper-cased library. */
+  hidden: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): SharedDeclarationPlan {
   const canonical = new Map<string, LibraryGroupLibrary>();
   for (const library of metadata.libraries) {
@@ -240,7 +243,9 @@ export function planSharedDeclarationNames(
     for (const [upper, declaration] of libraryDeclarations) {
       const all = declarationsByUpper.get(upper) ?? [];
       const libraries = new Set(all.map((d) => d.library.toUpperCase()));
-      if (libraries.size < 2) continue;
+      if (libraries.size < 2 && hidden.get(libUpper)?.has(upper) !== true) {
+        continue;
+      }
       const base = `${upper}__${segment}`;
       const hasTypes = [...declaration.kinds].some((k) => TYPE_KINDS.has(k));
       const hasGlobals = declaration.kinds.has("global");
@@ -334,11 +339,19 @@ export function planSharedDeclarationNames(
   // A name two libraries declare, written bare in one that does not: the first's
   const borrowed = new Map<string, Map<string, NamePlan>>();
   const everyName = new Map<string, Set<string>>();
+  /** Of these, the names of more than a global or a list. */
+  const hidingTypes = new Map<string, Set<string>>();
   for (const declaration of ownership.declarations) {
     const libUpper = declaration.library.toUpperCase();
     const own = everyName.get(libUpper) ?? new Set<string>();
     own.add(declaration.name.toUpperCase());
     everyName.set(libUpper, own);
+    if (declaration.kind === "global" || declaration.kind === "globalList") {
+      continue;
+    }
+    const hiding = hidingTypes.get(libUpper) ?? new Set<string>();
+    hiding.add(declaration.name.toUpperCase());
+    hidingTypes.set(libUpper, hiding);
   }
   for (const library of metadata.libraries) {
     const libUpper = library.name.toUpperCase();
@@ -348,8 +361,18 @@ export function planSharedDeclarationNames(
       if (declarer === library) continue;
       for (const [upper, plan] of byLibrary.get(declarer.name.toUpperCase()) ??
         []) {
-        if (own?.has(upper) === true || names.has(upper)) continue;
+        if (names.has(upper)) continue;
         if (elsewhere(upper, "other")) continue;
+        if (own?.has(upper) === true) {
+          // `VAR_GLOBAL fb1 : FB1` of another library's FB1: the type alone
+          if (
+            plan.types !== undefined &&
+            hidingTypes.get(libUpper)?.has(upper) !== true
+          ) {
+            names.set(upper, { types: plan.types });
+          }
+          continue;
+        }
         if (plan.functions !== undefined && elsewhere(upper, "function")) {
           const rest = { ...plan };
           delete rest.functions;
@@ -365,7 +388,7 @@ export function planSharedDeclarationNames(
 }
 
 /** Upper-cased top-level names `manifest` declares. */
-function manifestNames(manifest: LibraryManifest): Set<string> {
+export function manifestNames(manifest: LibraryManifest): Set<string> {
   return new Set(
     [
       ...manifest.functions,
@@ -388,6 +411,8 @@ export function separateFromDependencies(
   name: string,
   sources: ReadonlyMap<string, string>,
   dependencies: readonly StlibArchive[],
+  /** As planSharedDeclarationNames takes them. */
+  hidden: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): SharedDeclarationPlan | undefined {
   const metadata: LibraryGroupCompileMetadata = {
     libraries: [
@@ -410,12 +435,25 @@ export function separateFromDependencies(
   const theirs: LibraryDeclarationOwner[] = [];
   for (const { manifest, ...archive } of dependencies) {
     const ns = libraryStNamespace({ manifest, ...archive }).toUpperCase();
+    // Built with an earlier `name`, it calls that one's X `X__NAME` beside its own
+    const usedHere = new Set(
+      archive.chunks.flatMap((c) =>
+        c.deps
+          .filter((d) => d.library.toUpperCase() === name.toUpperCase())
+          .map((d) => d.name.toUpperCase()),
+      ),
+    );
     for (const upper of manifestNames(manifest)) {
-      if (!written.has(`${ns}.${upper}`)) continue;
+      if (
+        !written.has(`${ns}.${upper}`) &&
+        !usedHere.has(clashRenamedName(upper, name))
+      ) {
+        continue;
+      }
       theirs.push(foreignDeclaration(upper, manifest.name));
     }
   }
-  if (theirs.length === 0) return undefined;
+  if (theirs.length === 0 && hidden.size === 0) return undefined;
   const { ownership, errors } = assignLibraryGroupOwnership(ast, metadata);
   if (errors.length > 0) return undefined;
   const plan = planSharedDeclarationNames(
@@ -424,10 +462,35 @@ export function separateFromDependencies(
       ...theirs,
     ]),
     metadata,
+    undefined,
+    undefined,
+    hidden,
   );
   if (plan.renames.length === 0) return undefined;
-  applySharedDeclarationNames(ast, metadata, plan, dependencies);
+  applySharedDeclarationNames(ast, metadata, plan, dependencies, {
+    namespaces: true,
+  });
   return plan;
+}
+
+/** The names a library sees: a borrowed type stands beside its own global of the name. */
+function withOwnNames(
+  borrowed: ReadonlyMap<string, NamePlan> | undefined,
+  own: ReadonlyMap<string, NamePlan> | undefined,
+): Map<string, NamePlan> {
+  const names = new Map(borrowed);
+  for (const [upper, entry] of own ?? []) {
+    names.set(upper, { ...names.get(upper), ...entry });
+  }
+  return names;
+}
+
+/** Whether `SIZEOF(X)` measures the library's own global X, the type X being another library's. */
+function measuresOwnGlobal(entry: NamePlan | undefined): boolean {
+  return (
+    entry?.globals !== undefined &&
+    entry.types?.library !== entry.globals.library
+  );
 }
 
 /** Rewrite a type-like name in `map`, including an inline-array prefix. */
@@ -567,10 +630,7 @@ export function applySharedDeclarationNames(
       const upper = library.name.toUpperCase();
       return [
         upper,
-        new Map([
-          ...(plan.borrowed.get(upper) ?? []),
-          ...(plan.byLibrary.get(upper) ?? []),
-        ]),
+        withOwnNames(plan.borrowed.get(upper), plan.byLibrary.get(upper)),
       ] as const;
     }),
   );
@@ -675,6 +735,20 @@ export function applySharedDeclarationNames(
       ];
     };
     const own = ctx.library?.toUpperCase() ?? "";
+    const spaceOf = [...namespaceOf].find(([, ns]) => ns === first)?.[0];
+    if (
+      options.namespaces === true &&
+      spaceOf !== undefined &&
+      listVariables.get(spaceOf)?.has(first) === true &&
+      (own === spaceOf || listVariables.get(own)?.has(first) !== true)
+    ) {
+      // A list named like its library: `LA.g` is lowered as the library's g
+      if (third === undefined) return undefined;
+      if (second === first) return path.slice(1);
+      return listVariables.get(spaceOf)?.has(second) === true
+        ? resolved(spaceOf, second, 2)
+        : undefined;
+    }
     if (listVariables.get(own)?.has(first) === true) {
       return resolved(own, first, 1);
     }
@@ -697,8 +771,7 @@ export function applySharedDeclarationNames(
       );
     }
     if (options.namespaces !== true || third === undefined) return undefined;
-    const library = [...namespaceOf].find(([, ns]) => ns === first)?.[0];
-    return library === undefined ? undefined : resolved(library, second, 2);
+    return spaceOf === undefined ? undefined : resolved(spaceOf, second, 2);
   };
   const stNamespaces = new Map(
     metadata.libraries.map((l) => [
@@ -1065,7 +1138,8 @@ export function applySharedDeclarationNames(
               arg.subscripts.length === 0 &&
               !arg.isDereference &&
               (arg.accessChain?.length ?? 0) === 0 &&
-              !shadow.has(arg.name.toUpperCase())
+              !shadow.has(arg.name.toUpperCase()) &&
+              !measuresOwnGlobal(map.get(arg.name.toUpperCase()))
             ) {
               arg.name = mappedTypeName(map, arg.name);
             }
@@ -1113,17 +1187,13 @@ export function applySharedDeclarationNames(
               v.name = entry.types!.emittedName;
             } else if (entry.globals !== undefined) {
               v.name = entry.globals.emittedName;
+            } else if (ctx.selfFunction?.original === upper) {
+              v.name = ctx.selfFunction.emitted;
             } else if (
-              (entry.types !== undefined &&
-                (v.fieldAccess.length > 0 ||
-                  (v.accessChain?.length ?? 0) > 0)) ||
-              (ctx.selfFunction !== undefined &&
-                ctx.selfFunction.original === upper)
+              entry.types !== undefined &&
+              (v.fieldAccess.length > 0 || (v.accessChain?.length ?? 0) > 0)
             ) {
-              v.name =
-                entry.types?.emittedName ??
-                entry.functions?.emittedName ??
-                v.name;
+              v.name = entry.types.emittedName;
             }
           }
         } else if (

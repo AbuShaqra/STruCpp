@@ -117,7 +117,7 @@ export function parseTestFile(
       tokenizeTest,
     );
     if (pragmaResult.errors.length > 0) {
-      errors.push(...toCompileErrors(pragmaResult.errors, fileName));
+      errors.push(...toCompileErrors(pragmaResult.errors, fileName, source));
       return { errors };
     }
     text = pragmaResult.text;
@@ -136,12 +136,13 @@ export function parseTestFile(
       FEATURES.repeated_semicolons,
     ),
     caseElseAnywhere: hasFeature(dialect.features, FEATURES.case_else_anywhere),
+    forAnyVariable: hasFeature(dialect.features, FEATURES.for_any_variable),
   });
 
   if (parseResult.errors.length > 0) {
     errors.push(
       ...addPragmaHint(
-        toCompileErrors(parseResult.errors, fileName),
+        toCompileErrors(parseResult.errors, fileName, text),
         pragmaHint,
       ),
     );

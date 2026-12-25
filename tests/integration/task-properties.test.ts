@@ -51,7 +51,7 @@ describe("TASK properties", () => {
   }
 
   for (const [properties, ...messages] of [
-    ["INTERVAL := vt", "INTERVAL must be a constant expression of type TIME"],
+    ["INTERVAL := vt", "INTERVAL from the variable 'vt' is not supported"],
     ["INTERVAL := nope", "INTERVAL must be a constant expression of type TIME"],
     ["INTERVAL := 100", "INTERVAL takes a value of type TIME"],
     ["INTERVAL := T#0ms - T#5ms", "INTERVAL must not be negative"],

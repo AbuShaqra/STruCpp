@@ -72,6 +72,8 @@ import {
   profilesWithFeature,
 } from "../dialect.js";
 import type { StlibArchive } from "../library/library-manifest.js";
+import { bundledForms } from "../library/bundled-forms.js";
+import { markTestFileBitConversions } from "../semantic/bit-conversions.js";
 import type { CompileError } from "../types.js";
 
 /** The operator each comparing assertion stands for, and how its message words it. */
@@ -263,13 +265,19 @@ function emitTestMain(
     for (const tf of testFiles) {
       if (tf.libraryNamespacesLowered !== true) {
         const dialect = tf.dialect;
+        if (
+          dialect !== undefined &&
+          !hasFeature(dialect.features, FEATURES.bit_conversions_by_value)
+        ) {
+          markTestFileBitConversions(tf);
+        }
         const errors = lowerTestFileLibraryNamespaces(
           tf,
           options.ast,
           options.libraryArchives ?? [],
           {
             enabled: hasFeature(dialect?.features, FEATURES.library_namespaces),
-            wordCounters: hasFeature(dialect?.features, FEATURES.word_counters),
+            bundledForms: bundledForms(dialect?.features),
             lowerWhenDisabled: true,
             globalLists: {
               enabled: hasFeature(
@@ -342,12 +350,28 @@ function emitTestMain(
   let spelling =
     options.ast !== undefined ? spellingsOf(options.ast) : undefined;
   for (const tf of testFiles) spelling = testFileSpellings(tf, spelling);
+  // The spellings of each library enumeration's library, by its C++ name
+  const librarySpellings = new Map(
+    (options.libraryArchives ?? []).flatMap(({ manifest }) =>
+      manifest.types
+        .filter((t) => t.kind === "enum")
+        .map((t): [string, Readonly<Record<string, string>>] => [
+          (t.cppName ?? t.name).toUpperCase(),
+          manifest.spellings ?? {},
+        ]),
+    ),
+  );
+  for (const t of options.ast?.types ?? []) {
+    librarySpellings.delete(t.name.toUpperCase());
+  }
   const testCodegen = new TestCodeGenerator(
     options.pous,
     {
       fbInit: options.fbInit === true,
       fbExit: options.fbExit === true,
-      spellings: (upper) => nameSpelling(spelling, upper),
+      spellings: (upper, owner) =>
+        librarySpellings.get(owner?.toUpperCase() ?? "")?.[upper] ??
+        nameSpelling(spelling, upper),
     },
     options.symbolTables,
   );
@@ -828,8 +852,7 @@ class TestFunctionGenerator {
           }
         }
       }
-      for (const stmt of setup?.body ?? [])
-        this.generateTestStatement(lines, stmt);
+      this.generateTestStatements(lines, setup?.body ?? []);
     });
     lines.push("        return true;");
     this.indent = savedIndent;
@@ -842,8 +865,7 @@ class TestFunctionGenerator {
     if (teardown) {
       this.indent = "        ";
       this.testCodegen.withTestFaultSite("TEARDOWN", () => {
-        for (const stmt of teardown.body)
-          this.generateTestStatement(lines, stmt);
+        this.generateTestStatements(lines, teardown.body);
       });
       this.indent = savedIndent;
     }
@@ -931,7 +953,10 @@ class TestFunctionGenerator {
 
     // If there's a SETUP, create the struct instance and call setup()
     if (setupStructName) {
-      lines.push(`${this.indent}${setupStructName} s;`);
+      lines.push(
+        `${this.indent}const std::unique_ptr<${setupStructName}> __s(new ${setupStructName}());`,
+        `${this.indent}${setupStructName}& s = *__s;`,
+      );
       // A failed assertion or a run-time fault in SETUP fails the test; TEARDOWN still runs.
       // TEARDOWN after a failed SETUP runs outside the try: a fault there is not run twice
       lines.push(
@@ -974,7 +999,7 @@ class TestFunctionGenerator {
       // Locals inside the lambda: a fault in their initialization still runs TEARDOWN
       this.testCodegen.withTestFaultSite("TEST", () => {
         this.generateTestLocals(lines, tc.varBlocks);
-        for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
+        this.generateTestStatements(lines, tc.body);
       });
       lines.push(`${this.indent}return true;`);
       this.indent = savedIndent;
@@ -987,7 +1012,7 @@ class TestFunctionGenerator {
       // No teardown: generate body directly with early returns
       this.testCodegen.withTestFaultSite("TEST", () => {
         this.generateTestLocals(lines, tc.varBlocks);
-        for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
+        this.generateTestStatements(lines, tc.body);
       });
       lines.push(`${this.indent}return true;`);
     }
@@ -1062,6 +1087,8 @@ class TestFunctionGenerator {
     const late = testCodegen.lateValuesOf(varBlocks, locals);
     for (const decl of varBlocks.flatMap((b) => b.declarations)) {
       const cppType = testCodegen.resolveType(decl.type);
+      // An ARRAY, STRUCT or block may be larger than the stack
+      const onHeap = locals && testCodegen.holdsMembers(decl.type);
       // A reached PROGRAM has one instance: the test's variable names it.
       const shared = testCodegen.sharedInstanceOfType(decl.type.name);
       const ctorArgs = testCodegen.programInstanceArgs(decl.type.name);
@@ -1083,11 +1110,13 @@ class TestFunctionGenerator {
               );
       for (const name of decl.names) {
         const cppName = cppNameOf(name);
-        let declared: string;
         if (shared !== undefined) {
-          declared = `${cppType}& ${cppName} = ${shared}`;
-        } else if (value === undefined) {
-          declared = `${cppType} ${cppName}${fresh}`;
+          lines.push(`${indent}${cppType}& ${cppName} = ${shared};`);
+          continue;
+        }
+        let start: string;
+        if (value === undefined) {
+          start = fresh;
         } else if (late.has(name.toUpperCase())) {
           const first = testCodegen.declareLate(
             late,
@@ -1096,14 +1125,48 @@ class TestFunctionGenerator {
             value,
             decl.type,
           );
-          declared = `${cppType} ${cppName}${ctorArgs === undefined ? first : fresh}`;
+          start = ctorArgs === undefined ? first : fresh;
         } else {
-          declared = `${cppType} ${cppName} = ${value}`;
+          start = ` = ${value}`;
         }
-        lines.push(`${indent}${declared};`);
+        if (!onHeap) {
+          lines.push(`${indent}${cppType} ${cppName}${start};`);
+          continue;
+        }
+        // The lambda's result is built in the allocated object itself
+        const made = start.startsWith(" = ")
+          ? `([&]() -> ${cppType} { return ${start.slice(3)}; }())`
+          : start === ""
+            ? "()"
+            : start;
+        lines.push(
+          `${indent}const std::unique_ptr<${cppType}> __own_${cppName}(new ${cppType}${made});`,
+          `${indent}${cppType}& ${cppName} = *__own_${cppName};`,
+        );
       }
     }
     return testCodegen.lateStores(late);
+  }
+
+  /** Assignments that follow each other go together: those of one chain share their indices. */
+  private generateTestStatements(
+    lines: string[],
+    stmts: readonly TestStatement[],
+  ): void {
+    for (let i = 0; i < stmts.length; ) {
+      const run: Statement[] = [];
+      for (let s = stmts[i]; s?.kind === "AssignmentStatement"; s = stmts[i]) {
+        run.push(s);
+        i++;
+      }
+      if (run.length === 0) {
+        this.generateTestStatement(lines, stmts[i++]!);
+        continue;
+      }
+      this.testCodegen.clearOutput();
+      this.testCodegen.emitStatements(run, this.indent);
+      lines.push(...this.testCodegen.getOutput());
+    }
   }
 
   private generateTestStatement(lines: string[], stmt: TestStatement): void {

@@ -33,9 +33,14 @@ interface Report {
     file: string;
     line: number;
     column: number;
+    severity: string;
     message: string;
   }>;
 }
+
+/** The errors of a report; its warnings are listed beside them. */
+const errorsOf = (report: Report) =>
+  report.diagnostics.filter((d) => d.severity !== "warning");
 
 function runTests(
   test: string,
@@ -113,7 +118,7 @@ END_TEST
 `,
       ),
     );
-    expect(report.diagnostics).toEqual([]);
+    expect(errorsOf(report)).toEqual([]);
     expect(
       report.files[0]!.tests.map((t) => [t.name, t.status, t.failures]),
     ).toEqual([
@@ -140,7 +145,7 @@ END_TEST
 `,
       ),
     );
-    expect(report.diagnostics).toEqual([]);
+    expect(errorsOf(report)).toEqual([]);
     expect(report.files[0]!.tests.map((t) => t.status)).toEqual(["passed"]);
     expect(status).toBe(0);
   });
@@ -270,7 +275,7 @@ END_FUNCTION_BLOCK
       ),
       ["-L", libDir],
     );
-    expect(report.diagnostics).toEqual([]);
+    expect(errorsOf(report)).toEqual([]);
     expect(report.files[0]!.tests.map((t) => t.status)).toEqual([
       "passed",
       "passed",
@@ -289,7 +294,7 @@ END_FUNCTION_BLOCK
       "misspelled",
       "Counter(strat := 9)",
       18,
-      "'Counter' has no FB_init input 'STRAT'",
+      "'Counter' has no FB_init input 'strat'",
     ],
     ["undeclared", "Counter(start := nope)", 27, "Undeclared variable 'nope'"],
   ] as const) {
@@ -299,7 +304,7 @@ END_FUNCTION_BLOCK
         `TEST 't'\nVAR lc : ${decl}; END_VAR\nASSERT_EQ(lc.Count, 9);\nEND_TEST\n`,
       );
       const { status, report } = runTests(file);
-      expect(report.diagnostics).toEqual([
+      expect(errorsOf(report)).toEqual([
         {
           file,
           line: 2,

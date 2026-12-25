@@ -37,8 +37,10 @@ import type {
   StlibArchive,
 } from "./library-manifest.js";
 import type { CompileError } from "../types.js";
+import { staticDefinitionsBlock } from "../semantic/static-variables.js";
 import type { LibraryGroupOwnership } from "./library-ownership.js";
 import { withYieldedFunctions } from "./yield-library.js";
+import { clashRenamedName } from "./clash-renames.js";
 import { declarationNamed } from "../frontend/declaration-index.js";
 
 type ChunkKind = LibraryChunk["kind"];
@@ -324,6 +326,8 @@ interface EnumIndex {
   ownerOf: ReadonlyMap<string, string>;
   /** Upper-cased enum type name -> its upper-cased member names. */
   membersOf: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Upper-cased names of the library's own ones. */
+  own?: ReadonlySet<string>;
 }
 
 const NO_ENUMS: EnumIndex = { ownerOf: new Map(), membersOf: new Map() };
@@ -420,7 +424,24 @@ function collectReferencedNames(
           (ve.accessChain?.length ?? 0) === 0;
         // `.gx` is the global, whatever local has its name
         if (ve.globalDot !== undefined || !locals.reads.has(upper)) {
+          const steps =
+            ve.accessChain ??
+            ve.fieldAccess.map((name) => ({ kind: "field" as const, name }));
+          const step = steps.length === 1 ? steps[0] : undefined;
+          // `EA#LA` or `EA.LA`: the enumeration's chunk declares the value
+          const enumValue =
+            !bare &&
+            step?.kind === "field" &&
+            ve.libraryGlobal !== true &&
+            enumMembers.membersOf.get(upper)?.has(step.name.toUpperCase()) ===
+              true;
+          if (enumValue) out.types.add(upper);
           if (
+            enumValue &&
+            (ve.typedLiteral === true || enumMembers.own?.has(upper) === true)
+          ) {
+            // No global of a dependency's that has the name of the TYPE
+          } else if (
             bare &&
             enumMembers.ownerOf.has(upper) &&
             ve.libraryGlobal !== true
@@ -429,20 +450,6 @@ function collectReferencedNames(
             if (owner !== undefined) out.types.add(owner);
           } else {
             out.variables.add(upper).add(listedGlobalName(upper, ve));
-          }
-          // `EA#LA` or `EA.LA`: the enumeration's chunk declares the value
-          const steps =
-            ve.accessChain ??
-            ve.fieldAccess.map((name) => ({ kind: "field" as const, name }));
-          const step = steps.length === 1 ? steps[0] : undefined;
-          if (
-            !bare &&
-            step?.kind === "field" &&
-            ve.libraryGlobal !== true &&
-            enumMembers.membersOf.get(upper)?.has(step.name.toUpperCase()) ===
-              true
-          ) {
-            out.types.add(upper);
           }
         }
         addNamedBit(ve);
@@ -712,6 +719,7 @@ function chunkDepIndex(
       for (const m of members) enumOwnerOf.set(m, t.name.toUpperCase());
     }
   }
+  const own = new Set(enumMembersOf.keys());
   // A name this library declares shadows a dependency's enum member
   const ownDeclared = new Set<string>();
   for (const d of [
@@ -749,6 +757,7 @@ function chunkDepIndex(
   const enumMembers: EnumIndex = {
     ownerOf: enumOwnerOf,
     membersOf: enumMembersOf,
+    own,
   };
 
   // The kinds of the chunks that `library:name` names: a library may have a
@@ -835,6 +844,31 @@ function listedGlobalName(
 }
 
 /**
+ * The upper-case types that `code` surely names, where the ST may not: the cast
+ * of an argument to its parameter's type, a call's structured default. A type
+ * by its wrapper (`IEC_X`), in a cast, or by a C++ name no member has (`X__NS`).
+ */
+function typesNamedInCpp(
+  code: string,
+  ownership: SymbolOwnership,
+  /** The chunk's own name, which is left out. */
+  own: string,
+): Set<string> {
+  const names = new Set<string>();
+  for (const [, cast, word] of code.matchAll(
+    /"(?:\\.|[^"\\])*"|\/\/.*|static_cast<(\w+)>|\b([A-Za-z_]\w*)\b/g,
+  )) {
+    const named = (cast ?? word)?.toUpperCase();
+    if (named === undefined) continue;
+    const type = named.startsWith("IEC_") ? named.slice(4) : named;
+    if (cast === undefined && type === named && !type.includes("__")) continue;
+    if (ownership.types.has(type)) names.add(type);
+  }
+  names.delete(own.toUpperCase());
+  return names;
+}
+
+/**
  * Compute the dep graph edges for a single chunk by walking the AST
  * node that produced it and resolving each referenced name through
  * the symbol-ownership map.
@@ -848,12 +882,14 @@ function computeChunkDeps(
   /** For the library's global FB_init function (libraryGlobalsFbInitName): the globals it runs. */
   fbInitGlobals?: ReadonlySet<string>,
   dependencies: readonly StlibArchive[] = [],
+  /** The chunk's C++. */
+  code = "",
 ): LibraryChunkDep[] {
   const referenced: References = {
     names: new Set(),
     variables: new Set(),
     addresses: new Set(),
-    types: new Set(),
+    types: typesNamedInCpp(code, ownership, name),
   };
   let inherited: readonly LibraryChunkDep[] = [];
   const { isBlock, enumMembers, chunkKinds } = index;
@@ -895,6 +931,9 @@ function computeChunkDeps(
           isBlock,
           enumMembers,
         );
+        for (const global of fb.globalAliases ?? []) {
+          referenced.variables.add(global.name.toUpperCase());
+        }
       } else {
         const prog = ast.programs.find((p) => `Program_${p.name}` === name);
         if (prog !== undefined) {
@@ -996,12 +1035,20 @@ function computeChunkDeps(
   // user-defined names that don't exist in any library (an error the
   // semantic phase already caught).
   const deps: LibraryChunkDep[] = [];
+  let written: ReadonlySet<string> | undefined;
+  const writtenInCpp = (): ReadonlySet<string> =>
+    (written ??= new Set(
+      [...code.matchAll(/\b[A-Za-z_]\w*__\w+/g)].map(([n]) => n.toUpperCase()),
+    ));
   const add = (
     library: string | undefined,
-    depName: string,
+    declared: string,
     kind?: LibraryChunk["kind"],
   ): void => {
     if (library === undefined) return;
+    // The C++ names it `X__LIB` where another use of it needs a name of its own
+    const beside = clashRenamedName(declared, library);
+    const depName = writtenInCpp().has(beside) ? beside : declared;
     if (
       !deps.some(
         (d) =>
@@ -1142,15 +1189,39 @@ export function buildChunks(
           ? fbInitGlobals
           : undefined,
         ranked,
+        `${headerSlice?.text ?? ""}\n${cppSlice?.text ?? ""}`,
       ),
     });
   }
 
+  linkStaticDefinitions(chunks, ownLibraryName);
   return {
     chunks,
     cleanHeader: headerExtraction.stripped,
     cleanCpp: cppExtraction.stripped,
   };
+}
+
+/**
+ * A chunk of a block's VAR_STAT definitions and the block's own need each
+ * other: whichever is reached brings the other.
+ */
+function linkStaticDefinitions(chunks: LibraryChunk[], library: string): void {
+  for (const chunk of chunks) {
+    const name =
+      chunk.kind === "inlineGlobal"
+        ? staticDefinitionsBlock(chunk.name)
+        : undefined;
+    const block = chunks.find(
+      (c) => c.kind === "functionBlock" && c.name === name,
+    );
+    if (block === undefined) continue;
+    chunk.deps = [
+      { library, name: block.name.toUpperCase() },
+      ...block.deps.filter((d) => staticDefinitionsBlock(d.name) !== name),
+    ];
+    block.deps.push({ library, name: chunk.name.toUpperCase() });
+  }
 }
 
 /** Build the symbol-ownership map for a shared multi-library group AST. */
@@ -1477,9 +1548,13 @@ export function buildGroupChunks(
         index,
         fbInitGlobals,
         ranked,
+        `${headerSlice?.text ?? ""}\n${cppSlice?.text ?? ""}`,
       ),
     });
     chunksByLibrary.set(library, list);
+  }
+  for (const [library, chunks] of chunksByLibrary) {
+    linkStaticDefinitions(chunks, library);
   }
 
   return {

@@ -649,7 +649,7 @@ END_PROGRAM
     ],
     [
       "GVL.fbStation.Nope();",
-      "Function block 'FB_Counter' has no method 'NOPE'",
+      "Function block 'FB_Counter' has no method 'Nope'",
     ],
   ])("refuses with one error: %s", (body, message) => {
     const r = compileCall(body);

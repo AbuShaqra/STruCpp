@@ -12,22 +12,18 @@ import * as os from "os";
 import { compile, type CompileOptions } from "../../src/index.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
+import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
 
 const describeIfGpp = hasGpp ? describe : describe.skip;
-
-const TWINCAT = (
-  JSON.parse(
-    fs.readFileSync(
-      new URL("../../dialects/twincat3.json", import.meta.url),
-      "utf8",
-    ),
-  ) as { features: string[] }
-).features.map((f) => `+${f.replace(/^\+/, "")}`);
 
 const SETS: Record<string, Partial<CompileOptions>> = {
   default: {},
   iec3: { dialect: "iec-3" },
-  twincat: { dialect: "iec-3", features: TWINCAT },
+  // Without the refusal of positional block arguments, which has a test of its own
+  twincat: {
+    ...TWINCAT_PROFILE,
+    features: ["-no_positional_block_arguments"],
+  },
 };
 
 const errorsOf = (src: string, options: Partial<CompileOptions> = {}) =>
@@ -363,7 +359,8 @@ END_PROGRAM
     expect(errorsOf(src)).toEqual([]);
     expect(warningsOf(src)).toContain(message);
     expect(errorsOf(src, SETS.iec3)).toEqual([message]);
-    expect(errorsOf(src, SETS.twincat)).toEqual([message]);
+    expect(errorsOf(src, SETS.twincat)).toEqual([]);
+    expect(warningsOf(src, SETS.twincat)).toContain(message);
     expect(errorsOf(src, { strict: true }).length).toBeGreaterThan(0);
   });
 
@@ -496,13 +493,8 @@ END_PROGRAM
 });
 
 describe("REF= with a REF_TO that is a global", () => {
-  const message = (line: number, name: string): string =>
-    `${line}: REF= binds a REFERENCE TO; '${name}' is a REF_TO: assign it with ':= REF(...)'`;
-
-  it("refuses the global, its member, element and alias, and a PROPERTY", () => {
-    const src = `TYPE T : STRUCT p : REF_TO INT; END_STRUCT; END_TYPE
-TYPE RI : REF_TO INT; END_TYPE
-VAR_GLOBAL gp : REF_TO INT; g : T; ga : ARRAY[0..1] OF REF_TO INT; gr : RI; gx : INT; END_VAR
+  it("refuses a PROPERTY of one, whose SET takes REF(...)", () => {
+    const src = `VAR_GLOBAL gx : INT; END_VAR
 FUNCTION_BLOCK FB
 VAR p : REF_TO INT; END_VAR
 PROPERTY PUBLIC Q : REF_TO INT
@@ -512,19 +504,11 @@ END_PROPERTY
 END_FUNCTION_BLOCK
 PROGRAM Main
 VAR f : FB; END_VAR
-gp REF= gx;
-g.p REF= gx;
-ga[1] REF= gx;
-gr REF= gx;
 f.Q REF= gx;
 END_PROGRAM
 `;
     const expected = [
-      message(13, "gp"),
-      message(14, "g.p"),
-      message(15, "ga[...]"),
-      message(16, "gr"),
-      message(17, "f.Q"),
+      "11: REF= cannot bind the PROPERTY 'f.Q', a REF_TO: assign it with ':= REF(...)'",
     ];
     expect(errorsOf(src)).toEqual(expected);
     expect(errorsOf(src, SETS.twincat)).toEqual(expected);

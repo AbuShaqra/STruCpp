@@ -19,9 +19,12 @@ import { hasGpp } from "./test-helpers.js";
 const ROOT = path.resolve(__dirname, "../..");
 const CLI = path.join(ROOT, "dist/node/cli.js");
 const PROFILE = path.join(ROOT, "dialects/twincat3.json");
+// Without the refusal of positional block arguments, which has a test of its own
 const FEATURES = (
   JSON.parse(fs.readFileSync(PROFILE, "utf8")) as { features: string[] }
-).features.map((f) => `+${f.replace(/^\+/, "")}`);
+).features
+  .filter((f) => f !== "no_positional_block_arguments")
+  .map((f) => `+${f.replace(/^\+/, "")}`);
 
 let dir: string;
 let count = 0;
@@ -218,7 +221,7 @@ describe("a value two enumerations share, no target to settle it", () => {
       { features: FEATURES },
     );
     expect(errors.map((e) => e.message)).toEqual([
-      "Ambiguous enum member 'Aa': it is a value of 'E' and of the inline enumeration of 'Main.k'; rename one of the values, or write E#AA.",
+      "Ambiguous enum member 'Aa': it is a value of 'E' and of the inline enumeration of 'Main.k'; rename one of the values, or write E#Aa.",
     ]);
   });
 });

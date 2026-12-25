@@ -140,8 +140,17 @@ END_TEST
 
 interface Report {
   files: Array<{ tests: Array<{ name: string; status: string }> }>;
-  diagnostics: Array<{ line: number; column: number; message: string }>;
+  diagnostics: Array<{
+    line: number;
+    column: number;
+    severity: string;
+    message: string;
+  }>;
 }
+
+/** The errors of a report; its warnings are listed beside them. */
+const errorsOf = (report: Report) =>
+  report.diagnostics.filter((d) => d.severity !== "warning");
 
 describe.skipIf(!hasGpp)("S20 item 102: a library alias type's default", () => {
   let dir: string;
@@ -170,7 +179,10 @@ describe.skipIf(!hasGpp)("S20 item 102: a library alias type's default", () => {
       "--feature",
       "+struct_extends",
     ]);
-    expect(built.stderr).toBe("");
+    // T4 stores an LTIME in a TIME: the warning a variable of it gets
+    expect(built.stderr.match(/(?:warning|error): .*/g)).toEqual([
+      "warning: Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+    ]);
     expect(built.status).toBe(0);
   });
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -186,7 +198,7 @@ describe.skipIf(!hasGpp)("S20 item 102: a library alias type's default", () => {
       "--json",
     ]);
     const report = JSON.parse(tested.stdout) as Report;
-    expect(report.diagnostics).toEqual([]);
+    expect(errorsOf(report)).toEqual([]);
     expect(
       report.files.flatMap((f) => f.tests.map((t) => [t.name, t.status])),
     ).toEqual([["a local shadow does not capture the default", "passed"]]);
@@ -224,7 +236,7 @@ describe.skipIf(!hasGpp)("S20 item 102: a library alias type's default", () => {
       "--json",
     ]);
     const report = JSON.parse(tested.stdout) as Report;
-    expect(report.diagnostics).toEqual([]);
+    expect(errorsOf(report)).toEqual([]);
     expect(
       report.files.flatMap((f) => f.tests.map((t) => [t.name, t.status])),
     ).toEqual([["library alias defaults", "passed"]]);

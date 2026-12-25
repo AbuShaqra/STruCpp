@@ -340,12 +340,12 @@ VAR x : INT; f : FB_W; END_VAR
     [
       "a method the block does not have",
       "x := FW().Nope();",
-      "Function block 'FB_W' has no method 'NOPE'",
+      "Function block 'FB_W' has no method 'Nope'",
     ],
     [
       "a parameter the method does not have",
       "x := FW().Run(n := 1, b := 2);",
-      "Method 'Run' of 'FB_W' has no parameter named 'B'",
+      "Method 'Run' of 'FB_W' has no parameter named 'b'",
     ],
     [
       "too many arguments",
@@ -355,7 +355,7 @@ VAR x : INT; f : FB_W; END_VAR
     [
       "a method's function block result",
       "x := f.Me().Nope();",
-      "Function block 'FB_W' has no method 'NOPE'",
+      "Function block 'FB_W' has no method 'Nope'",
     ],
     [
       "a chained method's result",

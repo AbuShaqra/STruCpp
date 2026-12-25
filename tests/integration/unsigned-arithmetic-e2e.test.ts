@@ -2,7 +2,7 @@
 // Copyright (c) 2025 Autonomy®
 /**
  * Arithmetic of USINT, UINT, BYTE and WORD: by value, or as 32 bits unsigned
- * with the feature unsigned_arithmetic (values measured in TwinCAT 4026.22).
+ * with the feature unsigned_arithmetic (values measured in TwinCAT 4026.29).
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";

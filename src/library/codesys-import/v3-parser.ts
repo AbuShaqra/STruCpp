@@ -15,35 +15,21 @@
  *   "" (empty), "*)" reuse low-varint shared entries — this matters
  *   because filtering rows by varint range would drop legitimate source
  *   that happens to use a shared string.
- * - Object files: UUID.object — per-POU binary with two sub-objects:
- *   1) Implementation (code body): records 1..boundary
- *   2) Declaration (header + VAR blocks + comment): records after boundary
- *   Records are varint tuples delimited by 8 zero bytes.
+ * - Object files: UUID.object — per-POU binary holding text blocks: the
+ *   implementation (code body) first, then the declaration (header + VAR
+ *   blocks + comment). TYPE and GVL objects have a declaration only.
  *
  * Object file binary layout:
  *   [20-byte header: magic 02200928 + 12 zeros + uint32LE data length]
- *   [Record 0 — metadata, n=9: varint[5] = total impl line count]
- *   [Records 1..N-1 — thin impl rows, n=3: col 0 = line content]
- *   [Boundary record — fat row-packed overflow, holds remaining impl lines]
- *   [Header record — col 0 (or col 1 for n=4) = "FUNCTION_BLOCK X" / etc.]
- *   [Decl thin records — col 0 = decl line]
- *   [Final record — variable, no terminator]
+ *   [object prefix, e.g. 0f 06 01 04 for a POU, 0f 07 05 for a TYPE]
+ *   Text block: [03] [varint line count] [0f] followed by one row per line:
+ *     [02] [uint64LE line id] [00] [varint string-table index of the line]
+ *   Between two blocks: [05]
  *
- * Boundary record (fat) row layout:
- *   The boundary record packs the trailing impl-section lines that didn't
- *   fit in thin records. Each "row" begins with the line-content varint at
- *   col 0, followed by 0+ non-zero metadata varints, followed by exactly
- *   7+ zero varints as padding. The next row's col 0 starts immediately
- *   after the zero run. We don't rely on a fixed stride: per-row width
- *   varies (observed 10 cols for short impls, 11 cols partway through long
- *   ones — the extra column appears once additional row metadata kicks in
- *   for the trailing comment block). A zero-run delimiter is the only
- *   reliable boundary, and the total row count is bounded by R0[5] minus
- *   the thin record count, which lets us stop before any post-impl junk.
- *
- * For very short impls (boundary record n in [4..16]), the boundary
- * record's col 0 is simply the last impl line (often "*)" closing a
- * trailing block comment) and the row detector terminates after one row.
+ * An object without such a block is read as varint tuples delimited by 8 zero
+ * bytes ("records"): the rows above look like that while the line ids stay
+ * below 256. Rows with larger ids arrive packed in one long record, which
+ * extractBoundaryRows takes apart at the zero runs.
  *
  * Folder hierarchy:
  *   The ZIP also contains every POU's matching `<UUID>.meta` file plus
@@ -58,15 +44,19 @@
  *   reference-frequency: they're the most-referenced GUIDs in the file.
  */
 
+import { bytesEqual, bytesToHex, bytesToUtf8 } from "../../byte-utils.js";
 import {
-  bytesEqual,
-  bytesToHex,
-  bytesToUtf8,
-  inflateRaw,
-  readUInt16LE,
-  readUInt32LE,
-} from "../../byte-utils.js";
-import type { ExtractedPOU, POUType } from "./types.js";
+  accessSpecifierWarning,
+  declaresVariables,
+  isOtherObjectHeader,
+  maskTrivia,
+  notImportedWarning,
+  promoteConstantLists,
+  readDeclarationHeader,
+} from "./declaration-text.js";
+import { byCode } from "../../literal-utils.js";
+import type { ExtractedPOU } from "./types.js";
+import { readZipEntries } from "./zip-reader.js";
 
 /** String table magic bytes: 0xFA 0x53. */
 const STRING_TABLE_MAGIC = new Uint8Array([0xfa, 0x53]);
@@ -82,15 +72,6 @@ const OBJECT_HEADER_SIZE = 20;
 
 /** Minimum useful object file size (header + at least a few records). */
 const MIN_OBJECT_SIZE = 30;
-
-/** Regex to identify POU declaration strings. */
-const POU_DECL_RE = /^\s*(FUNCTION_BLOCK|FUNCTION|PROGRAM)\s+(\w+)/;
-
-/** Regex to identify TYPE declarations. */
-const TYPE_DECL_RE = /^TYPE\s+(\w+)/;
-
-/** Regex to identify Global Variable Lists. */
-const GVL_DECL_RE = /^VAR_GLOBAL/;
 
 /**
  * Read a LEB128 (unsigned) variable-length integer from a buffer.
@@ -360,11 +341,9 @@ function stripCodesysCategoryPrefix(path: string): string | null {
   return path;
 }
 
-/**
- * Test if a string is a recognized POU/TYPE/GVL header.
- */
+/** Test if a line starts the declaration of an object. */
 function isHeaderString(s: string): boolean {
-  return POU_DECL_RE.test(s) || TYPE_DECL_RE.test(s) || GVL_DECL_RE.test(s);
+  return readDeclarationHeader(s) !== null || isOtherObjectHeader(s);
 }
 
 /**
@@ -408,13 +387,13 @@ function findHeaderInRecord(
  */
 function extractBoundaryRows(
   br: number[],
-  strings: Map<number, string>,
+  lineOf: (index: number) => string,
   expected: number,
 ): string[] {
   const lines: string[] = [];
   let pos = 0;
   while (pos < br.length && lines.length < expected) {
-    lines.push(strings.get(br[pos]!) ?? "");
+    lines.push(lineOf(br[pos]!));
     pos++;
     while (pos < br.length && br[pos] !== 0) pos++;
     let zeroRun = 0;
@@ -443,38 +422,118 @@ function extractBoundaryRows(
  * user types where in either pane.
  *
  * Structural extraction:
- *   1. Walk the decl records and remember the index of the LAST one whose
- *      col 0 is "END_VAR" or "END_TYPE".
- *   2. Concatenate col 0 of every record after that anchor.
- *   3. Pull the first complete `(* … *)` block from the joined text.
+ *   1. Find the LAST declaration line that is "END_VAR" or "END_TYPE".
+ *   2. Pull the first complete `(* … *)` block from the lines after it.
  *      That's the POU's doc — no content heuristics, no trigger words.
  *
- * Returns null when no anchor is found, when the trailing tail is empty,
- * or when no closed `(* … *)` block is present (e.g. plain TYPE structs
- * with no comment, or POUs that omit a doc entirely).
+ * Returns undefined when no anchor is found, or when no closed `(* … *)`
+ * block follows it (e.g. plain TYPE structs with no comment, or POUs that
+ * omit a doc entirely).
  */
-function extractDocFromDeclRecords(
-  records: number[][],
-  declStartIdx: number,
-  strings: Map<number, string>,
-): string | null {
-  let anchorIdx = -1;
-  for (let i = declStartIdx; i < records.length; i++) {
-    const line = (strings.get(records[i]![0]!) ?? "").trim();
-    if (line === "END_VAR" || line === "END_TYPE") anchorIdx = i;
-  }
-  if (anchorIdx === -1) return null;
+function extractDocumentation(declLines: string[]): string | undefined {
+  let anchor = -1;
+  declLines.forEach((line, i) => {
+    if (/^\s*(?:END_VAR|END_TYPE)\s*$/i.test(line)) anchor = i;
+  });
+  if (anchor === -1) return undefined;
+  const tail = declLines.slice(anchor + 1).join("\n");
+  const inner = tail.match(/\(\*([\s\S]*?)\*\)/)?.[1]?.trim();
+  return inner ? inner : undefined;
+}
 
-  const tailLines: string[] = [];
-  for (let i = anchorIdx + 1; i < records.length; i++) {
-    if (records[i]!.length === 0) continue;
-    tailLines.push(strings.get(records[i]![0]!) ?? "");
+/** The lines of one text block, and whether all of them were found. */
+interface TextBlock {
+  lines: string[];
+  complete: boolean;
+}
+
+/** What an object file holds. */
+interface ObjectText {
+  /** Declaration lines, empty when no block starts with a header. */
+  declaration: string[];
+  implementation: string[];
+  /** False when a line of the object is missing. */
+  complete: boolean;
+  /** True when a POU has no body text, although the format has a place for it. */
+  bodyMissing: boolean;
+  /** Text of the object that belongs to neither of the two. */
+  other: string[][];
+}
+
+/** Bytes of a text row in front of its string index. */
+const ROW_PREFIX_SIZE = 10;
+
+/** The start of a POU object whose implementation has no line. */
+const EMPTY_BODY_PREFIX = new Uint8Array([0x0f, 0x06, 0x01, 0x04, 0x03, 0x00]);
+
+/** Read the text block at `offset`, or null when there is none. */
+function readTextBlock(
+  data: Uint8Array,
+  offset: number,
+  strings: Map<number, string>,
+): { block: TextBlock; end: number } | null {
+  if (data[offset] !== 0x03) return null;
+  const [count, afterCount] = readLEB128(data, offset + 1);
+  if (count === 0 || data[afterCount] !== 0x0f) return null;
+  let pos = afterCount + 1;
+  const block: TextBlock = { lines: [], complete: true };
+  for (let i = 0; i < count; i++) {
+    if (
+      pos + ROW_PREFIX_SIZE >= data.length ||
+      data[pos] !== 0x02 ||
+      data[pos + ROW_PREFIX_SIZE - 1] !== 0
+    ) {
+      return null;
+    }
+    const [index, next] = readLEB128(data, pos + ROW_PREFIX_SIZE);
+    const line = strings.get(index);
+    if (line === undefined) block.complete = false;
+    block.lines.push(line ?? "");
+    pos = next;
   }
-  const tail = tailLines.join("\n");
-  const docMatch = tail.match(/\(\*([\s\S]*?)\*\)/);
-  if (!docMatch) return null;
-  const inner = docMatch[1]!.trim();
-  return inner.length > 0 ? inner : null;
+  return { block, end: pos };
+}
+
+/** Read an object by its text blocks; null when it has none. */
+function extractFromBlocks(
+  data: Uint8Array,
+  strings: Map<number, string>,
+): ObjectText | null {
+  const blocks: TextBlock[] = [];
+  let offset = OBJECT_HEADER_SIZE;
+  while (offset < data.length) {
+    const found = readTextBlock(data, offset, strings);
+    if (found) {
+      blocks.push(found.block);
+      offset = found.end;
+    } else {
+      offset++;
+    }
+  }
+  if (blocks.length === 0) return null;
+
+  const declIndex = blocks.findIndex((b) => isHeaderString(b.lines.join("\n")));
+  const implIndex = declIndex - 1;
+  const text = (i: number): string[] => blocks[i]?.lines ?? [];
+  return {
+    declaration: text(declIndex),
+    implementation: declIndex > 0 ? text(implIndex) : [],
+    complete: blocks.every((b) => b.complete),
+    bodyMissing:
+      declIndex === 0 &&
+      !bytesEqual(
+        data.subarray(
+          OBJECT_HEADER_SIZE,
+          OBJECT_HEADER_SIZE + EMPTY_BODY_PREFIX.length,
+        ),
+        EMPTY_BODY_PREFIX,
+      ),
+    other: blocks
+      .filter(
+        (_, i) => declIndex === -1 || (i !== declIndex && i !== implIndex),
+      )
+      .map((b) => b.lines),
+  };
 }
 
 /**
@@ -491,18 +550,20 @@ function extractDocFromDeclRecords(
  *
  * The boundary is the first record after R0 with > 3 varints; this record
  * may carry overflow (fat impl) or just one trailing impl line (small).
- * Records between the boundary and the header record are post-impl noise
- * (compiler scratch / shared-string slots) and are skipped.
+ * Records between the boundary and the header record are kept when they hold
+ * only comments and pragmas, and are post-impl noise otherwise.
  */
 function extractFromRecords(
   records: number[][],
   strings: Map<number, string>,
-): {
-  declaration: string;
-  implementation: string;
-  documentation?: string;
-} | null {
+): ObjectText | null {
   if (records.length < 3) return null;
+  let complete = true;
+  const lineOf = (index: number): string => {
+    const line = strings.get(index);
+    if (line === undefined) complete = false;
+    return line ?? "";
+  };
 
   // R0[5] = total impl line count, but only for POU-shaped objects whose
   // R0 has 9 varints. TYPE and GVL objects use a different R0 layout (n=7
@@ -527,333 +588,72 @@ function extractFromRecords(
   for (let i = 1; i < boundary; i++) {
     const rec = records[i]!;
     if (rec.length > 0) {
-      implLines.push(strings.get(rec[0]!) ?? "");
+      implLines.push(lineOf(rec[0]!));
     }
   }
   let cursor = boundary;
   if (totalImplLines > implLines.length) {
     const want = totalImplLines - implLines.length;
-    implLines.push(...extractBoundaryRows(records[boundary]!, strings, want));
+    implLines.push(...extractBoundaryRows(records[boundary]!, lineOf, want));
     cursor = boundary + 1;
   }
 
   // Header: scan from cursor, accept col 0 (n>=3) or col 1 (n=4). Records
-  // between the boundary and the header that aren't themselves header
-  // records carry the few impl lines that didn't fit in the boundary's
-  // row-packed overflow (e.g. a single trailing `*)` of a block comment
-  // for some FUNCTION-shaped POUs); their col 0 picks those up while we
-  // still need more impl lines per R0[5].
+  // in front of it carry the few impl lines that didn't fit in the boundary's
+  // row-packed overflow, then the comments and pragmas above the header.
   const declLines: string[] = [];
+  const leading: string[] = [];
   let headerRecIdx = -1;
   for (let i = cursor; i < records.length; i++) {
     const rec = records[i]!;
     const found = findHeaderInRecord(rec, strings);
     if (found) {
+      if (maskTrivia(leading.join("\n")).trim() === "") {
+        declLines.push(...leading);
+      }
       declLines.push(found.header);
       headerRecIdx = i;
       break;
     }
-    if (implLines.length < totalImplLines && rec.length > 0) {
-      implLines.push(strings.get(rec[0]!) ?? "");
+    if (rec.length === 0) continue;
+    if (implLines.length < totalImplLines) {
+      implLines.push(lineOf(rec[0]!));
+    } else {
+      const column = rec.length === 4 && !strings.get(rec[0]!) ? 1 : 0;
+      leading.push(strings.get(rec[column]!) ?? "");
     }
   }
 
-  // Decl body: col 0 of every record after the header. We skip records
-  // _before_ the header (post-impl junk: trailing block-comment closer
-  // packed into a wide pseudo-record, etc.) but include all records after
-  // it — including wide n=4 records like the closing `END_VAR` of a GVL,
-  // whose col 0 holds the keyword and whose remaining columns are zero.
-  if (headerRecIdx !== -1) {
-    for (let i = headerRecIdx + 1; i < records.length; i++) {
-      const rec = records[i]!;
-      if (rec.length === 0) continue;
-      declLines.push(strings.get(rec[0]!) ?? "");
-    }
-  }
-
-  // Documentation — pulled structurally from the slot CODESYS reserves
-  // for the POU's variables-pane comment (after the last END_VAR /
-  // END_TYPE in the decl records). See extractDocFromDeclRecords for
-  // the rationale; returning a `documentation` field instead of
-  // re-discovering it via text regex downstream eliminates the risk of
-  // mistaking a body comment or a `(* Initialize variables *)` inline
-  // annotation for the POU doc.
-  const documentation =
-    headerRecIdx !== -1
-      ? extractDocFromDeclRecords(records, headerRecIdx + 1, strings)
-      : null;
-
-  const result: {
-    declaration: string;
-    implementation: string;
-    documentation?: string;
-  } = {
-    declaration: declLines.join("\n"),
-    implementation: implLines.join("\n"),
-  };
-  if (documentation) result.documentation = documentation;
-  return result;
-}
-
-/**
- * Classify the extracted content into an ExtractedPOU.
- * Determines the POU type and name from the declaration header.
- */
-function classifyPOU(
-  declaration: string,
-  implementation: string,
-  gvlCounter: { value: number },
-): ExtractedPOU | null {
-  const lines = declaration.split("\n");
-
-  // Check for standard POU headers
-  for (const line of lines) {
-    const pouMatch = line.match(POU_DECL_RE);
-    if (pouMatch) {
-      return {
-        type: pouMatch[1] as POUType,
-        name: pouMatch[2]!,
-        declaration,
-        implementation,
-        offset: 0,
-      };
-    }
-
-    const typeMatch = line.match(TYPE_DECL_RE);
-    if (typeMatch) {
-      // TYPE declarations: everything is in the declaration, no implementation
-      return {
-        type: "TYPE",
-        name: typeMatch[1]!,
-        declaration,
-        implementation: "",
-        offset: 0,
-      };
-    }
-
-    if (GVL_DECL_RE.test(line)) {
-      // Empty GVLs (header followed immediately by END_VAR with no variable
-      // declarations between) carry no semantic content and can use VAR_GLOBAL
-      // qualifier combinations the strucpp parser doesn't recognize
-      // (e.g. `VAR_GLOBAL PERSISTENT RETAIN`). Drop them — the resulting
-      // archive is identical with or without an empty global section.
-      const hasVars = lines.some((l) => /^\s*\w+\s*:/.test(l));
-      if (!hasVars) return null;
-      return {
-        type: "GVL",
-        name: `GVL_${gvlCounter.value++}`,
-        declaration,
-        implementation: "",
-        offset: 0,
-      };
-    }
-  }
-
-  return null;
-}
-
-/**
- * Build a map of TYPE names from the string table.
- * Used to match bare STRUCT objects to their parent TYPE declaration.
- */
-function buildTypeMap(strings: Map<number, string>): Map<string, string> {
-  const typeMap = new Map<string, string>();
-  const sortedIndices = [...strings.keys()].sort((a, b) => a - b);
-
-  for (let i = 0; i < sortedIndices.length; i++) {
-    const text = strings.get(sortedIndices[i]!)!;
-    const match = text.match(/^TYPE\s+(\w+)\s*:/);
-    if (match) {
-      // Find the struct body that follows — look for STRUCT in nearby strings
-      for (let j = i + 1; j < Math.min(i + 5, sortedIndices.length); j++) {
-        const next = strings.get(sortedIndices[j]!) ?? "";
-        if (next.trim().startsWith("STRUCT")) {
-          // Map struct field content to TYPE name
-          typeMap.set(next, match[1]!);
-          break;
-        }
-      }
-    }
-  }
-
-  return typeMap;
-}
-
-/**
- * Try to extract a POU from a bare STRUCT object (no TYPE header).
- * These are TYPE inner bodies — we match them to TYPE names via the string table.
- */
-function handleBareStruct(
-  declaration: string,
-  typeMap: Map<string, string>,
-): ExtractedPOU | null {
-  const firstLine = declaration.split("\n")[0] ?? "";
-  if (!firstLine.trim().startsWith("STRUCT")) return null;
-
-  // Try to find the TYPE name from the type map
-  const typeName = typeMap.get(firstLine);
-  if (!typeName) return null;
-
-  // Reconstruct the full TYPE declaration
-  const fullDecl = `TYPE ${typeName} :\n${declaration}\nEND_TYPE`;
-  return {
-    type: "TYPE",
-    name: typeName,
-    declaration: fullDecl,
-    implementation: "",
-    offset: 0,
-  };
-}
-
-/**
- * Recognized integer ST types whose VAR_GLOBAL CONSTANT entries can be
- * promoted to compile-time globalConstants. Booleans, strings, and
- * floating-point types stay as runtime GVL variables — only integer
- * widths fold cleanly into compileStlib's globalConstants map (which
- * targets C++ template parameters that demand a constexpr value).
- */
-const INTEGER_ST_TYPES = new Set([
-  "BYTE",
-  "SINT",
-  "USINT",
-  "WORD",
-  "INT",
-  "UINT",
-  "DWORD",
-  "DINT",
-  "UDINT",
-  "LWORD",
-  "LINT",
-  "ULINT",
-]);
-
-/**
- * Parse a `VAR_GLOBAL CONSTANT` block and return the integer constants it
- * declares. Used to promote constants like OSCAT's STRING_LENGTH /
- * LIST_LENGTH into compile-time values that can be used as C++ template
- * parameters; the GVL itself is dropped to avoid a duplicate definition.
- *
- * Returns null if the declaration isn't a CONSTANT block, or if any
- * non-integer / non-numeric entries are present (the caller keeps the
- * GVL as a runtime variable in that case).
- */
-export function extractConstantGlobals(
-  declaration: string,
-): Record<string, number> | null {
-  const lines = declaration.split("\n");
-  let inConstantBlock = false;
-  const out: Record<string, number> = {};
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (/^VAR_GLOBAL\s+CONSTANT\b/.test(line)) {
-      inConstantBlock = true;
-      continue;
-    }
-    if (line === "END_VAR") {
-      inConstantBlock = false;
-      continue;
-    }
-    if (
-      line.startsWith("(*") ||
-      line.startsWith("//") ||
-      line.startsWith("*")
-    ) {
-      continue;
-    }
-    if (!inConstantBlock) continue;
-
-    const match = line.match(/^(\w+)\s*:\s*(\w+)\s*:=\s*([+-]?\d+)\s*;?\s*$/);
-    if (!match) return null;
-    const [, name, type, valueStr] = match;
-    if (!INTEGER_ST_TYPES.has(type!.toUpperCase())) return null;
-    const value = Number.parseInt(valueStr!, 10);
-    if (!Number.isFinite(value)) return null;
-    out[name!] = value;
-  }
-  return Object.keys(out).length > 0 ? out : null;
-}
-
-/**
- * Try to extract a GVL from an object whose declaration starts with
- * VAR_INPUT or VAR_GLOBAL or variable declarations directly.
- */
-function handleBareGVL(
-  declaration: string,
-  gvlCounter: { value: number },
-): ExtractedPOU | null {
-  const stripped = declaration.trim();
-  if (
-    stripped.startsWith("VAR_GLOBAL") ||
-    stripped.startsWith("VAR_INPUT") ||
-    /^\t[A-Z_]\w+\s*:\s*\w+/.test(stripped)
-  ) {
-    // Empty GVLs (no `name : type` lines) are dropped here for the same
-    // reason as in `classifyPOU` — see comment there.
-    const lines = declaration.split("\n");
-    const hasVars = lines.some((l) => /^\s*\w+\s*:/.test(l));
-    if (!hasVars) return null;
-
-    const name = `GVL_${gvlCounter.value++}`;
-    // Wrap bare variable lists in VAR_GLOBAL if needed
-    let body = declaration;
-    if (
-      !stripped.startsWith("VAR_GLOBAL") &&
-      !stripped.startsWith("VAR_INPUT")
-    ) {
-      body = `VAR_GLOBAL\n${declaration}\nEND_VAR`;
+  // Without a header only the line count tells ST text from other objects.
+  if (headerRecIdx === -1) {
+    if (totalImplLines === 0 || implLines.length !== totalImplLines) {
+      return null;
     }
     return {
-      type: "GVL",
-      name,
-      declaration: body,
-      implementation: "",
-      offset: 0,
+      declaration: [],
+      implementation: [],
+      complete: true,
+      bodyMissing: false,
+      other: [implLines],
     };
   }
-  return null;
-}
 
-/**
- * Unzip entries from a buffer using the platform's `DecompressionStream`.
- * Handles Stored (method 0) and Deflated (method 8) entries.
- *
- * Async because `DecompressionStream` is async by spec; the same
- * API works in browser workers and Node 18+.
- */
-async function* unzipEntries(
-  data: Uint8Array,
-): AsyncGenerator<{ name: string; data: Uint8Array }> {
-  let offset = 0;
-  const LOCAL_FILE_HEADER = 0x04034b50;
-
-  while (offset + 30 <= data.length) {
-    const sig = readUInt32LE(data, offset);
-    if (sig !== LOCAL_FILE_HEADER) break;
-
-    const compressionMethod = readUInt16LE(data, offset + 8);
-    const compressedSize = readUInt32LE(data, offset + 18);
-    const nameLen = readUInt16LE(data, offset + 26);
-    const extraLen = readUInt16LE(data, offset + 28);
-
-    const nameStart = offset + 30;
-    const name = bytesToUtf8(data.subarray(nameStart, nameStart + nameLen));
-    const dataStart = nameStart + nameLen + extraLen;
-
-    let entryData: Uint8Array;
-    if (compressionMethod === 0) {
-      entryData = data.subarray(dataStart, dataStart + compressedSize);
-    } else if (compressionMethod === 8) {
-      const compressed = data.subarray(dataStart, dataStart + compressedSize);
-      entryData = await inflateRaw(compressed);
-    } else {
-      offset = dataStart + compressedSize;
-      continue;
-    }
-
-    yield { name, data: entryData };
-    offset = dataStart + compressedSize;
+  // Decl body: col 0 of every record after the header, including wide n=4
+  // records like the closing `END_VAR` of a GVL, whose col 0 holds the keyword
+  // and whose remaining columns are zero.
+  for (let i = headerRecIdx + 1; i < records.length; i++) {
+    const rec = records[i]!;
+    if (rec.length === 0) continue;
+    declLines.push(lineOf(rec[0]!));
   }
+
+  return {
+    declaration: declLines,
+    implementation: totalImplLines > 0 ? implLines : [],
+    complete: complete && implLines.length >= totalImplLines,
+    bodyMissing: r0.length !== 9,
+    other: [],
+  };
 }
 
 /**
@@ -864,53 +664,49 @@ async function* unzipEntries(
  * - Full implementation code
  *
  * @param data - Raw binary content of the .library ZIP archive
- * @returns Array of extracted POUs, library GUID, and any warnings
+ * @returns Extracted POUs, library GUID, warnings for text that is left out,
+ *   and errors for an archive or an object that cannot be read
  */
 export async function parseV3Library(data: Uint8Array): Promise<{
   pous: ExtractedPOU[];
   guid: string;
   globalConstants: Record<string, number>;
   warnings: string[];
+  errors: string[];
 }> {
   const warnings: string[] = [];
-  const globalConstants: Record<string, number> = {};
+  const failed = (
+    errors: string[],
+  ): Awaited<ReturnType<typeof parseV3Library>> => ({
+    pous: [],
+    guid: "",
+    globalConstants: {},
+    warnings,
+    errors,
+  });
 
-  // Extract all ZIP entries
-  const entries = new Map<string, Uint8Array>();
-  for await (const entry of unzipEntries(data)) {
-    entries.set(entry.name, entry.data);
-  }
+  const { entries, errors } = await readZipEntries(
+    data,
+    (name) =>
+      name === STRING_TABLE_NAME ||
+      name.endsWith(".object") ||
+      name.endsWith(".meta"),
+  );
+  if (errors.length > 0) return failed(errors);
 
   // Parse string table
   const stData = entries.get(STRING_TABLE_NAME);
-  if (!stData) {
-    return {
-      pous: [],
-      guid: "",
-      globalConstants,
-      warnings: ["String table not found in ZIP archive."],
-    };
-  }
+  if (!stData) return failed(["String table not found in ZIP archive."]);
 
   let strings: Map<number, string>;
   let guid: string;
   try {
-    const result = parseStringTable(stData);
-    strings = result.strings;
-    guid = result.guid;
+    ({ strings, guid } = parseStringTable(stData));
   } catch (e) {
-    return {
-      pous: [],
-      guid: "",
-      globalConstants,
-      warnings: [
-        `Failed to parse string table: ${e instanceof Error ? e.message : String(e)}`,
-      ],
-    };
+    return failed([
+      `Failed to parse string table: ${e instanceof Error ? e.message : String(e)}`,
+    ]);
   }
-
-  // Build TYPE name map for matching bare STRUCT objects
-  const typeMap = buildTypeMap(strings);
 
   // Build folder-path map (POU GUID → "Folder/Subfolder"). Empty paths
   // (POUs at the library root) just produce no `category` on the result.
@@ -919,68 +715,85 @@ export async function parseV3Library(data: Uint8Array): Promise<{
   // Process each .object file
   const pous: ExtractedPOU[] = [];
   const seenNames = new Set<string>();
-  const gvlCounter = { value: 0 };
+  const accessDropped: string[] = [];
 
-  const objectEntries = [...entries.entries()].filter(([name]) =>
-    name.endsWith(".object"),
-  );
-
-  for (const [name, objData] of objectEntries) {
+  for (const [name, objData] of entries) {
     // Skip tiny metadata objects
-    if (objData.length < MIN_OBJECT_SIZE) continue;
+    if (!name.endsWith(".object") || objData.length < MIN_OBJECT_SIZE) continue;
 
-    const records = parseObjectRecords(objData);
-    const extracted = extractFromRecords(records, strings);
-    if (!extracted) continue;
+    const text =
+      extractFromBlocks(objData, strings) ??
+      extractFromRecords(parseObjectRecords(objData), strings);
+    if (!text) continue;
+    const skip = (lines: string[]): void => {
+      const warning = notImportedWarning(lines.join("\n"));
+      if (warning !== null) warnings.push(warning);
+    };
+    text.other.forEach(skip);
 
-    const { declaration, implementation, documentation } = extracted;
-
-    // VAR_GLOBAL CONSTANT integer blocks promote to compile-time constants
-    // and the GVL is dropped — see extractConstantGlobals for the rationale.
-    const constants = extractConstantGlobals(declaration);
-    if (constants) {
-      Object.assign(globalConstants, constants);
+    const header = readDeclarationHeader(text.declaration.join("\n"));
+    if (!header) {
+      skip(text.declaration);
+      continue;
+    }
+    const { type } = header;
+    const isList = type === "GVL";
+    const label = isList ? "a global variable list" : `${type} ${header.name}`;
+    if (!text.complete) {
+      errors.push(
+        `The text of ${label} cannot be read: lines of it are missing in the string table or in object '${name}'.`,
+      );
       continue;
     }
 
-    // Try standard POU classification first
-    let pou = classifyPOU(declaration, implementation, gvlCounter);
-
-    // Try bare STRUCT → TYPE matching
-    if (!pou) {
-      pou = handleBareStruct(declaration, typeMap);
+    // Empty GVLs carry no semantic content and can use VAR_GLOBAL qualifier
+    // combinations the strucpp parser doesn't recognize (e.g. `VAR_GLOBAL
+    // PERSISTENT RETAIN`). The archive is the same with or without them.
+    if (isList && !declaresVariables(header.declaration)) continue;
+    if (!isList && seenNames.has(header.name)) {
+      warnings.push(
+        `Not imported: a second object with the name ${header.name} (${type}).`,
+      );
+      continue;
     }
 
-    // Try bare GVL extraction
-    if (!pou) {
-      pou = handleBareGVL(declaration, gvlCounter);
+    const isPou = !isList && type !== "TYPE";
+    if (isPou && text.bodyMissing) {
+      warnings.push(
+        `${label} has no ST body in the library file; it is imported with an empty body.`,
+      );
     }
-
-    if (pou && !seenNames.has(pou.name)) {
-      const objGuid = name.replace(/\.object$/, "");
-      const path = folderPaths.get(objGuid);
-      if (path) {
-        // CODESYS V3 always wraps user code in a top-level "POUs"
-        // folder (the project-explorer convention; "Data types" and
-        // "Global Variables" sit alongside it for type definitions
-        // and globals). The compiled library IS the POUs container,
-        // so the prefix is redundant for downstream consumers — drop
-        // it here so OSCAT's `POUs/Time&Date/DCF77` surfaces as
-        // `Time&Date/DCF77` in the .stlib manifest. Non-POUs
-        // top-level folders pass through untouched, since their
-        // labels carry meaningful information ("Data types" tells
-        // tooling these are TYPE definitions).
-        const stripped = stripCodesysCategoryPrefix(path);
-        if (stripped) pou.category = stripped;
-      }
-      if (documentation) pou.documentation = documentation;
-      seenNames.add(pou.name);
-      pous.push(pou);
-    }
+    const pou: ExtractedPOU = {
+      type,
+      name: header.name,
+      declaration: header.declaration,
+      implementation: isPou ? text.implementation.join("\n") : "",
+      offset: 0,
+    };
+    // CODESYS V3 always wraps user code in a top-level "POUs" folder; see
+    // stripCodesysCategoryPrefix.
+    const path = folderPaths.get(name.replace(/\.object$/, ""));
+    const category = path ? stripCodesysCategoryPrefix(path) : null;
+    if (category) pou.category = category;
+    const documentation = extractDocumentation(text.declaration);
+    if (documentation) pou.documentation = documentation;
+    if (header.accessDropped) accessDropped.push(pou.name);
+    seenNames.add(pou.name);
+    pous.push(pou);
   }
 
-  // Sort by name for deterministic output
-  pous.sort((a, b) => a.name.localeCompare(b.name));
+  const access = accessSpecifierWarning(accessDropped);
+  if (access !== null) warnings.push(access);
+  if (errors.length > 0) return failed(errors);
 
-  return { pous, guid, globalConstants, warnings };
+  // Integer constant lists become compile-time constants, not sources.
+  const { kept, globalConstants } = promoteConstantLists(pous, warnings);
+  kept
+    .filter((pou) => pou.type === "GVL")
+    .forEach((pou, i) => (pou.name = `GVL_${i}`));
+
+  // Sort by name for deterministic output
+  kept.sort((a, b) => byCode(a.name, b.name));
+
+  return { pous: kept, guid, globalConstants, warnings, errors };
 }

@@ -61,7 +61,14 @@ import type {
   MockVerifyCallCountStatement,
   AdvanceTimeStatement,
   TypeReference,
+  ActionDeclaration,
 } from "./frontend/ast.js";
+import {
+  nodeOfName,
+  sourceNames,
+  type NameRole,
+  type SourceName,
+} from "./source-names.js";
 
 /**
  * Predicate: is this argument the implicit IEC EN input (`EN := <bool>`)?
@@ -96,6 +103,18 @@ export function isEnoArgument(arg: Argument): boolean {
  */
 export function isEnEnoArgument(arg: Argument): boolean {
   return isEnArgument(arg) || isEnoArgument(arg);
+}
+
+/**
+ * The implicit EN or ENO, or `EN :=` of a callee that declares EN: such a call
+ * may not run. One of plain_en_eno is an ordinary parameter; a declared ENO is
+ * an output like any other.
+ */
+export function controlsCall(arg: Argument): boolean {
+  return (
+    isEnEnoArgument(arg) ||
+    (arg.declaredEnEno === "EN" && arg.name !== undefined)
+  );
 }
 
 /**
@@ -157,8 +176,150 @@ export function walkAST(
   }
 }
 
+/** Nodes whose names the tree holds as text or by value only. */
+const HOLDS_NAMES_AS_TEXT: ReadonlySet<string> = new Set([
+  "CompilationUnit",
+  "ForStatement",
+  "TypeReference",
+  "ArrayDefinition",
+  "ArrayDimension",
+  "SubrangeDefinition",
+  "VarBlock",
+  "VarDeclaration",
+  "TypeDeclaration",
+  "StructDefinition",
+  "FunctionBlockDeclaration",
+  "InterfaceDeclaration",
+]);
+
+/** Whether `node` can hold a name at a position as text only. */
+function holdsNamesAsText(node: ASTNode): boolean {
+  return (
+    HOLDS_NAMES_AS_TEXT.has(node.kind) ||
+    // A FOR written out
+    (node as WhileStatement).forLoop !== undefined
+  );
+}
+
+/** Whether the ACTIONs of `pou` became METHODs, as `compile()` and `analyze()` make them. */
+function actionsAreMethods(
+  pou: ProgramDeclaration | FunctionBlockDeclaration,
+): boolean {
+  return pou.methods.some((m) => m.fromAction === true);
+}
+
+/** `getChildren`, and the ACTIONs the tree still holds on their own only. */
+function queryChildren(node: ASTNode): ASTNode[] {
+  const children = getChildren(node);
+  switch (node.kind) {
+    case "CompilationUnit": {
+      const { programs, functionBlocks, actions } = node as CompilationUnit;
+      return [...programs, ...functionBlocks].some(actionsAreMethods)
+        ? children
+        : [...children, ...actions];
+    }
+    case "ProgramDeclaration":
+    case "FunctionBlockDeclaration": {
+      const pou = node as ProgramDeclaration | FunctionBlockDeclaration;
+      return actionsAreMethods(pou) ? children : [...children, ...pou.actions];
+    }
+    case "ActionDeclaration":
+      return (node as ActionDeclaration).body;
+    default:
+      return children;
+  }
+}
+
+/** The parts of `parent` the source wrote: a node the compiler made stands for its own parts, a copy for none. */
+function writtenChildren(parent: ASTNode): ASTNode[] {
+  return queryChildren(parent).flatMap((node) =>
+    node?.made === "copy"
+      ? []
+      : node?.made === "node"
+        ? writtenChildren(node)
+        : [node],
+  );
+}
+
+/** Whether `a` spans less than `b`. */
+function isNarrower(
+  { sourceSpan: a }: ASTNode,
+  { sourceSpan: b }: ASTNode,
+): boolean {
+  const lines = a.endLine - a.startLine - (b.endLine - b.startLine);
+  return lines !== 0
+    ? lines < 0
+    : a.endCol - a.startCol < b.endCol - b.startCol;
+}
+
+/**
+ * The nodes at a position, outermost first; the unit is left out, as its span
+ * is its first file's. Where two that lie side by side both hold it (the
+ * statements of an IL body share an operand), the way to the narrowest node.
+ */
+function nodesAtPosition(
+  ast: CompilationUnit,
+  file: string,
+  line: number,
+  column: number,
+): ASTNode[] {
+  let best: ASTNode[] = [];
+  /** A node and the ones that hold it, inside out. */
+  interface Way {
+    node: ASTNode;
+    from: Way | undefined;
+  }
+  const childrenAt = (parent: ASTNode, from: Way | undefined): Way[] =>
+    writtenChildren(parent)
+      .filter(
+        // A part the parser could not recover (`IF := 1;`) is missing.
+        (node) =>
+          node !== undefined &&
+          node !== null &&
+          containsPosition(node, file, line, column),
+      )
+      .map((node) => ({ node, from }));
+  const stack = childrenAt(ast, undefined).reverse();
+  while (stack.length > 0) {
+    const way = stack.pop()!;
+    const inner = childrenAt(way.node, way);
+    if (inner.length > 0) {
+      stack.push(...inner.reverse());
+      continue;
+    }
+    const last = best.at(-1);
+    if (last !== undefined && isNarrower(last, way.node)) continue;
+    best = [];
+    for (let at: Way | undefined = way; at !== undefined; at = at.from) {
+      best.push(at.node);
+    }
+    best.reverse();
+  }
+  return best;
+}
+
+/** The name of a value or a base at a position. */
+function textNameAt(
+  ast: CompilationUnit,
+  file: string,
+  line: number,
+  column: number,
+): SourceName | undefined {
+  return sourceNames(ast).find(
+    ({ role, sourceSpan: span }) =>
+      (role === "value" || role === "base") &&
+      span.file === file &&
+      span.startLine === line &&
+      span.startCol <= column &&
+      column <= span.endCol,
+  );
+}
+
 /**
  * Find the deepest AST node whose sourceSpan contains the given position.
+ *
+ * A name the tree holds without a node of its own gives one made for it: a VariableExpression for the variable of a FOR or a
+ * constant in a bound, a NameReference behind EXTENDS and IMPLEMENTS.
  */
 export function findNodeAtPosition(
   ast: CompilationUnit,
@@ -166,20 +327,18 @@ export function findNodeAtPosition(
   line: number,
   column: number,
 ): ASTNode | undefined {
-  let best: ASTNode | undefined;
-
-  walkAST(ast, (node): boolean | void => {
-    if (!containsPosition(node, file, line, column)) {
-      return false; // prune subtrees that can't contain the position
-    }
-    best = node;
-  });
-
-  return best;
+  const best =
+    nodesAtPosition(ast, file, line, column).at(-1) ??
+    (containsPosition(ast, file, line, column) ? ast : undefined);
+  if (best !== undefined && !holdsNamesAsText(best)) return best;
+  const name = textNameAt(ast, file, line, column);
+  return name !== undefined ? nodeOfName(name) : best;
 }
 
 /**
- * Find the innermost Expression node at the given position.
+ * Find the innermost Expression node at the given position. The variable of a
+ * FOR and a constant in a bound give a VariableExpression, as in
+ * `findNodeAtPosition`.
  */
 export function findInnermostExpression(
   ast: CompilationUnit,
@@ -187,23 +346,116 @@ export function findInnermostExpression(
   line: number,
   column: number,
 ): Expression | undefined {
-  let best: Expression | undefined;
-
-  walkAST(ast, (node): boolean | void => {
-    if (!containsPosition(node, file, line, column)) {
-      return false; // prune subtrees that can't contain the position
-    }
-    if (isExpression(node)) {
-      best = node as Expression;
-    }
-  });
-
-  return best;
+  const nodes = nodesAtPosition(ast, file, line, column);
+  const best = nodes.filter(isExpression).at(-1);
+  if (best !== undefined) return best as Expression;
+  const deepest = nodes.at(-1);
+  if (deepest !== undefined && !holdsNamesAsText(deepest)) {
+    return undefined;
+  }
+  const name = textNameAt(ast, file, line, column);
+  const made = name !== undefined ? nodeOfName(name) : undefined;
+  return made?.kind === "VariableExpression" ? made : undefined;
 }
 
+/** Declarations whose name is a scope for `collectReferences`. */
+const SCOPE_KINDS: ReadonlySet<string> = new Set([
+  "ProgramDeclaration",
+  "FunctionDeclaration",
+  "FunctionBlockDeclaration",
+  "MethodDeclaration",
+  "ActionDeclaration",
+]);
+
+/** Declarations `collectReferences` finds by their one name. */
+const NAMED_KINDS: ReadonlySet<string> = new Set([
+  ...SCOPE_KINDS,
+  "InterfaceDeclaration",
+  "PropertyDeclaration",
+  "TypeDeclaration",
+  "EnumMember",
+]);
+
+/** Whether `node` itself declares, reads, writes or calls `upperName`. */
+function namesSymbol(node: ASTNode, upperName: string): boolean {
+  switch (node.kind) {
+    case "VariableExpression":
+      return (node as VariableExpression).name.toUpperCase() === upperName;
+    case "FunctionCallExpression":
+      return (
+        (node as FunctionCallExpression).functionName.toUpperCase() ===
+        upperName
+      );
+    case "MethodCallExpression":
+      return (
+        (node as MethodCallExpression).methodName.toUpperCase() === upperName
+      );
+    case "TypeReference":
+      return (node as TypeReference).name.toUpperCase() === upperName;
+    case "VarDeclaration":
+      return (node as VarDeclaration).names.some(
+        (n) => n.toUpperCase() === upperName,
+      );
+    default:
+      return (
+        NAMED_KINDS.has(node.kind) &&
+        // A declaration the compiler made has no place in the source
+        node.sourceSpan.startLine > 0 &&
+        (node as ASTNode & { name: string }).name.toUpperCase() === upperName
+      );
+  }
+}
+
+/** The name among `names`, all spelled alike, that `node` stands for. */
+function nameOfNode(
+  node: ASTNode,
+  names: readonly SourceName[],
+): SourceName | undefined {
+  const own =
+    node.kind === "MethodCallExpression"
+      ? (node as MethodCallExpression).methodNameSpan
+      : node.kind === "MethodDeclaration"
+        ? (node as MethodDeclaration).nameSpan
+        : undefined;
+  const span = own ?? node.sourceSpan;
+  return names.find(({ sourceSpan: at }) =>
+    containsPosition(
+      { kind: node.kind, sourceSpan: span },
+      at.file,
+      at.startLine,
+      at.startCol,
+    ),
+  );
+}
+
+/** Drop from `refs` a second use at one place: `IN tmr` of IL writes and calls `tmr`. */
+function dropRepeated(refs: ASTNode[]): void {
+  const seen = new Set<string>();
+  const kept = refs.filter(({ kind, sourceSpan: s }) => {
+    if (kind !== "VariableExpression" && kind !== "FunctionCallExpression") {
+      return true;
+    }
+    const key = `${s.file}\u0000${s.startLine}:${s.startCol}`;
+    return !seen.has(key) && seen.add(key) !== undefined;
+  });
+  if (kept.length < refs.length) refs.splice(0, refs.length, ...kept);
+}
+
+/** Roles of a name that belongs to something else than the scope it is written in. */
+const FOREIGN_ROLES: ReadonlySet<NameRole> = new Set(["member", "argument"]);
+
 /**
- * Collect all AST nodes that reference a given symbol name.
+ * Collect all AST nodes that reference a given symbol name, by name alone:
+ * two symbols of one name are not told apart.
  * Optionally filter by scope (e.g., "MyProgram" or "MyFB").
+ *
+ * A name the tree holds without a node of its own gives one made for it, after the others: a VariableExpression for the variable
+ * of a FOR or a constant in a bound, else a NameReference whose `role` says
+ * what it is (a member, an argument, a base). With a scope, the members and
+ * arguments of anything but `THIS^` and `SUPER^` are left out, as they name
+ * no symbol of the scope.
+ *
+ * Each place in the source is given once.
  *
  * Uses a scope stack to correctly handle nested scopes (methods inside FBs).
  * When code appears in a FB body after method declarations, the scope is the
@@ -215,100 +467,80 @@ export function collectReferences(
   scope?: string,
 ): ASTNode[] {
   const refs: ASTNode[] = [];
+  /** Place of a reference → its index: passes repeat an initial value, a PROPERTY's result or an instance. */
+  const places = new Map<string, number>();
+  const add = (node: ASTNode): void => {
+    const { file, startLine, startCol } = node.sourceSpan;
+    const place = `${startLine}:${startCol}:${file}`;
+    const at = startLine > 0 ? places.get(place) : undefined;
+    if (at === undefined) {
+      places.set(place, refs.push(node) - 1);
+    } else if (node.kind === "PropertyDeclaration") {
+      refs[at] = node;
+    }
+  };
   const upperName = symbolName.toUpperCase();
   const upperScope = scope?.toUpperCase();
+  /** Every POU, METHOD and ACTION, an inner one behind its outer one. */
+  const scopes: ASTNode[] = [];
+  const inScope = (name: string | undefined): boolean =>
+    upperScope === undefined ||
+    upperScope === "" ||
+    name === undefined ||
+    name.toUpperCase() === upperScope;
+  const nameOf = (node: ASTNode): string =>
+    (node as ASTNode & { name: string }).name;
 
   function visit(node: ASTNode, currentScope: string | undefined): void {
-    // Determine the scope for this node and its children
     let nodeScope = currentScope;
-    if (
-      node.kind === "ProgramDeclaration" ||
-      node.kind === "FunctionDeclaration" ||
-      node.kind === "FunctionBlockDeclaration" ||
-      node.kind === "MethodDeclaration"
-    ) {
-      nodeScope = (
-        node as
-          | ProgramDeclaration
-          | FunctionDeclaration
-          | FunctionBlockDeclaration
-          | MethodDeclaration
-      ).name;
+    if (SCOPE_KINDS.has(node.kind)) {
+      scopes.push(node);
+      nodeScope = nameOf(node);
     }
-
-    // Check scope filter
-    if (upperScope && nodeScope && nodeScope.toUpperCase() !== upperScope) {
-      // Still recurse into children — a matching POU may be nested inside
-      for (const child of getChildren(node)) {
-        visit(child, nodeScope);
-      }
-      return;
-    }
-
-    // Check if this node is a reference to the symbol
-    switch (node.kind) {
-      case "VariableExpression": {
-        if ((node as VariableExpression).name.toUpperCase() === upperName) {
-          refs.push(node);
-        }
-        break;
-      }
-      case "FunctionCallExpression": {
-        if (
-          (node as FunctionCallExpression).functionName.toUpperCase() ===
-          upperName
-        ) {
-          refs.push(node);
-        }
-        break;
-      }
-      case "MethodCallExpression": {
-        if (
-          (node as MethodCallExpression).methodName.toUpperCase() === upperName
-        ) {
-          refs.push(node);
-        }
-        break;
-      }
-      case "TypeReference": {
-        if ((node as TypeReference).name.toUpperCase() === upperName) {
-          refs.push(node);
-        }
-        break;
-      }
-      case "VarDeclaration": {
-        const vd = node as VarDeclaration;
-        if (vd.names.some((n) => n.toUpperCase() === upperName)) {
-          refs.push(node);
-        }
-        break;
-      }
-      case "ProgramDeclaration":
-      case "FunctionDeclaration":
-      case "FunctionBlockDeclaration":
-      case "MethodDeclaration": {
-        if (
-          (
-            node as
-              | ProgramDeclaration
-              | FunctionDeclaration
-              | FunctionBlockDeclaration
-              | MethodDeclaration
-          ).name.toUpperCase() === upperName
-        ) {
-          refs.push(node);
-        }
-        break;
-      }
-    }
-
-    // Recurse into children with the correct scope
-    for (const child of getChildren(node)) {
-      visit(child, nodeScope);
+    // A matching POU may be nested inside one that does not match
+    if (inScope(nodeScope) && namesSymbol(node, upperName)) add(node);
+    for (const child of queryChildren(node)) {
+      // A part the parser could not recover (`IF := 1;`) is missing.
+      if (child === undefined || child === null) continue;
+      if (child.made !== "copy") visit(child, nodeScope);
     }
   }
 
   visit(ast, undefined);
+  dropRepeated(refs);
+
+  const names = sourceNames(ast).filter((n) => n.name === upperName);
+  if (names.length === 0) return refs;
+  const covered = new Set<SourceName | undefined>();
+  for (const ref of refs) {
+    if (ref.kind === "VarDeclaration") {
+      const spans = (ref as VarDeclaration).nameSpans ?? [];
+      for (const n of names) {
+        const { file, startLine, startCol } = n.sourceSpan;
+        if (
+          spans.some(
+            (s) =>
+              s.file === file &&
+              s.startLine === startLine &&
+              s.startCol === startCol,
+          )
+        ) {
+          covered.add(n);
+        }
+      }
+    }
+    covered.add(nameOfNode(ref, names));
+  }
+  for (const n of names) {
+    if (covered.has(n)) continue;
+    const { file, startLine, startCol } = n.sourceSpan;
+    const around = scopes
+      .filter((s) => containsPosition(s, file, startLine, startCol))
+      .at(-1);
+    if (!inScope(around && nameOf(around))) continue;
+    if (upperScope && FOREIGN_ROLES.has(n.role) && n.ofSelf !== true) continue;
+    refs.push(nodeOfName(n));
+  }
   return refs;
 }
 
@@ -716,6 +948,7 @@ export function getChildren(node: ASTNode): ASTNode[] {
     case "ArrayLiteralExpression": {
       const ale = node as ArrayLiteralExpression;
       children.push(...ale.elements);
+      if (ale.fillRest) children.push(ale.fillRest);
       break;
     }
 
@@ -799,27 +1032,38 @@ export function groupedOperand(e: Expression): Expression {
     : e;
 }
 
-/** Whether `expr` is a product or division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
-export function dividesMixedSigns(expr: Expression): boolean {
-  switch (expr.kind) {
-    case "ParenthesizedExpression":
-      return dividesMixedSigns(expr.expression);
-    case "UnaryExpression":
-      return expr.operator !== "NOT" && dividesMixedSigns(expr.operand);
+/**
+ * The signed type an integer operation has in C++, whatever unsigned or
+ * narrower type it was checked as. The type checker marks each operation from
+ * its operands, so a long chain is not walked again.
+ */
+export function signedComputeType(
+  expr: Expression,
+): "DINT" | "LINT" | undefined {
+  const inner = withoutParentheses(expr);
+  if (inner.signedAs !== undefined) return inner.signedAs;
+  switch (inner.kind) {
     case "BinaryExpression":
       return (
-        expr.divideAs !== undefined ||
-        (["+", "-", "*", "/", "MOD"].includes(expr.operator) &&
-          (dividesMixedSigns(expr.left) || dividesMixedSigns(expr.right)))
+        inner.divideAs ??
+        (inner.narrowUnsignedAs === "DINT" ? "DINT" : undefined)
       );
+    case "UnaryExpression":
+      return inner.operator === "NOT"
+        ? undefined
+        : signedComputeType(inner.operand);
     case "FunctionCallExpression":
-      return (
-        expr.comparisonOperator !== undefined &&
-        dividesMixedSigns(expr.comparisonOperator)
-      );
+      return inner.comparisonOperator === undefined
+        ? undefined
+        : signedComputeType(inner.comparisonOperator);
     default:
-      return false;
+      return undefined;
   }
+}
+
+/** Whether `expr` is a product or division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
+export function dividesMixedSigns(expr: Expression): boolean {
+  return signedComputeType(expr) === "LINT";
 }
 
 /** Whether `expr` is arithmetic of narrow unsigned types computed as UDINT (feature unsigned_arithmetic). */
@@ -829,6 +1073,85 @@ export function isNarrowUnsigned(expr: Expression): boolean {
     inner.kind === "BinaryExpression" &&
     (inner.narrowUnsignedAs === "UDINT" || inner.narrowBitwise === true)
   );
+}
+
+/**
+ * Whether C++ computes `expr` in a type past its checked one, so that its
+ * value may lie outside that type (`us - 254`, `MIN(us - 254, us)`).
+ * `passed` gives the arguments a standard selection, MOVE or ABS hands on.
+ */
+export function computedPastItsType(
+  expr: Expression,
+  passed: (call: FunctionCallExpression) => readonly Expression[],
+): boolean {
+  const stack = [expr];
+  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    const e = withoutParentheses(next);
+    if (e.kind === "UnaryExpression") {
+      if (e.operator !== "NOT") return true;
+    } else if (e.kind === "BinaryExpression") {
+      if (["+", "-", "*", "/", "MOD", "**"].includes(e.operator)) return true;
+      if (["AND", "OR", "XOR"].includes(e.operator)) {
+        stack.push(e.left, e.right);
+      }
+    } else if (e.kind === "FunctionCallExpression") {
+      if (e.comparisonOperator !== undefined) stack.push(e.comparisonOperator);
+      else stack.push(...passed(e));
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether the value of `expr` may leave the base type `base` of the subrange
+ * it is given to, though its checked type fits. A number of 32 unsigned bits
+ * (feature unsigned_arithmetic) is cut to a signed base as an assignment cuts it.
+ */
+export function mayLeaveSubrangeBase(
+  expr: Expression,
+  base: string,
+  passed: (call: FunctionCallExpression) => readonly Expression[],
+): boolean {
+  return (
+    !(isNarrowUnsigned(expr) && /^[SDL]?INT$/.test(base)) &&
+    computedPastItsType(expr, passed)
+  );
+}
+
+/** The type `unsignedDifference` holds for `expr`, in parentheses or written as SUB() too; undefined for any other value. */
+export function unsignedDifferenceOf(expr: Expression): string | undefined {
+  const inner = withoutParentheses(expr);
+  if (inner.kind === "FunctionCallExpression") {
+    return inner.comparisonOperator === undefined
+      ? undefined
+      : unsignedDifferenceOf(inner.comparisonOperator);
+  }
+  return inner.kind === "BinaryExpression"
+    ? inner.unsignedDifference
+    : undefined;
+}
+
+/**
+ * As `unsignedDifferenceOf`, for a difference a standard selection or MOVE
+ * hands on (`MAX(us - 5, us - 6)`) too: the call's own type then. Not ABS.
+ * `passed` gives the arguments such a call hands on.
+ */
+export function selectedDifferenceOf(
+  expr: Expression,
+  passed: (call: FunctionCallExpression) => readonly Expression[],
+): string | undefined {
+  const inner = withoutParentheses(expr);
+  if (
+    inner.kind !== "FunctionCallExpression" ||
+    inner.comparisonOperator !== undefined
+  ) {
+    return unsignedDifferenceOf(inner);
+  }
+  return inner.functionName.toUpperCase() !== "ABS" &&
+    inner.resolvedType?.typeKind === "elementary" &&
+    passed(inner).some((e) => selectedDifferenceOf(e, passed) !== undefined)
+    ? (inner.resolvedType as { name?: string }).name
+    : undefined;
 }
 
 /** Whether `expr` is `-x` or NEG(x), negative in C++ even for a narrow unsigned x. */

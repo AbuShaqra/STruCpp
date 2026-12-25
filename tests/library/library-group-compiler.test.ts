@@ -529,39 +529,43 @@ END_FUNCTION
     expect(result.compileResult.headerCode).toContain("B_F");
   });
 
-  it("refuses a POU-local declaration that hides a sibling-qualified name", () => {
-    const result = compileGroup(
-      [
+  it("reaches a sibling-qualified name past a POU-local declaration of the name", () => {
+    const build = (value: string): ReturnType<typeof compileGroup> =>
+      compileGroup(
         [
-          "LibA",
-          "a.st",
-          `FUNCTION A_F : INT
+          [
+            "LibA",
+            "a.st",
+            `FUNCTION A_F : INT
 VAR B_F : INT; END_VAR
-A_F := LibB.B_F;
+A_F := ${value};
 END_FUNCTION
 `,
-        ],
-        [
-          "LibB",
-          "b.st",
-          `FUNCTION B_F : INT
+          ],
+          [
+            "LibB",
+            "b.st",
+            `FUNCTION B_F : INT
 B_F := 2;
 END_FUNCTION
 `,
+          ],
         ],
-      ],
-      [
-        { name: "LibA", files: ["a.st"] },
-        { name: "LibB", files: ["b.st"] },
-      ],
-    );
-    expect(result.success).toBe(false);
-    const shadowed = result.errors.find((e) =>
-      e.message.includes("declaration of the same name hides here"),
-    );
-    expect(shadowed).toBeDefined();
-    expect(shadowed?.file).toBe("a.st");
-    expect(shadowed?.library).toBe("LibA");
+        [
+          { name: "LibA", files: ["a.st"] },
+          { name: "LibB", files: ["b.st"] },
+        ],
+      );
+    expect(build("LibB.B_F() + B_F").errors).toEqual([]);
+    const uncalled = build("LibB.B_F");
+    expect(uncalled.success).toBe(false);
+    expect(uncalled.errors).toMatchObject([
+      {
+        message: "'B_F' names a function; call it with 'B_F(...)'",
+        file: "a.st",
+        library: "LibA",
+      },
+    ]);
   });
 
   it("resolves sibling enum members and globals through their namespaces", () => {

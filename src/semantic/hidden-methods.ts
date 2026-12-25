@@ -2,9 +2,10 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * A METHOD or ACTION named like a PROPERTY its block inherits (feature
- * method_under_property): the name stays the PROPERTY, and nothing can call
- * the METHOD. It gets a name of its own while the program is checked, so that
- * its body is checked as any other, and is left out of what is generated.
+ * method_under_property): the name stays the PROPERTY, and only an INTERFACE
+ * can call the METHOD. It gets a name of its own while the program is checked,
+ * so that its body is checked as any other. What is generated has it only
+ * where an INTERFACE has a METHOD of the name.
  */
 
 import type {
@@ -26,11 +27,12 @@ type LibraryBlockLookup = (
   fromBlock?: string,
 ) => (LibraryFBEntry & { library: string }) | undefined;
 
-/** A METHOD that nothing can call, as declared and as renamed. */
+/** A METHOD no call on its block reaches, as declared and as renamed. */
 interface HiddenMethod {
   block: FunctionBlockDeclaration;
   method: MethodDeclaration;
   declared: string;
+  warning: CompileError;
 }
 
 /** The nearest base of `fb` with a PROPERTY `upper` that is known in `fb`. */
@@ -142,23 +144,37 @@ export class HiddenMethods {
           continue;
         }
         const at = method.sourceSpan;
-        warnings.push({
+        const warning: CompileError = {
           message: `${method.fromAction === true ? "ACTION" : "METHOD"} '${method.name}' of FUNCTION_BLOCK '${block.name}' has the name of PROPERTY '${from.name}' it inherits from '${from.block}', which hides it, so it cannot be called; rename one of them`,
           line: at.startLine,
           column: at.startCol,
           severity: "warning",
           ...(at.file ? { file: at.file } : {}),
-        });
-        this.hidden.push({ block, method, declared: method.name });
+        };
+        warnings.push(warning);
+        this.hidden.push({ block, method, declared: method.name, warning });
+        if (method.fromAction !== true) method.hiddenName = method.name;
         renameMethod(method, `${method.name}__HIDDEN_IN_${block.name}`);
       }
     }
   }
 
-  /** Leave the METHODs out of what is generated, and name them as declared in `problems`. */
+  /** Leave the METHODs no INTERFACE names out of what is generated, and name all as declared in `problems`. */
   finish(...problems: CompileError[][]): void {
     if (this.hidden.length === 0) return;
-    for (const { block, method } of this.hidden) {
+    const required = new Set(
+      this.ast.interfaces.flatMap((i) =>
+        i.methods.map((m) => m.name.toUpperCase()),
+      ),
+    );
+    for (const { block, method, warning } of this.hidden) {
+      if (required.has(method.hiddenName?.toUpperCase() ?? "")) {
+        warning.message = warning.message.replace(
+          "so it cannot be called",
+          "so only a call through an INTERFACE reaches it",
+        );
+        continue;
+      }
       block.methods = block.methods.filter((m) => m !== method);
       // The TYPEs written inline in its declarations
       const upper = method.name.toUpperCase();

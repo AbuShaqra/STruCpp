@@ -128,7 +128,7 @@ describe("init arguments on a library FB", () => {
 VAR q : FB_Q(t := 3); y : FB_Y(s := 1); r : FB_Q(s := 'x'); END_VAR
 END_PROGRAM`;
     const { analysis } = errorsOf(src, [L1]);
-    expect(analysis).toContain("2:14 'FB_Q' has no FB_init input 'T'");
+    expect(analysis).toContain("2:14 'FB_Q' has no FB_init input 't'");
     expect(analysis).toContain(
       "2:31 'FB_Y' has no FB_init method to take init arguments",
     );

@@ -101,8 +101,17 @@ const WARNINGS = [
 
 interface Report {
   files: Array<{ tests: Array<{ name: string; status: string }> }>;
-  diagnostics: Array<{ line: number; column: number; message: string }>;
+  diagnostics: Array<{
+    line: number;
+    column: number;
+    severity: string;
+    message: string;
+  }>;
 }
+
+/** The errors of a report; its warnings are listed beside them. */
+const errorsOf = (report: Report) =>
+  report.diagnostics.filter((d) => d.severity !== "warning");
 
 describe.skipIf(!hasGpp)(
   "S20 item 91: a user library replaces bundled blocks",
@@ -184,7 +193,7 @@ describe.skipIf(!hasGpp)(
         "--json",
       ]);
       const report = JSON.parse(r.stdout) as Report;
-      expect(report.diagnostics).toEqual([]);
+      expect(errorsOf(report)).toEqual([]);
       expect(
         report.files.flatMap((f) => f.tests.map((t) => [t.name, t.status])),
       ).toEqual([
@@ -250,7 +259,7 @@ END_TEST
         "--json",
       ]);
       const report = JSON.parse(tested.stdout) as Report;
-      expect(report.diagnostics).toEqual([]);
+      expect(errorsOf(report)).toEqual([]);
       expect(
         report.files.flatMap((f) => f.tests.map((t) => [t.name, t.status])),
       ).toEqual([["pulse", "passed"]]);

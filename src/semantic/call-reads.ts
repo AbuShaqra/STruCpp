@@ -45,6 +45,7 @@ import type {
   PropertyDeclaration,
   RefAssignStatement,
   RefExpression,
+  Statement,
   StructDefinition,
   TypeReference,
   VarBlock,
@@ -66,6 +67,12 @@ import {
   programAsBlock,
 } from "./pointer-flow.js";
 import { declarationNamed } from "../frontend/declaration-index.js";
+import {
+  loopIndices,
+  namesSet,
+  steadyStep,
+  withoutRanges,
+} from "./index-ranges.js";
 
 /** A global value read and its path; `inexact` where the path is not known (the whole global). */
 export type ValueRead = GlobalAccess & { inexact?: true };
@@ -96,6 +103,14 @@ export interface LibraryCodeReads {
   ofCreation(upper: string): readonly string[];
 }
 
+/** The library FUNCTION_BLOCKs, as programRun takes them. */
+export interface LibraryBlocks {
+  /** `upper` is one: its body counts as storing into its instance. */
+  isBlock(upper: string): boolean;
+  /** METHOD `method` of `block`, or of a base of it, is recorded to store into its instance. */
+  storesInstance(block: string, method: string): boolean;
+}
+
 /** What a global's creation reads. */
 export interface CallReads {
   /** The globals read, as `owner` maps them (upper-case). */
@@ -123,11 +138,45 @@ export interface ProgramRun {
   reads: GlobalAccess[];
   /** Each store by name, at a path known exactly. */
   writes: GlobalAccess[];
-  /**
-   * `GLOBAL\0body` for each body run on the function block instance a global
-   * is, where that body stores into the instance.
-   */
-  instanceBodies: Set<string>;
+  /** Each body run on a function block instance held in a global or VAR_STAT that stores into it. */
+  instanceBodies: InstanceRun[];
+  /** Each use of a VAR_STAT by name. */
+  statics: StaticUse[];
+}
+
+/** A body run on the instance at `path` (index-ranges.ts) of the storage of `root`. */
+export interface InstanceRun {
+  root: string;
+  path: string[];
+  body: string;
+}
+
+/** A read of or store by name into the VAR_STAT `variable` at a path known here. */
+export interface StaticUse {
+  variable: string;
+  path: string[];
+  store: boolean;
+}
+
+/** A place in the storage of `root`. */
+interface Place {
+  root: string;
+  at: string[];
+}
+
+/** A body run on what a VAR_IN_OUT refers to, or with some of its own bound (`bindsOf`). */
+interface BoundRun {
+  key: string;
+  root?: string;
+  at?: string[];
+  binds?: ReadonlyMap<string, Place>;
+}
+
+/** A body run on an instance; `at` is where it lies, for one of a type known exactly. */
+interface RootRun {
+  key: string;
+  root: string;
+  at?: string[];
 }
 
 /** One body: what it reads itself, and which bodies it runs. */
@@ -148,7 +197,11 @@ interface Unit {
   /** The body stores into a member of the instance it runs on. */
   selfWrites?: true;
   /** Bodies run on an instance reached from a global, or (SELF) from this one. */
-  rootRuns?: Array<{ key: string; root: string }>;
+  rootRuns?: RootRun[];
+  /** Bodies run on or with a VAR_IN_OUT, for programRun. */
+  boundRuns?: BoundRun[];
+  /** Each use of a VAR_STAT by name. */
+  statics?: StaticUse[];
   /** Bodies run on an instance held at the known path `at` of a global or (SELF) of this instance. */
   heldRuns?: Array<{ key: string; root: string; at: string[] }>;
   /** The paths read of the instance the body runs on. */
@@ -158,8 +211,14 @@ interface Unit {
   unresolved?: { node: ASTNode; reason: string };
 }
 
+/** The most runs heldInstanceRuns follows from one body. */
+const MOST_BOUND_RUNS = 4096;
+
 /** The root of a receiver that is the instance the code runs on. */
 const SELF = "\u0000self";
+
+/** Before the key of a VAR_IN_OUT (`Z`, a block's `.Z`): the root of a receiver that is what it refers to. */
+const PARAM = "\u0000param:";
 
 /** Among the globals written: a VAR_STAT, which no global's name reaches. */
 const STATIC = "\u0000static";
@@ -239,6 +298,24 @@ export class CallReadTracer {
   private runRoot: string | undefined;
   /** Where in a root's storage the instance lies whose bodies the walk is running. */
   private runHeld: { root: string; at: string[] } | undefined;
+  /** The type of that instance is not known exactly. */
+  private runInexact = false;
+  /** The call whose bodies the walk is running, and the body it is in. */
+  private runCall:
+    | { call: FunctionCallExpression | MethodCallExpression; ctx: Context }
+    | undefined;
+  /** What the VAR_IN_OUTs of the body being run are bound to. */
+  private runBinds: ReadonlyMap<string, Place> | undefined;
+  /** Each VAR_STAT by the key that stands for it as a root. */
+  private readonly statics = new Map<
+    string,
+    { name: string; decl: VarDeclaration }
+  >();
+  private readonly staticKeys = new Map<VarDeclaration, Map<string, string>>();
+  /** The control variables of FOR loops, by the values they take there. */
+  private readonly loopSteps = new Map<ASTNode, string>();
+  /** The names code may set (index-ranges.ts). */
+  private setNames?: ReadonlySet<string>;
   /** What each unit reads and stores of the instance it runs on. */
   private readonly selfAccesses = new Map<
     string,
@@ -256,7 +333,7 @@ export class CallReadTracer {
   private readonly enumMembers: ReadonlyMap<string, ReadonlySet<string>>;
 
   constructor(
-    ast: CompilationUnit,
+    private readonly ast: CompilationUnit,
     /** Every name a global is reached by → the global (upper-case). */
     private readonly owner: ReadonlyMap<string, string>,
     /** Each global's declaration (upper-case keys). */
@@ -265,6 +342,8 @@ export class CallReadTracer {
     private readonly fbInit = false,
     /** What library code reads, where that matters. */
     private readonly library?: LibraryCodeReads,
+    /** For programRun only: without them, no VAR_IN_OUT is followed. */
+    private readonly libraryBlocks?: LibraryBlocks,
   ) {
     this.flow = new PointerFlow(ast, owner, globals);
     this.enumMembers = enumMemberSets(ast);
@@ -428,7 +507,7 @@ export class CallReadTracer {
     for (let i = 0; i < queue.length; i++) {
       const unit = this.unit(queue[i]!);
       for (const { key, root, at } of unit.heldRuns ?? []) {
-        if (root === SELF) continue;
+        if (root === SELF || this.statics.has(root)) continue;
         const own = this.selfAccessesOf(key);
         for (const path of own.reads) {
           reads.push({ global: root, path: [...at, ...path] });
@@ -516,7 +595,10 @@ export class CallReadTracer {
         }
       }
     };
+    const saved = this.runCall;
+    this.runCall = undefined;
     this.onRoot(undefined, () => visit(type));
+    this.runCall = saved;
   }
 
   /** A body creates a value of `type`: its initial values and, with fb_init, its FB_init run. */
@@ -569,7 +651,8 @@ export class CallReadTracer {
     const out: ProgramRun = {
       reads: [],
       writes: [],
-      instanceBodies: new Set(),
+      instanceBodies: [],
+      statics: [],
     };
     const program = this.programs.get(upper);
     if (program === undefined) return out;
@@ -581,18 +664,8 @@ export class CallReadTracer {
       const unit = this.unit(queue[i]!);
       out.reads.push(...unit.valuePaths.filter((r) => r.inexact !== true));
       out.writes.push(...unit.writePaths);
-      for (const { key, root } of unit.rootRuns ?? []) {
-        const ty = this.tyOf(this.globals.get(root)?.type);
-        if (
-          ty !== undefined &&
-          ty !== UNKNOWN &&
-          !("array" in ty) &&
-          key.endsWith(`@${ty.name}`) &&
-          this.writesSelf(key)
-        ) {
-          out.instanceBodies.add(`${root}\u0000${key}`);
-        }
-      }
+      out.statics.push(...(unit.statics ?? []));
+      out.instanceBodies.push(...this.heldInstanceRuns(queue[i]!));
       for (const next of unit.runs) {
         if (seen.has(next) || unit.perhaps?.has(next) === true) continue;
         seen.add(next);
@@ -600,6 +673,121 @@ export class CallReadTracer {
       }
     }
     return out;
+  }
+
+  /**
+   * The bodies that unit `start` runs on instances held in a global or
+   * VAR_STAT and that store into them, with those they run on instances held
+   * inside or handed over as a VAR_IN_OUT.
+   */
+  private heldInstanceRuns(start: string): InstanceRun[] {
+    const out: InstanceRun[] = [];
+    const seen = new Set<string>();
+    const queue: Array<{
+      key: string;
+      self?: Place;
+      binds: ReadonlyMap<string, Place>;
+    }> = [{ key: start, binds: new Map() }];
+    for (let i = 0; i < queue.length && i < MOST_BOUND_RUNS; i++) {
+      const { key, self, binds } = queue[i]!;
+      const unit = this.unit(key);
+      const place = ({ root, at }: Place): Place | undefined => {
+        if (root.startsWith(PARAM)) {
+          const bound = binds.get(root.slice(PARAM.length));
+          return bound && { root: bound.root, at: [...bound.at, ...at] };
+        }
+        if (root !== SELF) return { root, at };
+        const held = this.staticMember(key, at);
+        if (held !== undefined) return { root: held, at: at.slice(1) };
+        return self && { root: self.root, at: [...self.at, ...at] };
+      };
+      const runs: BoundRun[] = [
+        ...(unit.rootRuns ?? []),
+        ...(unit.boundRuns ?? []),
+      ];
+      for (const run of runs) {
+        if (unit.perhaps?.has(run.key) === true) continue;
+        const { root, at } = run;
+        const on =
+          root === undefined || at === undefined
+            ? undefined
+            : place({ root, at });
+        const given = new Map<string, Place>();
+        // Code of the same instance sees what its VAR_IN_OUTs refer to
+        if (root === SELF && at?.length === 0) {
+          for (const [name, to] of binds) {
+            if (name.startsWith(".")) given.set(name, to);
+          }
+        }
+        for (const [name, bound] of run.binds ?? []) {
+          const to = place(bound);
+          if (to !== undefined) given.set(name, to);
+        }
+        if (on === undefined && given.size === 0) continue;
+        const id = [
+          run.key,
+          ...(on === undefined ? [] : [on.root, ...on.at]),
+          ...[...given].flatMap(([n, p]) => ["=", n, p.root, ...p.at]),
+        ].join("\u0001");
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (on !== undefined && this.writesSelf(run.key)) {
+          out.push({ root: on.root, path: on.at, body: run.key });
+        }
+        queue.push({
+          key: run.key,
+          ...(on !== undefined ? { self: on } : {}),
+          binds: given,
+        });
+      }
+    }
+    return out;
+  }
+
+  /** The VAR_STAT of its block that body `key` reaches at the path `at` of its instance. */
+  private staticMember(key: string, at: readonly string[]): string | undefined {
+    const name = at[0]?.startsWith(".") === true ? at[0].slice(1) : undefined;
+    const owner = /:([^.@]+)/.exec(key)?.[1];
+    const fb =
+      owner === undefined
+        ? undefined
+        : (this.fbs.get(owner) ?? this.programs.get(owner));
+    if (name === undefined || fb === undefined) return undefined;
+    for (const { varBlocks } of this.chain(fb)) {
+      for (const block of varBlocks) {
+        const decl = declarationOf(block, name);
+        if (decl !== undefined) return this.staticKey(block, decl, name);
+      }
+    }
+    return undefined;
+  }
+
+  /** What stands for the variable `upper` of `block` as a root, when it is a VAR_STAT that may change. */
+  private staticKey(
+    block: VarBlock,
+    decl: VarDeclaration,
+    upper: string,
+  ): string | undefined {
+    if (block.isStatic !== true || block.isConstant) return undefined;
+    let keys = this.staticKeys.get(decl);
+    if (keys === undefined) {
+      this.staticKeys.set(decl, (keys = new Map<string, string>()));
+    }
+    let key = keys.get(upper);
+    if (key === undefined) {
+      key = `${STATIC}:${this.statics.size}`;
+      keys.set(upper, key);
+      const name = decl.names.find((n) => n.toUpperCase() === upper) ?? upper;
+      this.statics.set(key, { name, decl });
+    }
+    return key;
+  }
+
+  /** The VAR_STAT that `variable` of a StaticUse or `root` of an InstanceRun stands for. */
+  staticVariable(
+    key: string,
+  ): { name: string; decl: VarDeclaration } | undefined {
+    return this.statics.get(key);
   }
 
   /** What every unit reachable from `key` reads (cached whole). */
@@ -774,12 +962,108 @@ export class CallReadTracer {
     const upper = key.toUpperCase();
     if (!this.builders.has(upper)) this.builders.set(upper, build);
     unit.runs.add(upper);
+    const param = this.runRoot?.startsWith(PARAM) === true;
+    const binds = this.runBinds;
+    if (param || (binds !== undefined && binds.size > 0)) {
+      const at = this.runInexact ? undefined : this.runHeld?.at;
+      (unit.boundRuns ??= []).push({
+        key: upper,
+        ...(this.runRoot !== undefined ? { root: this.runRoot } : {}),
+        ...(at !== undefined ? { at } : {}),
+        ...(binds !== undefined ? { binds } : {}),
+      });
+    }
+    if (param) return;
     if (this.runRoot !== undefined) {
-      (unit.rootRuns ??= []).push({ key: upper, root: this.runRoot });
+      const at = this.runInexact ? undefined : this.runHeld?.at;
+      (unit.rootRuns ??= []).push({
+        key: upper,
+        root: this.runRoot,
+        ...(at !== undefined ? { at } : {}),
+      });
     }
     if (this.runHeld !== undefined) {
-      (unit.heldRuns ??= []).push({ key: upper, ...this.runHeld });
+      const { root, at } = this.runHeld;
+      (unit.heldRuns ??= []).push({ key: upper, root, at: withoutRanges(at) });
     }
+  }
+
+  /** Run `body`, what the call `call` in the body `ctx` runs. */
+  private onCall(
+    call: FunctionCallExpression | MethodCallExpression,
+    ctx: Context,
+    body: () => void,
+  ): void {
+    const saved = this.runCall;
+    this.runCall = { call, ctx };
+    try {
+      body();
+    } finally {
+      this.runCall = saved;
+    }
+  }
+
+  /**
+   * Run `body`, which runs the POU that declares `blocks`, with its
+   * VAR_IN_OUTs bound to the variables the call gives; each is named after
+   * `prefix`.
+   */
+  private withBinds(
+    blocks: readonly VarBlock[],
+    prefix: "" | ".",
+    body: () => void,
+  ): void {
+    const saved = this.runBinds;
+    this.runBinds = this.bindsOf(blocks, prefix);
+    try {
+      body();
+    } finally {
+      this.runBinds = saved;
+    }
+  }
+
+  private bindsOf(
+    blocks: readonly VarBlock[],
+    prefix: "" | ".",
+  ): ReadonlyMap<string, Place> | undefined {
+    if (this.libraryBlocks === undefined || this.runCall === undefined) {
+      return undefined;
+    }
+    const params = blocks
+      .filter(
+        (b) => b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT",
+      )
+      .flatMap((b) =>
+        b.declarations.flatMap((d) =>
+          d.names.map((n) => ({
+            name: n.toUpperCase(),
+            inOut: b.blockType === "VAR_IN_OUT",
+          })),
+        ),
+      );
+    if (!params.some((p) => p.inOut)) return undefined;
+    const { call, ctx } = this.runCall;
+    const given = call.arguments.filter((a) => !a.isOutput);
+    const named = new Set(given.flatMap((a) => a.name?.toUpperCase() ?? []));
+    const free = params.filter((p) => !named.has(p.name));
+    const binds = new Map<string, Place>();
+    for (const arg of given) {
+      const upper = arg.name?.toUpperCase();
+      const param =
+        upper === undefined
+          ? free.shift()
+          : params.find((p) => p.name === upper);
+      let { value } = arg;
+      while (value.kind === "ParenthesizedExpression") value = value.expression;
+      if (param?.inOut !== true || value.kind !== "VariableExpression") {
+        continue;
+      }
+      const { root, at } = this.receiverOf(value, ctx, this.newUnit());
+      if (root !== undefined && at !== undefined) {
+        binds.set(`${prefix}${param.name}`, { root, at });
+      }
+    }
+    return binds;
   }
 
   /**
@@ -813,6 +1097,24 @@ export class CallReadTracer {
       body();
     } finally {
       this.runHeld = saved;
+    }
+  }
+
+  /** As onRoot, on the instance reached as `r`. */
+  private onInstance(r: Receiver, body: () => void): void {
+    const base =
+      r.ty === undefined || r.ty === UNKNOWN ? undefined : this.deAlias(r.ty);
+    const saved = this.runInexact;
+    this.runInexact =
+      r.exact?.length !== 1 &&
+      (base === undefined ||
+        base === UNKNOWN ||
+        "array" in base ||
+        !this.fbs.has(base.name));
+    try {
+      this.onRoot(r.root, body, r.at);
+    } finally {
+      this.runInexact = saved;
     }
   }
 
@@ -858,7 +1160,7 @@ export class CallReadTracer {
   }
 
   private bodyUnit(
-    roots: readonly ASTNode[],
+    roots: readonly Statement[],
     ctx: Omit<Context, "writes">,
     /** The type of the result the body creates, if any. */
     resultType?: TypeReference,
@@ -880,6 +1182,11 @@ export class CallReadTracer {
         ),
       ],
     );
+    const steps = loopIndices(
+      roots,
+      (node) => full.writes.has(node) || full.stores?.has(node) === true,
+    );
+    for (const [node, step] of steps) this.loopSteps.set(node, step);
     this.createValue(unit, resultType);
     for (const block of ctx.blocks) {
       // What the body may keep for its next call
@@ -922,39 +1229,95 @@ export class CallReadTracer {
     method: MethodDeclaration,
     self: FunctionBlockDeclaration,
   ): void {
-    this.run(unit, `m:${fb.name}.${method.name}@${self.name}`, () =>
-      this.bodyUnit(
-        method.body,
-        {
-          fb,
-          self,
-          blocks: method.varBlocks,
-          result: method.name,
-          pou: `${fb.name}.${method.name}`,
-        },
-        method.returnType,
+    this.withBinds(method.varBlocks, "", () =>
+      this.run(unit, `m:${fb.name}.${method.name}@${self.name}`, () =>
+        this.bodyUnit(
+          method.body,
+          {
+            fb,
+            self,
+            blocks: method.varBlocks,
+            result: method.name,
+            pou: `${fb.name}.${method.name}`,
+          },
+          method.returnType,
+        ),
       ),
     );
   }
 
   private runFunction(unit: Unit, f: FunctionDeclaration): void {
-    this.run(unit, `fn:${f.name}`, () =>
-      this.bodyUnit(
-        f.body,
-        { blocks: f.varBlocks, result: f.name, pou: `FN:${f.name}` },
-        f.returnType,
+    this.withBinds(f.varBlocks, "", () =>
+      this.run(unit, `fn:${f.name}`, () =>
+        this.bodyUnit(
+          f.body,
+          { blocks: f.varBlocks, result: f.name, pou: `FN:${f.name}` },
+          f.returnType,
+        ),
       ),
     );
   }
 
   /** A call of an instance of exact type `self`: each body of its chain runs. */
   private runBody(unit: Unit, self: FunctionBlockDeclaration): void {
-    for (const owner of this.chain(self)) {
-      this.run(unit, `b:${owner.name}@${self.name}`, () =>
-        this.bodyUnit(owner.body, { fb: owner, self, blocks: [] }),
-      );
+    const chain = this.chain(self);
+    const blocks = [...chain].reverse().flatMap((owner) => owner.varBlocks);
+    this.withBinds(blocks, ".", () => {
+      for (const owner of chain) {
+        this.run(unit, `b:${owner.name}@${self.name}`, () =>
+          this.bodyUnit(owner.body, { fb: owner, self, blocks: [] }),
+        );
+      }
+    });
+    const base = this.libraryBase(self);
+    this.runLibraryBlock(unit, base, CODE_KEYS.body);
+    this.runUnknownBody(unit, base);
+  }
+
+  /** The body of library block `upper`, which stores into the instance it runs on. */
+  private runUnknownBody(unit: Unit, upper: string | undefined): void {
+    if (upper === undefined || this.libraryBlocks?.isBlock(upper) !== true) {
+      return;
     }
-    this.runLibraryBlock(unit, this.libraryBase(self), CODE_KEYS.body);
+    this.runStoring(unit, `L:${upper}`);
+  }
+
+  /** METHOD `name` of library block `upper`, where its archive records that it stores into its instance. */
+  private runStoringMethod(
+    unit: Unit,
+    upper: string | undefined,
+    name: string,
+  ): void {
+    if (
+      upper !== undefined &&
+      this.libraryBlocks?.storesInstance(upper, name) === true
+    ) {
+      this.runStoring(unit, `L:${upper}.${name}`);
+    }
+  }
+
+  /** `unit` runs code named `key`, known only to store into its instance. */
+  private runStoring(unit: Unit, key: string): void {
+    this.run(unit, key, () => {
+      const body = this.newUnit();
+      this.storesSelf(body, undefined);
+      return body;
+    });
+  }
+
+  /** The body of a library's block, called on the instance reached as `r`. */
+  private runLibraryBody(unit: Unit, r: Receiver): void {
+    this.runLibraryInstance(unit, r, CODE_KEYS.body);
+    this.onLibraryInstance(r, (block) => this.runUnknownBody(unit, block));
+  }
+
+  /** Run `body` for the library block of the instance reached as `r`, recorded as run on it. */
+  private onLibraryInstance(r: Receiver, body: (block: string) => void): void {
+    const type =
+      r.ty === undefined || r.ty === UNKNOWN ? undefined : this.deAlias(r.ty);
+    if (type === undefined || type === UNKNOWN || "array" in type) return;
+    if (type.refs.some((k, i) => i > 0 || k !== "reference_to")) return;
+    this.onRoot(r.root, () => body(type.name), r.at);
   }
 
   /** The accessor of `name` a read (or a write) runs on an instance of `self`. */
@@ -1170,9 +1533,10 @@ export class CallReadTracer {
         ) {
           return this.address(call.arguments[0]!.value, ctx, unit);
         }
-        this.call(call, ctx, unit);
+        this.onCall(call, ctx, () => this.call(call, ctx, unit));
       } else if (node.kind === "MethodCallExpression") {
-        this.methodCall(node as MethodCallExpression, ctx, unit);
+        const call = node as MethodCallExpression;
+        this.onCall(call, ctx, () => this.methodCall(call, ctx, unit));
       } else if (node.kind === "NewExpression") {
         this.createValue(unit, (node as NewExpression).allocationType);
       }
@@ -1334,6 +1698,15 @@ export class CallReadTracer {
         }
         this.addRead(unit, resolved.global, !written, path);
       }
+      const staticPath =
+        resolved?.static === undefined ? undefined : accessPath(v);
+      if (resolved?.static !== undefined && staticPath !== undefined) {
+        (unit.statics ??= []).push({
+          variable: resolved.static,
+          path: staticPath,
+          store: written,
+        });
+      }
       if (resolved?.bound !== undefined) this.addRead(unit, resolved.bound);
       if (resolved?.library !== undefined && !written) {
         unit.library.add(resolved.library);
@@ -1428,7 +1801,7 @@ export class CallReadTracer {
     /** Where the value reached by the first `count` steps lies in the root. */
     const placeAt = (count: number): string[] | undefined => {
       if (rooted === undefined || from === undefined) return undefined;
-      const path = stepPath(v, steps.slice(0, count));
+      const path = this.placePath(v, steps.slice(0, count), ctx);
       return path && [...from, ...path];
     };
     steps.forEach((step, i) => {
@@ -1508,6 +1881,51 @@ export class CallReadTracer {
       : { ...value, root: rooted, ...(at !== undefined ? { at } : {}) };
   }
 
+  /** As stepPath, with the values an index certainly takes (index-ranges.ts). */
+  private placePath(
+    v: VariableExpression,
+    steps: readonly AccessStep[],
+    ctx: Context,
+  ): string[] | undefined {
+    const path = stepPath(v, steps);
+    if (path?.includes("*") !== true) return path;
+    const indices = steps.flatMap((s) =>
+      s.kind === "subscript" ? s.indices : [undefined],
+    );
+    return path.map((step, i) => {
+      const index = indices[i];
+      return step === "*" && index !== undefined
+        ? (this.indexStep(index, ctx) ?? step)
+        : step;
+    });
+  }
+
+  /** The step of the values the variable `index` certainly takes, if known. */
+  private indexStep(index: Expression, ctx: Context): string | undefined {
+    if (index.kind !== "VariableExpression" || stepsOf(index).length > 0) {
+      return undefined;
+    }
+    const loop = this.loopSteps.get(index);
+    if (loop !== undefined) return loop;
+    const upper = index.name.toUpperCase();
+    // Each instance of another block may have a value of its own
+    const { fb } = ctx;
+    const own =
+      fb !== undefined && this.programs.get(fb.name.toUpperCase()) === fb;
+    for (const block of [...ctx.blocks, ...(fb?.varBlocks ?? [])]) {
+      const decl = declarationOf(block, upper);
+      if (decl === undefined) continue;
+      const kept =
+        block.isConstant ||
+        (block.blockType === "VAR" &&
+          (own || ctx.blocks.includes(block)) &&
+          decl.address === undefined &&
+          !(this.setNames ??= namesSet(this.ast)).has(upper));
+      return kept ? steadyStep(decl.initialValue) : undefined;
+    }
+    return undefined;
+  }
+
   /** Where pointer-flow.ts looks up the names of the body `ctx`. */
   private scopeOf(ctx: Context): PointerScope {
     return {
@@ -1536,7 +1954,13 @@ export class CallReadTracer {
    * `resolved`: an interface's is the instance it is bound to, if known.
    */
   private rootOf(
-    resolved: { global?: string; bound?: string; member?: true },
+    resolved: {
+      global?: string;
+      bound?: string;
+      member?: true;
+      static?: string;
+      param?: string;
+    },
     ty: Typed,
   ): string | undefined {
     const base =
@@ -1551,7 +1975,10 @@ export class CallReadTracer {
     ) {
       return resolved.bound;
     }
-    return resolved.member === true ? SELF : resolved.global;
+    if (resolved.param !== undefined) return `${PARAM}${resolved.param}`;
+    return resolved.member === true
+      ? SELF
+      : (resolved.global ?? resolved.static);
   }
 
   /** A value of `type` lies in its variable's storage (no pointer or reference). */
@@ -1769,7 +2196,11 @@ export class CallReadTracer {
         }, []);
         return;
       }
-      if (ctx.self && this.findMethodInChain(ctx.self, name)) {
+      if (
+        ctx.self &&
+        ctx.fb?.functionsPastPrivate?.has(name.toUpperCase()) !== true &&
+        this.findMethodInChain(ctx.self, name)
+      ) {
         return this.memberCall(
           { ...this.exactly(ctx.self), root: SELF, at: [] },
           name,
@@ -1813,6 +2244,13 @@ export class CallReadTracer {
       ) {
         return this.runLibraryBlock(unit, base, name);
       }
+      if (
+        base !== undefined &&
+        this.libraryBlocks?.storesInstance(base, name) === true
+      ) {
+        this.onRoot(SELF, () => this.runStoringMethod(unit, base, name), []);
+        return;
+      }
       const f = this.functions.get(name);
       if (f === undefined) {
         for (const g of this.library?.ofFunction(name) ?? []) {
@@ -1845,7 +2283,13 @@ export class CallReadTracer {
             [],
           );
         } else if (parts.length === 2) {
-          this.runLibraryBlock(unit, this.libraryBase(ctx.fb), parts[1]!);
+          const library = this.libraryBase(ctx.fb);
+          this.runLibraryBlock(unit, library, parts[1]!);
+          this.onRoot(
+            SELF,
+            () => this.runStoringMethod(unit, library, parts[1]!),
+            [],
+          );
         }
         return;
       }
@@ -1916,17 +2360,13 @@ export class CallReadTracer {
   private callInstance(r: Receiver, node: ASTNode, unit: Unit): void {
     const targets = this.targets(r, node, unit);
     if (targets === undefined) {
-      return this.runLibraryInstance(unit, r, CODE_KEYS.body);
+      return this.runLibraryBody(unit, r);
     }
     if (targets === UNKNOWN) return;
     this.amongTypes(unit, targets.length, () =>
-      this.onRoot(
-        r.root,
-        () => {
-          for (const fb of targets) this.runBody(unit, fb);
-        },
-        r.at,
-      ),
+      this.onInstance(r, () => {
+        for (const fb of targets) this.runBody(unit, fb);
+      }),
     );
   }
 
@@ -1940,6 +2380,24 @@ export class CallReadTracer {
     }
   }
 
+  /** The type of field `upper` of the STRUCT reached as `r`. */
+  private structField(r: Receiver, upper: string): Typed {
+    const base =
+      r.ty === undefined || r.ty === UNKNOWN ? undefined : this.deAlias(r.ty);
+    if (
+      base === undefined ||
+      base === UNKNOWN ||
+      "array" in base ||
+      base.refs.length > 0
+    ) {
+      return undefined;
+    }
+    const field = this.structs
+      .get(base.name)
+      ?.fields.find((d) => d.names.some((n) => n.toUpperCase() === upper));
+    return this.tyOf(field?.type);
+  }
+
   /** `a.M()` with `a` reached as `r`. */
   private memberCall(
     r: Receiver,
@@ -1948,16 +2406,39 @@ export class CallReadTracer {
     unit: Unit,
   ): void {
     const targets = this.targets(r, node, unit);
-    if (targets === undefined) return this.runLibraryInstance(unit, r, name);
+    if (targets === undefined) {
+      const field = this.structField(r, name);
+      if (field === undefined) {
+        this.runLibraryInstance(unit, r, name);
+        this.onLibraryInstance(r, (block) =>
+          this.runStoringMethod(unit, block, name),
+        );
+        return;
+      }
+      // `s.b()`: the block a STRUCT holds, called
+      const held = this.heldTy(field);
+      return this.callInstance(
+        {
+          ty: field,
+          dynamic: false,
+          ...(held && r.root !== undefined
+            ? {
+                root: r.root,
+                ...(r.at ? { at: [...r.at, `.${name}`] } : {}),
+              }
+            : {}),
+        },
+        node,
+        unit,
+      );
+    }
     if (targets === UNKNOWN) return;
     for (const fb of targets) {
       const found = this.findMethodInChain(fb, name);
       if (found !== undefined) {
         this.amongTypes(unit, targets.length, () =>
-          this.onRoot(
-            r.root,
-            () => this.runMethod(unit, found.fb, found.method, fb),
-            r.at,
+          this.onInstance(r, () =>
+            this.runMethod(unit, found.fb, found.method, fb),
           ),
         );
         continue;
@@ -1986,7 +2467,11 @@ export class CallReadTracer {
         );
         continue;
       }
-      this.runLibraryBlock(unit, this.libraryBase(fb), name);
+      const base = this.libraryBase(fb);
+      this.runLibraryBlock(unit, base, name);
+      this.amongTypes(unit, targets.length, () =>
+        this.onInstance(r, () => this.runStoringMethod(unit, base, name)),
+      );
     }
   }
 
@@ -2006,6 +2491,10 @@ export class CallReadTracer {
         member?: true;
         /** A library's global instance with FB_init work (upper-case). */
         library?: string;
+        /** A VAR_STAT that may change (staticKey). */
+        static?: string;
+        /** The key of a VAR_IN_OUT (PARAM). */
+        param?: string;
       }
     | undefined {
     if (ctx.result?.toUpperCase() === upper) {
@@ -2028,10 +2517,15 @@ export class CallReadTracer {
           block.blockType !== "VAR_IN_OUT" &&
           block.blockType !== "VAR_TEMP";
         if (global !== undefined) return this.globalOf(global, decl.type);
+        const shared = this.staticKey(block, decl, upper);
         return {
           type: decl.type,
           dynamic,
           ...(member ? { member: true } : {}),
+          ...(shared !== undefined ? { static: shared } : {}),
+          ...(dynamic && this.libraryBlocks !== undefined
+            ? { param: `${ctx.blocks.includes(block) ? "" : "."}${upper}` }
+            : {}),
           ...(block.blockType === "VAR_EXTERNAL" &&
           this.library?.isGlobal(upper) === true
             ? { library: upper }
@@ -2301,6 +2795,16 @@ function isNullValue(value: Expression | undefined): boolean {
   return (
     e.kind === "LiteralExpression" &&
     (e.literalType === "NULL" || e.value === 0)
+  );
+}
+
+/** The declaration of the variable `upper` in `block`. */
+function declarationOf(
+  block: VarBlock,
+  upper: string,
+): VarDeclaration | undefined {
+  return block.declarations.find((d) =>
+    d.names.some((n) => n.toUpperCase() === upper),
   );
 }
 

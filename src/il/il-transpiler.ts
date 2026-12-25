@@ -7,18 +7,32 @@
  * and reassembles the source with IL bodies replaced by ST equivalents.
  */
 
-import type { ILTranspileResult, POURegion } from "./il-types.js";
-import { extractPOURegions, maskComments, pragmasOf } from "./il-detector.js";
+import type { ILBodyRange, ILTranspileResult, POURegion } from "./il-types.js";
+import {
+  extractPOURegions,
+  innerILBodies,
+  maskComments,
+  pragmasOf,
+} from "./il-detector.js";
 import { loneCrAsLf } from "../frontend/source-scanner.js";
 import { parseILBody } from "./il-parser.js";
 import {
   convertILToST,
+  ORIGIN_CALL,
+  ORIGIN_COLUMN,
   ORIGIN_END,
   ORIGIN_LINE_END,
   ORIGIN_START,
   ORIGIN_TARGET,
   stripOrigins,
 } from "./il-to-st.js";
+
+const INNER_PLACES: Readonly<Record<string, string>> = {
+  METHOD: "a METHOD",
+  ACTION: "an ACTION",
+  GET: "the GET of a PROPERTY",
+  SET: "the SET of a PROPERTY",
+};
 
 /**
  * Transpile any IL bodies in the source to ST.
@@ -35,12 +49,27 @@ export function transpileILSource(
   source: string,
   fileName?: string,
 ): ILTranspileResult {
-  const { regions } = extractPOURegions(source);
   const errors: ILTranspileResult["errors"] = [];
+  const inner = innerILBodies(source);
+  for (const { keyword, start, end } of inner) {
+    const before = loneCrAsLf(source).slice(0, start);
+    errors.push({
+      message: `IL (Instruction List) is not supported in ${INNER_PLACES[keyword] ?? keyword}: write its body in ST`,
+      line: lineBreaks(before) + 1,
+      column: start - before.lastIndexOf("\n"),
+      severity: "error",
+      ...(fileName ? { file: fileName } : {}),
+    });
+    source =
+      source.slice(0, start) +
+      source.slice(start, end).replace(/[^\r\n]/g, " ") +
+      source.slice(end);
+  }
+  const { regions } = extractPOURegions(source);
   const ilRegions = regions.filter((r) => r.isIL);
 
   if (ilRegions.length === 0) {
-    return { hasIL: false, stSource: source, errors };
+    return { hasIL: inner.length > 0, stSource: source, errors };
   }
 
   // Rebuild the source, replacing IL bodies with ST equivalents.
@@ -59,13 +88,18 @@ export function transpileILSource(
     });
   }
   const operandOrigins: NonNullable<ILTranspileResult["operandOrigins"]> = [];
+  const bodyRanges: ILBodyRange[] = [];
   const ilLabels: NonNullable<ILTranspileResult["ilLabels"]> = [];
 
   for (let i = ilRegions.length - 1; i >= 0; i--) {
     const region = ilRegions[i]!;
 
     // Parse IL body
-    const parseResult = parseILBody(region.bodyText, region.bodyStartLine);
+    const parseResult = parseILBody(
+      region.bodyText,
+      region.bodyStartLine,
+      region.continuedLines,
+    );
     ilLabels.unshift(...parseResult.labels);
     for (const err of parseResult.errors) {
       const entry: ILTranspileResult["errors"][number] = {
@@ -83,6 +117,7 @@ export function transpileILSource(
       parseResult.instructions,
       parseResult.hasControlFlow,
       parseResult.endLabels,
+      /\b(?:PROPERTY|EXTENDS)\b/i.test(region.headerText),
     );
     // An instruction left out for its own error leaves others without a value
     for (const err of parseResult.errors.length === 0
@@ -116,6 +151,8 @@ export function transpileILSource(
         pieces.push({ text, at: convertResult.lineSources?.[i] ?? 0 });
       });
     const bodyOffset = region.startOffset + region.headerText.length;
+    const startColumn =
+      bodyOffset - uncommented.lastIndexOf("\n", bodyOffset - 1);
     const body = takeOrigins(
       layOutOnSourceLines(
         pieces,
@@ -123,10 +160,17 @@ export function transpileILSource(
         lineBreaks(region.bodyText),
       ),
       region.bodyStartLine,
-      bodyOffset - (uncommented.lastIndexOf("\n", bodyOffset - 1) + 1),
+      startColumn - 1,
       uncommented,
       operandOrigins,
     );
+    bodyRanges.unshift({
+      startLine: region.bodyStartLine,
+      startColumn,
+      endLine: region.bodyStartLine + lineBreaks(region.bodyText),
+      endColumn: columnAfter(body, startColumn),
+      ilEndColumn: columnAfter(region.bodyText, startColumn),
+    });
     // A lone CR before the generated text would join its first line end
     const header = region.headerText.replace(/\r$/, "\n");
     const newPOU = header + body + region.closingText;
@@ -146,6 +190,7 @@ export function transpileILSource(
     pragmas: pragmas.filter((p) => !p.external),
     ilLabels,
     operandOrigins,
+    bodyRanges,
   };
 }
 
@@ -159,7 +204,8 @@ function ilPragmas(
     .filter(({ start }) =>
       regions.some(
         (r) =>
-          start >= r.startOffset + r.headerText.length && start < r.endOffset,
+          start >= r.startOffset + r.headerText.length &&
+          start < r.startOffset + r.headerText.length + r.bodyText.length,
       ),
     )
     .map(({ start, end, external }) => {
@@ -171,6 +217,12 @@ function ilPragmas(
         external,
       };
     });
+}
+
+/** The column after `text`, which starts at `column` of its first line. */
+function columnAfter(text: string, column: number): number {
+  const last = text.lastIndexOf("\n");
+  return last < 0 ? column + text.length : text.length - last;
 }
 
 /** The number of line breaks in `text`. */
@@ -229,12 +281,16 @@ function takeOrigins(
         const [lineText, target] = line
           .slice(k + 1, close)
           .split(ORIGIN_TARGET);
-        const ilLine = Number(lineText);
+        const called = lineText!.endsWith(ORIGIN_CALL);
+        const [ilLine = 0, ilColumn] = lineText!
+          .replace(ORIGIN_CALL, "")
+          .split(ORIGIN_COLUMN)
+          .map(Number);
         const operand = stripOrigins(line.slice(close + 1, end));
-        const at = ilOperandOffset(
-          sourceLines[ilLine - 1] ?? "",
-          target ?? operand,
-        );
+        const at =
+          ilColumn !== undefined
+            ? ilColumn - 1
+            : ilOperandOffset(sourceLines[ilLine - 1] ?? "", target ?? operand);
         out.push({
           line: firstLine + i,
           column: text.length + 1 + (i === 0 ? firstColumnOffset : 0),
@@ -242,6 +298,7 @@ function takeOrigins(
           ilLine,
           ilColumn: at >= 0 ? at + 1 : 1,
           ...(target !== undefined ? { operator: true } : {}),
+          ...(called ? { called: true } : {}),
         });
         text += operand;
         k = end;
@@ -260,7 +317,8 @@ function ilOperandOffset(line: string, operand: string): number {
   const code = line.toUpperCase();
   const label = /^\s*[A-Z_][A-Z0-9_]*\s*:(?!=)/.exec(code)?.[0].length ?? 0;
   const operator =
-    /^\s*[A-Z_][A-Z0-9_]*/.exec(code.slice(label))?.[0].length ?? 0;
+    /^\s*(?:&N(?![A-Z0-9_])|&|[A-Z_][A-Z0-9_]*)/.exec(code.slice(label))?.[0]
+      .length ?? 0;
   const word = /[A-Za-z0-9_]/;
   const want = operand.toUpperCase();
   const find = (from: number): number => {

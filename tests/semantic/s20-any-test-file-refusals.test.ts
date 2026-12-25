@@ -173,7 +173,7 @@ describe("S20 item 95 review 4: ANY inputs in a test file", () => {
     [
       "an unknown input",
       "f(nope := 1);",
-      "FB has no input or output named NOPE",
+      "FB has no input or output named nope",
     ],
     [
       "a STRING for a library FB's INT input",

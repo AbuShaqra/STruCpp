@@ -53,10 +53,10 @@ describe("method call on a variable", () => {
     expect(
       errorsIn("r := inst.Nope(); b.Nope(); r := itf.Nope(); r := al.Nope();"),
     ).toEqual([
-      "Function block 'FB_A' has no method 'NOPE'",
-      "Function block 'FB_B' has no method 'NOPE'",
-      "Interface 'I_A' has no method 'NOPE'",
-      "Function block 'FB_A' has no method 'NOPE'",
+      "Function block 'FB_A' has no method 'Nope'",
+      "Function block 'FB_B' has no method 'Nope'",
+      "Interface 'I_A' has no method 'Nope'",
+      "Function block 'FB_A' has no method 'Nope'",
     ]);
   });
 
@@ -90,7 +90,7 @@ describe("method call on a variable", () => {
 
   it("refuses under iec-3 too", () => {
     expect(errorsIn("r := inst.Nope();", "iec-3")).toEqual([
-      "Function block 'FB_A' has no method 'NOPE'",
+      "Function block 'FB_A' has no method 'Nope'",
     ]);
   });
 
@@ -115,7 +115,7 @@ describe("method call on a variable", () => {
     expect(result.errors.map((e) => e.message)).toEqual([
       "Cannot call method 'M' on 'p': it is not a function block instance",
       "Cannot call method 'M' on 'rf': it is not a function block instance",
-      "Function block 'FB_A' has no method 'NOPE'",
+      "Function block 'FB_A' has no method 'Nope'",
     ]);
   });
 });

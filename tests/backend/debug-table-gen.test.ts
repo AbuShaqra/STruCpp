@@ -428,8 +428,8 @@ END_CONFIGURATION
       // `.value`.
       const result = compile(globalsSource);
       const cpp = result.debugTableCpp!;
-      expect(cpp).toContain("&GXRUN.value");
-      expect(cpp).toContain("&GICOUNT.value");
+      expect(cpp).toContain("&::strucpp::GXRUN.value");
+      expect(cpp).toContain("&::strucpp::GICOUNT.value");
       // Must NOT reach through the configuration instance any more.
       expect(cpp).not.toContain("&g_config.GXRUN.value");
     });
@@ -836,7 +836,7 @@ VAR live : DINT; END_VAR
 END_PROGRAM${CFG_R}`,
     );
     expect(map.retainVars?.map((v) => v.path)).toEqual(["INSTANCE0.BOOTS"]);
-    expect(cpp).toContain("const uint16_t retain_var_count = 1;");
+    expect(cpp).toContain("const uint32_t retain_var_count = 1;");
     // Addressed by (arr, elem) — no offsetof, no sizeof.
     expect(cpp).not.toContain("offsetof");
     expect(cpp).toMatch(/\{ 0, 0 \},\s*\/\/ INSTANCE0\.BOOTS/);
@@ -1044,7 +1044,7 @@ VAR live : DINT; END_VAR
   live := boots;
 END_PROGRAM${CFG_R}`,
     );
-    expect(map.retainBlobSize).toBe(14 + 4 + 1);
+    expect(map.retainBlobSize).toBe(16 + 4 + 1);
   });
 
   it("omits the blob size when nothing is retained", () => {

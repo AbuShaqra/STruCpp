@@ -394,7 +394,7 @@ export const FEATURES = Object.freeze(
       constructs: ["External access to a default VAR member"],
     },
     qualified_only_attribute: {
-      docs: "the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block, which hides the list's later blocks too",
+      docs: "the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block; with `named_global_lists` it covers the list's later blocks too",
       summary:
         "{attribute 'qualified_only'} on an enumeration TYPE or VAR_GLOBAL block",
       constructs: ["{attribute 'qualified_only'}"],
@@ -596,7 +596,7 @@ export const FEATURES = Object.freeze(
       constructs: ["PROPERTY named like an inherited METHOD"],
     },
     method_under_property: {
-      docs: "a `METHOD` or `ACTION` may have the name of a `PROPERTY` its block inherits, with a warning; the name stays the `PROPERTY` and the `METHOD` cannot be called, as in TwinCAT",
+      docs: "a `METHOD` or `ACTION` may have the name of a `PROPERTY` its block inherits, with a warning; the name stays the `PROPERTY` and only a call through an `INTERFACE` reaches the `METHOD`, as in TwinCAT",
       summary: "a METHOD or ACTION named like an inherited PROPERTY",
       constructs: ["METHOD or ACTION named like an inherited PROPERTY"],
     },
@@ -615,10 +615,58 @@ export const FEATURES = Object.freeze(
       summary: "a string literal that runs over a line end",
       constructs: ["A string literal over a line end"],
     },
+    bit_conversions_by_value: {
+      docs: "`REAL_TO_DWORD`, `DWORD_TO_REAL`, `LREAL_TO_LWORD` and `LWORD_TO_LREAL`, also written `TO_DWORD(r)` and so on, convert the value, as TwinCAT does: `REAL_TO_DWORD(1.0)` is 1; without the feature they copy the bits, as in IEC 61131-3 Table 24: 16#3F800000 ([below](#bit_conversions_by_value))",
+      summary: "REAL_TO_DWORD and the like convert the value, not the bits",
+      constructs: [
+        "REAL_TO_DWORD",
+        "DWORD_TO_REAL",
+        "LREAL_TO_LWORD",
+        "LWORD_TO_LREAL",
+      ],
+    },
+    no_first_falling_edge: {
+      docs: "`F_TRIG` and an `F_EDGE` input see no falling edge in the first call: `F_TRIG` starts with `M` TRUE, as in TwinCAT; without the feature `M` starts at FALSE, as in IEC 61131-3, so a first call with `CLK` FALSE sets `Q` ([below](#no_first_falling_edge))",
+      summary: "F_TRIG and F_EDGE see no edge in the first call",
+      constructs: ["F_TRIG", "F_EDGE"],
+    },
     empty_constructs: {
       docs: "a `CASE` without a label, with or without an `ELSE`, and a `STRUCT` without a field; IEC 61131-3 asks for at least one of each",
       summary: "a CASE without a label and a STRUCT without a field",
       constructs: ["CASE without a label", "STRUCT without a field"],
+    },
+    task_without_priority: {
+      docs: "a `TASK` whose properties do not give its `PRIORITY`, `TASK t(INTERVAL := T#10ms);`; IEC 61131-3 makes `SINGLE` and `INTERVAL` optional, `PRIORITY` not",
+      summary: "a TASK without PRIORITY",
+      constructs: ["TASK without PRIORITY"],
+    },
+    for_any_variable: {
+      docs: "a member, an `ARRAY` element, a dereferenced pointer or a `PROPERTY` with GET and SET as the control variable of a `FOR`, `FOR s.i := 1 TO 3 DO`, which runs as `s.i := s.i + 1` written out ([below](#for-control-variables)); IEC 61131-3 takes the name of a variable only",
+      summary:
+        "a member, an element, p^ or a PROPERTY as the control variable of a FOR",
+      constructs: ["FOR over a member, an element, p^ or a PROPERTY"],
+    },
+    derived_pointer_inouts: {
+      docs: "a `POINTER TO` a derived `FUNCTION_BLOCK` for a `VAR_IN_OUT` that is a `POINTER TO` one of its base blocks; what the callee stores there is the caller's pointer ([below](#pointers-to-derived-blocks))",
+      summary:
+        "a POINTER TO a derived block for a VAR_IN_OUT that is a POINTER TO its base",
+      constructs: ["POINTER TO a derived block as VAR_IN_OUT"],
+    },
+    no_positional_block_arguments: {
+      docs: "no argument without its input's name in the call of a `FUNCTION_BLOCK` instance: `fb(4)`, which IEC 61131-3 allows, is refused, as TwinCAT does; a `FUNCTION` and a `METHOD` take both",
+      summary: "no positional arguments in the call of a block instance",
+      constructs: ["positional argument of a block instance"],
+    },
+    enum_bit_patterns: {
+      docs: "a value of an enumeration past the range of its written base type that its bits can hold is stored by its low bits, as TwinCAT does: `(A := 16#FFFF) INT` is -1; one below 0 of an unsigned base type has a warning ([below](#enumeration-values-as-bit-patterns)). Without the feature it is refused, as in IEC 61131-3",
+      summary:
+        "an enumeration value past its base type is stored by its low bits",
+      constructs: ["enumeration value past its base type"],
+    },
+    no_ltime_timer_presets: {
+      docs: "no `LTIME` preset `PT` of a `TIME` timer: `ton1(PT := LTIME#1s)`, which IEC 61131-3 allows (Table 46), is refused, as TwinCAT does; `LTP`, `LTON` and `LTOF` take one ([below](#ltime-presets))",
+      summary: "no LTIME preset PT of the timers TP, TON and TOF",
+      constructs: ["LTIME preset of TP, TON or TOF"],
     },
   } as const satisfies Record<string, FeatureSpec>),
 );

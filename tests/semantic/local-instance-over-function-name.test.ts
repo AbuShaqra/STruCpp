@@ -84,7 +84,7 @@ END_PROGRAM
 `,
             options,
           ),
-        ).toEqual(["FB has no input or output named X"]);
+        ).toEqual(["FB has no input or output named x"]);
       });
     });
   }

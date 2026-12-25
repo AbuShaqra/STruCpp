@@ -24,6 +24,7 @@ import {
   testWordsAsNames,
   unfinishedTestStatement,
 } from "./keyword-names.js";
+import { LazyLookaheadStrategy } from "./lookahead.js";
 import { misspelledKeyword } from "./misspelled-keywords.js";
 import { FEATURES, type FeatureDef } from "../dialect.js";
 import { acceptedWith } from "../semantic/feature-hints.js";
@@ -47,11 +48,23 @@ const NAME_TOKENS: ReadonlySet<TokenType> = new Set([
   ...tokens.CONTEXTUAL_KEYWORDS,
 ]);
 
+/** The tokens an OR, OPTION or MANY looks ahead. */
+const MAX_LOOKAHEAD = 3;
+
 /** The error hooks of Chevrotain's parser that its type declarations leave out. */
 interface ErrorHooks {
   raiseNoAltException(occurrence: number, description?: string): never;
   getCurrRuleFullName(): string;
   SAVE_ERROR(error: IRecognitionException): IRecognitionException;
+}
+
+/** PUBLIC, PRIVATE or PROTECTED; INTERNAL is no keyword. */
+function isAccessSpecifier(type: TokenType): boolean {
+  return (
+    type === tokens.PUBLIC ||
+    type === tokens.PRIVATE ||
+    type === tokens.PROTECTED
+  );
 }
 
 /**
@@ -75,7 +88,10 @@ export class STParser extends CstParser {
     const errorMessageProvider = resolveErrorMessageProvider();
     super(tokenVocabulary ?? tokens.allTokens, {
       recoveryEnabled: true,
-      maxLookahead: 3,
+      maxLookahead: MAX_LOOKAHEAD,
+      lookaheadStrategy: new LazyLookaheadStrategy({
+        maxLookahead: MAX_LOOKAHEAD,
+      }),
       skipValidations: !validateGrammar,
       ...(errorMessageProvider ? { errorMessageProvider } : {}),
     });
@@ -2005,32 +2021,29 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Lookahead helper to detect if next token starts a VAR block.
+   * A VAR section qualifier next: CONSTANT, RETAIN, ..., or an access
+   * specifier. One that a declaration follows on is a name: `VAR Public : INT;`.
    */
-  /** A VAR section qualifier next: CONSTANT, RETAIN, ..., or an access specifier. */
   private isVarQualifierAhead(): boolean {
     const t = this.LA(1).tokenType;
     if (
       t === tokens.CONSTANT ||
       t === tokens.RETAIN ||
       t === tokens.NON_RETAIN ||
-      t === tokens.PERSISTENT ||
-      t === tokens.PUBLIC ||
-      t === tokens.PRIVATE ||
-      t === tokens.PROTECTED
+      t === tokens.PERSISTENT
     ) {
       return true;
     }
     const next = this.LA(2).tokenType;
     return (
-      t === tokens.Identifier &&
-      this.LA(1).image.toUpperCase() === "INTERNAL" &&
+      (isAccessSpecifier(t) || this.isWord(this.LA(1), "INTERNAL")) &&
       next !== tokens.Colon &&
       next !== tokens.Comma &&
       next !== tokens.AT
     );
   }
 
+  /** Lookahead helper to detect if next token starts a VAR block. */
   private isVarBlockAhead(): boolean {
     const t = this.LA(1).tokenType;
     return (
@@ -2418,11 +2431,15 @@ export class STParser extends CstParser {
    * ACTION starts a declaration when a name follows (`ACTION Name`; the name may
    * itself be a contextual keyword such as Set or On). The top-level form
    * `ACTION Owner.Name` also needs the dot. Anything else (`action := 1`,
-   * `action.x`) is the identifier `action`.
+   * `action.x`) is the identifier `action`. An access specifier is read as the
+   * name, which refuses it there.
    */
   private isActionDeclarationAhead(topLevel: boolean): boolean {
     if (this.LA(1).tokenType !== tokens.ACTION) return false;
-    if (!this.isIdentifierOrKeywordToken(this.LA(2).tokenType)) return false;
+    const name = this.LA(2).tokenType;
+    if (!this.isIdentifierOrKeywordToken(name) && !isAccessSpecifier(name)) {
+      return false;
+    }
     return topLevel ? this.LA(3).tokenType === tokens.Dot : true;
   }
 
@@ -2737,16 +2754,24 @@ export class STParser extends CstParser {
   }
 
   /** The forms parsed only to be refused with one message, in source order. */
-  public refusals: Array<{ message: string; line: number; column: number }> =
-    [];
+  public refusals: Array<{
+    message: string;
+    line: number;
+    column: number;
+    suggestion?: string;
+  }> = [];
 
-  /** Report `message` at `at` as an error of the parse. */
-  private refuse(message: string, at: IToken): void {
+  /** Feature for_any_variable: a FOR takes a member, an element or `p^`. */
+  public forAnyVariable = false;
+
+  /** Report `message` at `at` as an error of the parse, with the `feature` that takes the form. */
+  private refuse(message: string, at: IToken, feature?: FeatureDef): void {
     this.ACTION(() => {
       this.refusals.push({
         message,
         line: at.startLine ?? 1,
         column: at.startColumn ?? 1,
+        ...(feature !== undefined ? { suggestion: acceptedWith(feature) } : {}),
       });
     });
   }
@@ -2775,17 +2800,27 @@ export class STParser extends CstParser {
    */
   /**
    * The source of `REF=`: a variable, or `THIS^` / `THIS.x` (the own instance
-   * or one of its members), or a constant the type checker judges.
+   * or one of its members), a call and its selectors (`F().a`), which the type
+   * checker judges, or a constant, which it judges too.
    * `idx` is the caller's next free SUBRULE index.
    */
   private refSource(idx: 1 | 2): void {
     let viaThis = false;
+    this.option(20, {
+      GATE: (): boolean =>
+        this.isCallResultOperandAhead() || this.isCallSourceAhead(),
+      DEF: (): void => {
+        this.SUBRULE(this.callResultTarget);
+        viaThis = true;
+      },
+    });
     const constant = {
       GATE: (): boolean =>
-        this.LA(1).tokenType === tokens.IntegerLiteral ||
-        this.LA(1).tokenType === tokens.TypedLiteral ||
-        this.LA(1).tokenType === tokens.Minus ||
-        this.LA(1).tokenType === tokens.LParen,
+        !viaThis &&
+        (this.LA(1).tokenType === tokens.IntegerLiteral ||
+          this.LA(1).tokenType === tokens.TypedLiteral ||
+          this.LA(1).tokenType === tokens.Minus ||
+          this.LA(1).tokenType === tokens.LParen),
       DEF: (): void => {
         if (idx === 1) this.SUBRULE8(this.expression);
         else this.SUBRULE9(this.expression);
@@ -2795,7 +2830,7 @@ export class STParser extends CstParser {
     if (idx === 1) this.OPTION7(constant);
     else this.OPTION6(constant);
     const self = {
-      GATE: (): boolean => this.LA(1).tokenType === tokens.THIS,
+      GATE: (): boolean => !viaThis && this.LA(1).tokenType === tokens.THIS,
       DEF: (): void => {
         if (idx === 1) this.SUBRULE(this.thisAccess);
         else this.SUBRULE2(this.thisAccess);
@@ -2805,16 +2840,6 @@ export class STParser extends CstParser {
     // A source other than THIS keeps the variable's own parse errors
     if (idx === 1) this.OPTION9(self);
     else this.OPTION8(self);
-    // `THIS.r REF= SUPER^.x`; a REF= statement reads it as a call source
-    if (idx === 1) {
-      this.option(20, {
-        GATE: (): boolean => !viaThis && this.isSuperAhead(),
-        DEF: (): void => {
-          this.SUBRULE(this.superAccess);
-          viaThis = true;
-        },
-      });
-    }
     if (this.RECORDING_PHASE || !viaThis) {
       if (idx === 1) this.SUBRULE(this.variable);
       else this.SUBRULE2(this.variable);
@@ -3075,18 +3100,7 @@ export class STParser extends CstParser {
   public refAssignStatement = this.RULE("refAssignStatement", () => {
     this.SUBRULE(this.variable);
     this.CONSUME(tokens.RefAssign);
-    // `r REF= F().a;`: parsed so the type checker refuses it (a temporary).
-    // Any other source parses as before, its errors included.
-    let callResult = false;
-    this.OPTION({
-      GATE: (): boolean =>
-        this.isCallResultOperandAhead() || this.isCallSourceAhead(),
-      DEF: (): void => {
-        this.SUBRULE(this.callResultTarget);
-        callResult = true;
-      },
-    });
-    if (this.RECORDING_PHASE || !callResult) this.refSource(2);
+    this.refSource(2);
     this.CONSUME(tokens.Semicolon);
   });
 
@@ -3153,8 +3167,18 @@ export class STParser extends CstParser {
     if (this.LA(0).tokenType !== tokens.Assign) return false;
     return (
       this.isSelfOrCallTargetAhead() ||
-      this.BACKTRACK(this.assignTargetTail).call(this)
+      (this.isAssignBeforeSemicolon() &&
+        this.BACKTRACK(this.assignTargetTail).call(this))
     );
+  }
+
+  /** A `:=` before the next `;`: without one no target follows, as none holds a `;`. */
+  private isAssignBeforeSemicolon(): boolean {
+    for (let i = 1; ; i++) {
+      const type = this.LA(i).tokenType;
+      if (type === tokens.Assign) return true;
+      if (type === tokens.Semicolon || type === EOF) return false;
+    }
   }
 
   /** `THIS^.a :=`, `SUPER.a :=`, `f.M().a :=`: a target the rule `variable` does not take. */
@@ -3357,10 +3381,16 @@ export class STParser extends CstParser {
       GATE: (): boolean => this.isMemberStepAhead(),
       DEF: () => this.SUBRULE(this.memberSteps),
     });
-    if (!plain) {
+    // `FOR THIS` and `FOR THIS^` name no variable
+    const whole =
+      own &&
+      (this.LA(0) === first ||
+        (this.LA(0).tokenType === tokens.Caret && this.LA(-1) === first));
+    if (!plain && (whole || !this.forAnyVariable)) {
       this.refuse(
         "The control variable of a FOR must be a plain variable, not a member or an element",
         first,
+        whole ? undefined : FEATURES.for_any_variable,
       );
     }
     this.CONSUME(tokens.Assign);
@@ -3950,7 +3980,13 @@ export class STParser extends CstParser {
 
   /** A call followed by `.` or `[` before the `)` or `;` that ends this operand. */
   private isCallResultOperandAhead(): boolean {
-    if (!this.isIdentifierToken(this.LA(1).tokenType)) return false;
+    if (
+      !this.isIdentifierToken(this.LA(1).tokenType) &&
+      this.LA(1).tokenType !== tokens.THIS &&
+      !this.isSuperAhead()
+    ) {
+      return false;
+    }
     let depth = 0;
     let callClosed = false;
     for (let i = 1; i <= 200; i++) {
@@ -4142,17 +4178,40 @@ export class STParser extends CstParser {
   // ==========================================================================
 
   /**
-   * Top-level rule for test files: optional SETUP, optional TEARDOWN, then TEST blocks
+   * Top-level rule for test files: at most one SETUP and one TEARDOWN, and
+   * TEST blocks, in any order
    */
   public testFile = this.RULE("testFile", () => {
-    this.OPTION(() => {
-      this.SUBRULE(this.setupBlock);
-    });
-    this.OPTION2(() => {
-      this.SUBRULE(this.teardownBlock);
-    });
+    const seen = new Set<string>();
+    const once = (): void => {
+      this.ACTION(() => {
+        const at = this.LA(1);
+        const name = at.image.toUpperCase();
+        if (seen.has(name)) {
+          this.refuse(
+            `A test file has one ${name}: this is a second one. Put their statements into one ${name} block`,
+            at,
+          );
+        }
+        seen.add(name);
+      });
+    };
     this.MANY(() => {
-      this.SUBRULE(this.testCase);
+      this.OR([
+        {
+          ALT: () => {
+            once();
+            this.SUBRULE(this.setupBlock);
+          },
+        },
+        {
+          ALT: () => {
+            once();
+            this.SUBRULE(this.teardownBlock);
+          },
+        },
+        { ALT: () => this.SUBRULE(this.testCase) },
+      ]);
     });
   });
 
@@ -4407,6 +4466,8 @@ export interface ParseOptions {
   repeatedSemicolons?: boolean;
   /** Feature case_else_anywhere. */
   caseElseAnywhere?: boolean;
+  /** Feature for_any_variable. */
+  forAnyVariable?: boolean;
 }
 
 /** `error` with the feature that accepts the form, read by toCompileErrors. */
@@ -4435,6 +4496,21 @@ function suggestKeyword(
 }
 
 /**
+ * Give each of `errors` the token before its own in `input`: an error found by
+ * skipping tokens in a repetition names the last one skipped instead.
+ */
+function setPreviousTokens(
+  errors: ReadonlyArray<IRecognitionException & { previousToken?: IToken }>,
+  input: readonly IToken[],
+): void {
+  const before = new Map(input.map((token, i) => [token, input[i - 1]]));
+  for (const error of errors) {
+    const previous = before.get(error.token);
+    if (previous !== undefined) error.previousToken = previous;
+  }
+}
+
+/**
  * The errors of `parser` over `input`, each at a form a feature would accept
  * with that feature named (a leading dot, a label after ELSE in a CASE), or at
  * a misspelled keyword with the keyword named.
@@ -4446,6 +4522,7 @@ function withFeatureNames(
 ): IRecognitionException[] {
   const { errors } = parser;
   if (errors.length === 0) return errors;
+  setPreviousTokens(errors, input);
   const dots = new Set(
     options.globalScopeOperator === true
       ? []
@@ -4507,7 +4584,10 @@ export function parse(
   globalDots: ReadonlyMap<string, IToken>;
 } {
   const lexResult = tokens.tokenize(source);
-  const named = keywordsAsNames(lexResult.tokens);
+  const named = tokens.withStrayOperators(
+    lexResult,
+    keywordsAsNames(lexResult.tokens),
+  );
   const scoped =
     options.globalScopeOperator === true
       ? takeGlobalScopeDots(named)
@@ -4517,6 +4597,7 @@ export function parse(
   parser.input = scoped.tokens;
   parser.repeatedSemicolons = options.repeatedSemicolons === true;
   parser.caseElseAnywhere = options.caseElseAnywhere === true;
+  parser.forAnyVariable = options.forAnyVariable === true;
   parser.labelsAfterElse.clear();
   parser.refusals = [];
   const { cst, tooDeep } = parseNested(parser, () => parser.compilationUnit());
@@ -4527,7 +4608,10 @@ export function parse(
       ...tokens.missingQuoteErrors(lexResult, parser.errors),
       ...lexResult.errors,
       ...(tooDeep ?? [
-        ...withFeatureNames(parser, named, options),
+        ...tokens.withoutStrayFollowers(
+          lexResult,
+          withFeatureNames(parser, named, options),
+        ),
         ...parser.refusals,
       ]),
     ],
@@ -4559,7 +4643,7 @@ export function parseTestSource(
 } {
   const lexResult = tokens.tokenizeTest(source);
   const words = testWordsAsNames(lexResult.tokens);
-  const named = keywordsAsNames(words);
+  const named = tokens.withStrayOperators(lexResult, keywordsAsNames(words));
   const scoped =
     options.globalScopeOperator === true
       ? takeGlobalScopeDots(named)
@@ -4569,13 +4653,17 @@ export function parseTestSource(
   testParser.input = scoped.tokens;
   testParser.repeatedSemicolons = options.repeatedSemicolons === true;
   testParser.caseElseAnywhere = options.caseElseAnywhere === true;
+  testParser.forAnyVariable = options.forAnyVariable === true;
   testParser.labelsAfterElse.clear();
   testParser.refusals = [];
   const { cst, tooDeep } = parseNested(testParser, () => testParser.testFile());
   // What the parser reports from an unfinished statement on follows from it
   const unfinished =
     testParser.errors.length > 0 ? unfinishedTestStatement(words) : undefined;
-  const reported = withFeatureNames(testParser, named, options);
+  const reported = tokens.withoutStrayFollowers(
+    lexResult,
+    withFeatureNames(testParser, named, options),
+  );
   const parserErrors =
     unfinished === undefined
       ? reported

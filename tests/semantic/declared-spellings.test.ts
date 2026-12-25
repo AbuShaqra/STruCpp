@@ -258,7 +258,48 @@ END_PROGRAM
     );
   });
 
-  it("leaves a name declared in two spellings, a quoted text and a typed literal", () => {
+  it("names a type as declared beside a variable of another spelling", () => {
+    const TYPES = `TYPE Ee : (q1, q2); END_TYPE
+TYPE Ss : STRUCT n : INT; END_STRUCT; Tt : STRUCT n : INT; END_STRUCT; END_TYPE
+INTERFACE Itf METHOD m : INT END_METHOD END_INTERFACE
+FUNCTION_BLOCK Fb IMPLEMENTS Itf
+METHOD m : INT END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR ee : Ee; x : Ee; ss : Ss; tt : Tt; itf : Itf; fb : Fb; i : INT; END_VAR
+`;
+    const body = [
+      [
+        "ee := x.q1;",
+        "A variable of the enumeration 'Ee' has no member 'q1': write Ee#q1 for the value",
+      ],
+      ["i := ee.zz;", "'zz' is not a value of enumeration Ee"],
+      ["i := ss.zz;", "STRUCT 'Ss' has no member 'zz'"],
+      ["i := itf.zz;", "Interface 'Itf' has no member 'zz'"],
+      ["itf.nope();", "Interface 'Itf' has no method 'nope'"],
+      ["i := fb.zz;", "Function block 'Fb' has no member 'zz'"],
+      ["fb.nope();", "Function block 'Fb' has no method 'nope'"],
+      ["ss := tt;", "Cannot assign Tt to Ss"],
+    ];
+    const r = compile(
+      `${TYPES}${body.map(([line]) => line).join("\n")}\nEND_PROGRAM\n`,
+    );
+    expect(
+      [...r.errors].sort((a, b) => a.line - b.line).map((e) => e.message),
+    ).toEqual(body.map(([, message]) => message));
+  });
+
+  it("keeps the upper-cased type name where the type is declared so", () => {
+    const r = compile(`TYPE E : (q1, q2); END_TYPE
+PROGRAM Main VAR e : E; x : E; END_VAR
+e := x.q1;
+END_PROGRAM`);
+    expect(r.errors.map((m) => m.message)).toEqual([
+      "A variable of the enumeration 'E' has no member 'q1': write E#q1 for the value",
+    ]);
+  });
+
+  it("leaves a variable declared in two spellings, a quoted text and a typed literal", () => {
     const r = compile(`TYPE St_P : STRUCT x : INT; END_STRUCT; END_TYPE
 FUNCTION_BLOCK FB_X
 VAR st_p : INT; END_VAR
@@ -269,7 +310,7 @@ i := pt;
 END_PROGRAM
 `);
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign ST_P to INT",
+      "Cannot assign St_P to INT",
     ]);
     const spellings = new Map<string, string | null>([["MOTOR", "Motor"]]);
     const d = [

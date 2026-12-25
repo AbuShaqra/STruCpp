@@ -70,7 +70,7 @@ END_FUNCTION
 PROGRAM Main VAR x : INT; END_VAR
 x := F(a := , zz := 1);
 END_PROGRAM`),
-    ).toContain("Function 'F' has no parameter named 'ZZ'");
+    ).toContain("Function 'F' has no parameter named 'zz'");
     expect(
       errorsOf(`FUNCTION F : INT
 VAR_INPUT a : INT := 1; END_VAR
@@ -79,7 +79,7 @@ END_FUNCTION
 PROGRAM Main VAR x : INT; END_VAR
 x := F(zz := );
 END_PROGRAM`),
-    ).toEqual(["Function 'F' has no parameter named 'ZZ'"]);
+    ).toEqual(["Function 'F' has no parameter named 'zz'"]);
     expect(
       errorsOf(`FUNCTION_BLOCK FB
 VAR_INPUT a : INT := 1; END_VAR
@@ -88,7 +88,7 @@ PROGRAM Main VAR fb : FB; x : INT; END_VAR
 fb(zz := );
 x := 1;
 END_PROGRAM`),
-    ).toEqual(["FB has no input or output named ZZ"]);
+    ).toEqual(["FB has no input or output named zz"]);
     const init = `FUNCTION_BLOCK FB
 METHOD FB_init
 VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; a : INT := 1; END_VAR
@@ -102,7 +102,7 @@ END_PROGRAM`;
         headerFileName: "generated.hpp",
         features: ["fb_init"],
       }).errors.map((e) => e.message),
-    ).toEqual(["'FB' has no FB_init input 'ZZ'"]);
+    ).toEqual(["'FB' has no FB_init input 'zz'"]);
     expect(
       errorsOf(`FUNCTION_BLOCK M
 METHOD m : INT
@@ -113,7 +113,7 @@ END_FUNCTION_BLOCK
 PROGRAM Main VAR m : M; x : INT; END_VAR
 x := m.m(zz := );
 END_PROGRAM`),
-    ).toEqual(["Method 'M' of 'M' has no parameter named 'ZZ'"]);
+    ).toEqual(["Method 'M' of 'M' has no parameter named 'zz'"]);
     expect(
       errorsOf(`FUNCTION_BLOCK B
 METHOD m
@@ -131,8 +131,8 @@ d();
 d.t();
 END_PROGRAM`),
     ).toEqual([
-      "Method 'm' of 'D' has no parameter named 'ZZ'",
-      "Method 'm' of 'B' has no parameter named 'ZZ'",
+      "Method 'm' of 'D' has no parameter named 'zz'",
+      "Method 'm' of 'B' has no parameter named 'zz'",
     ]);
   });
 

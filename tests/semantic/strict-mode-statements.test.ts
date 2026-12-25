@@ -271,8 +271,8 @@ describe("strict mode: row k, FB call parameters", () => {
     // Also an error without --strict: the C++ would assign a missing member.
     pin(
       prog("c : Cnt;", "c(zz := 1);", FB),
-      ["10: CNT has no input or output named ZZ"],
-      ["10: CNT has no input or output named ZZ"],
+      ["10: Cnt has no input or output named zz"],
+      ["10: Cnt has no input or output named zz"],
     );
   });
   it("accepts the FB's own inputs and outputs", () => {
@@ -289,8 +289,8 @@ describe("strict mode: row k, FB call parameters", () => {
       FB +
       `FUNCTION_BLOCK Sub EXTENDS Cnt\nEND_FUNCTION_BLOCK\n` +
       prog("s : Sub;", "s(inc := 1);\n  s(nope := 1);");
-    expect(msgs(src)).toEqual(["13: SUB has no input or output named NOPE"]);
-    expect(laxMsgs(src)).toEqual(["13: SUB has no input or output named NOPE"]);
+    expect(msgs(src)).toEqual(["13: SUB has no input or output named nope"]);
+    expect(laxMsgs(src)).toEqual(["13: SUB has no input or output named nope"]);
   });
 });
 

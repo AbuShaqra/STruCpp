@@ -42,6 +42,7 @@ import { isEnEnoArgument, walkAST } from "../ast-utils.js";
 import { parse as parseSource } from "../frontend/parser.js";
 import { buildAST } from "../frontend/ast-builder.js";
 import { declarationNamed } from "../frontend/declaration-index.js";
+import { restoreArgumentsNamed } from "./il-accumulators.js";
 
 /** The STRUCT an ANY input is in the callee (`__SYSTEM.AnyType`). */
 export const ANY_TYPE_NAME = "__SYSTEM_ANYTYPE";
@@ -518,6 +519,17 @@ export function lowerAnyInputs(
 
   // The arguments bound to a generic input (of a library FUNCTION under iec-3 too)
   if (callees.size > 0) {
+    // A descriptor is of the variable written, not of a copy
+    restoreArgumentsNamed(
+      ast,
+      new Set(
+        [...callees.values()]
+          .flat()
+          .flatMap((p) =>
+            p.generic === undefined ? [] : [p.name.toUpperCase()],
+          ),
+      ),
+    );
     walkAST(ast, (node: ASTNode) => {
       if (node.kind !== "FunctionCallExpression") return;
       const call = node as FunctionCallExpression;

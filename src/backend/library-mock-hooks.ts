@@ -68,6 +68,15 @@ function hookSites(chunk: LibraryChunk):
   return { headerLines, classEnd, cppLines, body };
 }
 
+/** The class a function block chunk's class extends first, or undefined. */
+export function chunkBaseClass(chunk: LibraryChunk): string | undefined {
+  const line = new RegExp(
+    `^class ${escapeRegExp(chunk.name)}\\b[^:;]*: (?:public|virtual public) ([\\w:]+)`,
+    "m",
+  );
+  return line.exec(chunk.header)?.[1]?.split("::").pop();
+}
+
 /** Whether a chunk already has the hooks (an archive compiled as a test build). */
 function hasMockHooks(chunk: LibraryChunk): boolean {
   return /\b__mocked_\b/.test(chunk.header);
@@ -87,13 +96,22 @@ export function libraryChunkTakesMockHooks(chunk: LibraryChunk): boolean {
  * `__mocked_` / `__mock_state_` members at the end of its class, the guard
  * first in its body, and both members copied by a copy constructor and
  * assignment the chunk defines. Any other chunk, one that has them already
- * or one not in the expected layout, comes back unchanged.
+ * or one not in the expected layout, comes back unchanged. `inherited`: its
+ * base class has the members, so the chunk gets the guard alone.
  */
-export function withLibraryMockHooks(chunk: LibraryChunk): LibraryChunk {
+export function withLibraryMockHooks(
+  chunk: LibraryChunk,
+  inherited = false,
+): LibraryChunk {
   if (hasMockHooks(chunk)) return chunk;
   const sites = hookSites(chunk);
   if (sites === undefined) return chunk;
   const { headerLines, classEnd, cppLines, body } = sites;
+  if (inherited) {
+    const guarded = [...cppLines];
+    guarded.splice(body + 1, 0, MOCK_GUARD);
+    return { ...chunk, cpp: guarded.join("\n") };
+  }
   const header = [
     ...headerLines.slice(0, classEnd),
     ...MOCK_MEMBERS,

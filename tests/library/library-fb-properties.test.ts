@@ -93,12 +93,25 @@ describe("library FB properties", () => {
     const fbs = library().manifest.functionBlocks;
     const prop = fbs.find((f) => f.name === "FB_PROP")!;
     expect(prop.properties).toEqual([
-      { name: "VAL", type: { name: "VAL", type: "INT" }, get: true, set: true },
-      { name: "RO", type: { name: "RO", type: "INT" }, get: true },
+      {
+        name: "VAL",
+        type: { name: "VAL", type: "INT" },
+        get: true,
+        set: true,
+        getEffects: {},
+        setEffects: { instance: true },
+      },
+      {
+        name: "RO",
+        type: { name: "RO", type: "INT" },
+        get: true,
+        getEffects: {},
+      },
       {
         name: "NAME",
         type: expect.objectContaining({ name: "NAME" }) as unknown,
         get: true,
+        getEffects: {},
       },
     ]);
     expect(prop.temps).toEqual([{ name: "T", type: "INT" }]);
@@ -146,7 +159,7 @@ describe("library FB properties", () => {
           "Function block 'FB_Der' has no member 'Nope'",
         ]);
         expect(errors("a := p.Nope();", options)).toEqual([
-          "Function block 'FB_Prop' has no method 'NOPE'",
+          "Function block 'FB_Prop' has no method 'Nope'",
         ]);
       });
 

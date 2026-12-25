@@ -27,7 +27,8 @@ import type { ReferenceKind } from "../frontend/ast.js";
  * compiler that knows it (present, possibly empty, when known): it reads or
  * writes other state (a global, through a pointer), or (a METHOD) writes its
  * own instance. Absent in older archives: a consumer then assumes what it
- * did before (parameters only, unless a pointer is passed).
+ * did before (parameters only, unless a pointer is passed), and of an accessor
+ * that it writes its instance.
  */
 export interface LibraryEffects {
   reads?: true;
@@ -263,6 +264,10 @@ export interface LibraryPropertyEntry {
   get?: true;
   /** The property has a SET accessor. */
   set?: true;
+  /** Effects of GET (see LibraryEffects). Absent in older archives. */
+  getEffects?: LibraryEffects;
+  /** Effects of SET (see LibraryEffects). Absent in older archives. */
+  setEffects?: LibraryEffects;
   /** Declared visibility when not PUBLIC. Optional, no format bump: absent
    *  (an older archive, or a PUBLIC property) reads as PUBLIC. */
   visibility?: "PRIVATE" | "PROTECTED";
@@ -306,6 +311,14 @@ export interface LibraryFBEntry {
   sourceFile?: string;
   /** Input variables */
   inputs: LibraryVarType[];
+  /** The inputs whose declaration gives an initial value, possibly none. Absent in older archives, which do not tell. */
+  initialInputs?: string[];
+  /**
+   * The upper-case names of the inputs declared R_EDGE or F_EDGE, and which:
+   * a block that extends this one computes them. Absent without any and in
+   * older archives.
+   */
+  edgeInputs?: Record<string, "R_EDGE" | "F_EDGE">;
   /** Output variables */
   outputs: LibraryVarType[];
   /** In-out variables */
@@ -494,8 +507,9 @@ export interface LibraryTypeEntry {
   /** Outermost reference level of an alias of a POINTER TO / REF_TO ARRAY. */
   referenceKind?: ReferenceKind;
   /** The values of an enumeration in declaration order, each with its
-   *  explicit integer value when written; absent in older archives. */
-  members?: Array<{ name: string; value?: number }>;
+   *  explicit integer value when written, past 2^53 as its decimal digits;
+   *  absent in older archives. */
+  members?: Array<{ name: string; value?: number | string }>;
   /** Set by `{attribute 'qualified_only'}`: the members are reached only qualified. */
   qualifiedOnly?: true;
   /** An alias of BIT (`baseType` BOOL); absent in older archives. */
@@ -667,6 +681,13 @@ export interface LibraryManifest {
   globals?: LibraryGlobalEntry[];
   /** Exported INTERFACEs; absent in older archives, whose interfaces a consumer does not see. */
   interfaces?: LibraryInterfaceEntry[];
+  /**
+   * The instances of a block with an input EN whose EN the library's own code
+   * gives: a program's call that leaves it out keeps that EN. `block` is `*`
+   * for any block, `instance` `THIS` for any instance. Absent without any and
+   * in older archives.
+   */
+  givenEn?: Array<{ block: string; instance: string }>;
   /** C++ headers to include */
   headers: string[];
   /** Whether this is a built-in C++ runtime library */
@@ -761,6 +782,8 @@ export interface LibraryCompileError {
   column?: number;
   /** Owning library of a multi-library group diagnostic. */
   library?: string;
+  /** A hint on what to write instead, as a compile diagnostic has it. */
+  suggestion?: string;
 }
 
 /**
@@ -780,10 +803,29 @@ export interface LibraryCompileResult {
    *  incrementally. When non-empty, concatenating chunks in array
    *  order reproduces `headerCode` / `cppCode`. */
   chunks?: LibraryChunk[];
+  /** The declarations of its dependencies the library was compiled with. */
+  uses?: LibraryUse[];
   /** Compilation errors */
   errors: LibraryCompileError[];
   /** Source warnings of the compile (absent when it did not run) */
   warnings?: LibraryCompileError[];
+}
+
+/** A declaration of another library an archive was compiled with (`used-declarations.ts`). */
+export interface LibraryUse {
+  library: string;
+  /** Upper-cased declared name. */
+  name: string;
+  kind: "type" | "functionBlock" | "interface" | "function" | "global";
+  /** A constant expression read it: its values and their order count too. */
+  values?: true;
+  /** How many inputs and outputs a block had. */
+  inputs?: number;
+  outputs?: number;
+  /** The members it had, upper-cased: what is added beside them is no change. */
+  members?: readonly string[];
+  /** The digest of the declaration, reduced to those parts. */
+  digest: string;
 }
 
 /**
@@ -796,6 +838,13 @@ export interface LibraryCompileResult {
  * retired in Phase 4 of the function-level tree-shaking work.
  */
 export interface StlibArchive {
+  /**
+   * The declarations of its dependencies the library was compiled with; absent
+   * where there are none, or in an archive of an earlier compiler.
+   */
+  uses?: LibraryUse[];
+  /** Those of `uses` the loaded libraries declare otherwise, or no longer. In memory only. */
+  staleUses?: ReadonlyArray<{ name: string; library: string; missing?: true }>;
   /** Set on a loaded archive: upper-cased name of a declaration it exports → the loaded library that declares it. */
   reexports?: Readonly<Record<string, string>>;
   /** Its declarations of another library that the loaded one declares differently. In memory only. */
@@ -807,8 +856,9 @@ export interface StlibArchive {
    * 3 when a function, function block or method takes an `ANY`/`ANY_<type>`
    * input (`anyInput`), which older compilers would call with a plain value;
    * 4 when a STRUCT has a BIT member, which they would name as an ordinary one;
-   * 5 when a chunk depends on `X__NS`, the `X` of a library whose archive
-   * emits it as `X` (see clash-renames.ts), which they would not find;
+   * 5 when a chunk depends on `X__NS`, or the manifest names it, the `X` of
+   * a library whose archive emits it as `X` (see clash-renames.ts), which they
+   * would not find;
    * 1 otherwise.
    */
   formatVersion: 1 | 2 | 3 | 4 | 5;

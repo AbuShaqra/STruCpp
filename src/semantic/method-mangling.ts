@@ -32,6 +32,7 @@
  */
 
 import type { CompilationUnit } from "../frontend/ast.js";
+import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import type {
   LibraryFBEntry,
   StlibArchive,
@@ -41,6 +42,7 @@ import {
   type LibraryBlockRef,
 } from "../library/library-base.js";
 import {
+  blockNamed,
   declarationNamed,
   declarationsNamed,
 } from "../frontend/declaration-index.js";
@@ -49,8 +51,12 @@ import {
 export interface MethodOwner {
   /** The ST name. */
   name: string;
+  /** The declared name, where a library compile gave the block another (`K__LA`). */
+  declaredName?: string;
   /** A PROGRAM: its METHODs and ACTIONs, which nothing overrides. */
   program?: true;
+  /** The library being compiled that declares it, in a library compile. */
+  compiledIn?: string;
   /** Declared by a library: its methods' C++ names are fixed. */
   library: boolean;
   /** Its own METHODs, with the C++ name a library recorded where it differs. */
@@ -96,8 +102,8 @@ function bare(name: string): string {
 export class MethodRenaming {
   /** Upper-cased METHOD name → the owners of its renamed slots by owner key. */
   private readonly renamedRoots = new Map<string, Map<string, MethodOwner>>();
-  /** Upper-cased METHOD name → the underscores its renamed C++ name appends. */
-  private readonly suffixes = new Map<string, string>();
+  /** Per library compiled ("" for a program), upper-cased METHOD name → the underscores its renamed C++ name appends. */
+  private readonly suffixes = new Map<string, Map<string, string>>();
   private readonly local = new Map<string, MethodOwner>();
   private readonly ancestorCache = new Map<string, MethodOwner[]>();
   /** The forced renamings: upper-cased block and METHOD. */
@@ -105,7 +111,8 @@ export class MethodRenaming {
 
   /**
    * `taken` gives the upper-cased names a renamed METHOD must not take; it is
-   * read only when some METHOD is renamed. `classCppName` gives a block's C++
+   * read only when some METHOD is renamed; of a library compiled, those that
+   * do not depend on what is compiled beside it. `classCppName` gives a block's C++
    * class name where the AST does not yet carry it (a block named like a
    * runtime function, before codegen renames it). `forced` gives, per
    * upper-cased block, METHODs renamed because a renamed member takes their
@@ -114,16 +121,16 @@ export class MethodRenaming {
   constructor(
     locals: readonly MethodOwner[],
     private readonly lookup: MethodOwnerLookup,
-    taken: () => ReadonlySet<string> = () => new Set(),
+    taken: (library?: string) => ReadonlySet<string> = () => new Set(),
     classCppName: (name: string) => string = (name) => name,
     forced: Readonly<Record<string, readonly string[]>> = {},
   ) {
     for (const owner of locals) this.local.set(bare(owner.name), owner);
     for (const owner of locals) {
-      const upper = bare(owner.name);
+      const upper = bare(owner.declaredName ?? owner.name);
       // A PROGRAM's class is Program_NAME
       if (owner.program === true) continue;
-      if (classCppName(owner.name).toUpperCase() !== upper) continue;
+      if (classCppName(upper).toUpperCase() !== upper) continue;
       if (
         declarationNamed(owner.methods, upper) === undefined &&
         !this.forwardsOwnName(owner)
@@ -135,7 +142,7 @@ export class MethodRenaming {
         roots = new Map();
         this.renamedRoots.set(upper, roots);
       }
-      for (const r of this.roots(upper, upper)) roots.set(ownerKey(r), r);
+      for (const r of this.roots(owner, upper)) roots.set(ownerKey(r), r);
     }
     for (const [owner, methods] of Object.entries(forced)) {
       for (const method of methods) {
@@ -169,12 +176,16 @@ export class MethodRenaming {
         }
       }
     }
-    if (this.renamedRoots.size > 0) {
-      const names = taken();
-      for (const method of this.renamedRoots.keys()) {
+    const takenBy = new Map<string, ReadonlySet<string>>();
+    for (const [method, roots] of this.renamedRoots) {
+      for (const { compiledIn: library } of roots.values()) {
+        const key = library ?? "";
+        const names = takenBy.get(key) ?? taken(library);
+        takenBy.set(key, names);
         let suffix = "_";
         while (names.has(`${method}${suffix}`)) suffix += "_";
-        this.suffixes.set(method, suffix);
+        const suffixes = this.suffixes.get(key) ?? new Map<string, string>();
+        this.suffixes.set(key, suffixes.set(method, suffix));
       }
     }
   }
@@ -185,7 +196,7 @@ export class MethodRenaming {
    */
   private forwardsOwnName(owner: MethodOwner): boolean {
     if (owner.extends === undefined) return false;
-    const upper = bare(owner.name);
+    const upper = bare(owner.declaredName ?? owner.name);
     const inherited = new Set(
       this.ancestors(owner.extends).map((o) => bare(o.name)),
     );
@@ -269,13 +280,15 @@ export class MethodRenaming {
       .map((d) => d.owner);
   }
 
-  /** `owner` reaches a renamed slot of METHOD `upper`. */
-  private inRenamedSlot(owner: MethodOwner, upper: string): boolean {
+  /** The root of the renamed slot of METHOD `upper` that `owner` reaches. */
+  private renamedRootOf(
+    owner: MethodOwner,
+    upper: string,
+  ): MethodOwner | undefined {
     const roots = this.renamedRoots.get(upper);
-    return (
-      roots !== undefined &&
-      this.roots(owner, upper).some((r) => roots.has(ownerKey(r)))
-    );
+    return roots === undefined
+      ? undefined
+      : this.roots(owner, upper).find((r) => roots.has(ownerKey(r)));
   }
 
   /**
@@ -287,17 +300,18 @@ export class MethodRenaming {
     const start = owner === undefined ? undefined : this.ownerOf(owner);
     if (start === undefined) {
       // Unresolved receiver: only a name renamed here can be meant renamed
-      const suffix = this.suffixes.get(upper);
+      const suffix = [...this.suffixes.values()]
+        .map((s) => s.get(upper))
+        .find((s) => s !== undefined);
       return suffix !== undefined ? `${emitted}${suffix}` : emitted;
     }
     const fromLibrary = this.declarers(start, upper).find(
       (d) => d.owner.library,
     );
     if (fromLibrary !== undefined) return fromLibrary.cppName ?? emitted;
-    const suffix = this.suffixes.get(upper);
-    return suffix !== undefined && this.inRenamedSlot(start, upper)
-      ? `${emitted}${suffix}`
-      : emitted;
+    const root = this.renamedRootOf(start, upper);
+    const suffix = root && this.suffixes.get(root.compiledIn ?? "")?.get(upper);
+    return suffix !== undefined ? `${emitted}${suffix}` : emitted;
   }
 
   /**
@@ -311,9 +325,14 @@ export class MethodRenaming {
       const libraryRoot = [...roots.values()].find((o) => o.library === true);
       if (libraryRoot === undefined) continue;
       for (const owner of this.local.values()) {
-        if (!this.inRenamedSlot(owner, upper)) continue;
+        if (this.renamedRootOf(owner, upper) === undefined) continue;
         const own = declarationNamed(owner.methods, upper);
-        if (own === undefined || bare(owner.name) !== upper) continue;
+        if (
+          own === undefined ||
+          bare(owner.declaredName ?? owner.name) !== upper
+        ) {
+          continue;
+        }
         out.push({ owner, method: own.name, libraryOwner: libraryRoot.name });
       }
     }
@@ -347,8 +366,22 @@ export function astMethodOwners(ast: CompilationUnit): {
   locals: MethodOwner[];
   libraryInterfaces: Map<string, MethodOwner>;
 } {
+  const declaredName = (name: string): { declaredName?: string } => {
+    const declared = ast.declaredTypeNames?.get(name.toUpperCase());
+    // A runtime name is never the class's: that is `MAX__L`
+    return declared === undefined ||
+      RUNTIME_NAMESPACE_NAMES.has(declared.toUpperCase())
+      ? {}
+      : { declaredName: declared };
+  };
+  const compiledIn = (d: { libraryOwner?: string }): { compiledIn?: string } =>
+    ast.declaredTypeNames !== undefined
+      ? { compiledIn: d.libraryOwner ?? OWN_LIBRARY }
+      : {};
   const locals: MethodOwner[] = ast.functionBlocks.map((fb) => ({
     name: fb.name,
+    ...declaredName(fb.name),
+    ...compiledIn(fb),
     library: false,
     methods: fb.methods,
     extends: fb.extends,
@@ -374,7 +407,9 @@ export function astMethodOwners(ast: CompilationUnit): {
       library: itf.library !== undefined,
       methods: itf.methods,
       bases: itf.extends ?? [],
-      ...(itf.library !== undefined ? { libraryName: itf.library } : {}),
+      ...(itf.library !== undefined
+        ? { libraryName: itf.library }
+        : compiledIn(itf)),
     };
     if (owner.library) libraryInterfaces.set(bare(itf.name), owner);
     else locals.push(owner);
@@ -453,10 +488,88 @@ export function methodRenamingOf(
   return new MethodRenaming(
     locals,
     lookup,
-    () => takenNames(ast, archives),
+    (library) =>
+      library === undefined
+        ? takenNames(ast, archives)
+        : takenNamesOfLibrary(ast, archives, library),
     undefined,
     ast.methodNameCollisions,
   );
+}
+
+/** The library of a compile of one library alone, whose declarations record none. */
+const OWN_LIBRARY = "*";
+
+/**
+ * {@link takenNames} of `library`, compiled alone or in a group: what its own
+ * declarations declare and use, and the members its blocks inherit.
+ */
+function takenNamesOfLibrary(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+  library: string,
+): Set<string> {
+  const isOwn = (d: { libraryOwner?: string }): boolean =>
+    (d.libraryOwner ?? OWN_LIBRARY) === library;
+  const functionBlocks = ast.functionBlocks.filter(isOwn);
+  const names = takenNames(
+    {
+      ...ast,
+      functionBlocks,
+      programs: ast.programs.filter(isOwn),
+      functions: ast.functions.filter(isOwn),
+      interfaces: ast.interfaces.filter(
+        (i) => i.library === undefined && isOwn(i),
+      ),
+      types: ast.types.filter(isOwn),
+      globalVarBlocks: ast.globalVarBlocks.filter(isOwn),
+      actions: ast.actions.filter(isOwn),
+      referenceArrayAliases: (ast.referenceArrayAliases ?? []).filter(isOwn),
+    },
+    [],
+  );
+  const resolver = new LibraryBlockResolver(archives);
+  const add = (members: ReadonlyArray<{ name: string }>): void => {
+    for (const { name } of members) {
+      names.add(name.toUpperCase());
+      names.add(`${name.toUpperCase()}_`);
+    }
+  };
+  for (const fb of functionBlocks) {
+    const seen = new Set<string>();
+    let base = fb.extends?.toUpperCase();
+    while (base !== undefined && !seen.has(base)) {
+      seen.add(base);
+      const sibling = blockNamed(ast, base);
+      if (sibling !== undefined) {
+        for (const block of sibling.varBlocks) {
+          for (const d of block.declarations) {
+            add(d.names.map((name) => ({ name })));
+          }
+        }
+        add([...sibling.methods, ...sibling.properties]);
+        base = sibling.extends?.toUpperCase();
+        continue;
+      }
+      let ref = resolver.find(base);
+      for (let depth = 0; ref !== undefined && depth < 256; depth++) {
+        const { inputs, outputs, inouts, locals, methods, properties } = ref.fb;
+        for (const members of [
+          inputs,
+          outputs,
+          inouts,
+          locals ?? [],
+          methods ?? [],
+          properties ?? [],
+        ]) {
+          add(members);
+        }
+        ref = resolver.base(ref);
+      }
+      break;
+    }
+  }
+  return names;
 }
 
 /**
