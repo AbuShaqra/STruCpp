@@ -194,6 +194,7 @@ import {
   groupedOperand,
   isNarrowUnsigned,
   mayLeaveSubrangeBase,
+  selectedDifferenceOf,
   unsignedDifferenceOf,
   signedComputeType,
   isEnEnoArgument,
@@ -33171,14 +33172,14 @@ export class TypeChecker {
     range: { lo: bigint; hi: bigint },
     value: Expression,
   ): void {
-    const from = unsignedDifferenceOf(value);
-    if (from === undefined) return;
+    const from = selectedDifferenceOf(value, (call) => this.passedValues(call));
+    if (from === undefined || UNSIGNED_BITS[from] === undefined) return;
     const base = canonicalElementaryName(this.subrangeBase(name));
     const bits = SIGNED_BITS[base] ?? UNSIGNED_BITS[base];
-    if (bits === undefined || UNSIGNED_BITS[from]! <= bits) return;
+    if (bits === undefined || UNSIGNED_BITS[from] <= bits) return;
     const span = value.sourceSpan;
     this.addError(
-      `Cannot convert ${from} to ${base}(${range.lo}..${range.hi}): a difference of ${from} below 0 does not fit; convert it with ${from}_TO_${base}`,
+      `Cannot convert ${from} to ${base}(${range.lo}..${range.hi}): a difference of ${from} may not fit; convert it with ${from}_TO_${base}`,
       span.startLine,
       span.startCol,
       span.file,

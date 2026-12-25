@@ -1131,6 +1131,29 @@ export function unsignedDifferenceOf(expr: Expression): string | undefined {
     : undefined;
 }
 
+/**
+ * As `unsignedDifferenceOf`, for a difference a standard selection or MOVE
+ * hands on (`MAX(us - 5, us - 6)`) too: the call's own type then. Not ABS.
+ * `passed` gives the arguments such a call hands on.
+ */
+export function selectedDifferenceOf(
+  expr: Expression,
+  passed: (call: FunctionCallExpression) => readonly Expression[],
+): string | undefined {
+  const inner = withoutParentheses(expr);
+  if (
+    inner.kind !== "FunctionCallExpression" ||
+    inner.comparisonOperator !== undefined
+  ) {
+    return unsignedDifferenceOf(inner);
+  }
+  return inner.functionName.toUpperCase() !== "ABS" &&
+    inner.resolvedType?.typeKind === "elementary" &&
+    passed(inner).some((e) => selectedDifferenceOf(e, passed) !== undefined)
+    ? (inner.resolvedType as { name?: string }).name
+    : undefined;
+}
+
 /** Whether `expr` is `-x` or NEG(x), negative in C++ even for a narrow unsigned x. */
 export function isNegation(expr: Expression): boolean {
   if (expr.kind === "ParenthesizedExpression") {

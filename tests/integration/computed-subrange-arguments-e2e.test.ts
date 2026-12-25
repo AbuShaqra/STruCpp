@@ -108,9 +108,7 @@ int main() {
     const cut = new Map([
       ["r := FW(ui - 5);", "65534"],
       ...statements
-        .filter((s) =>
-          /^(?!.*(?:SEL|ABS)).*(?:us - 254|ud - 4294967294|SUB)/.test(s),
-        )
+        .filter((s) => /^(?!.*ABS).*(?:us - 254|ud - 4294967294|SUB)/.test(s))
         .map((s): [string, string] => [s, "5"]),
     ]);
     expect(results(statements, options)).toEqual(

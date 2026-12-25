@@ -769,6 +769,11 @@ This file is the summary; that file is the detail.
   - 41C: `-ud` of a UDINT is by value in the default set and iec-3 (constants still fold as unsigned: item 465); `--strict` refuses a DINT into a subrange of INT.
   - 42B: each call in an index, address or copied in-out runs once, in written order; a getter's effects are in the archive (rebuild libraries to have them).
   - 44A: start-up: `lookahead.ts` builds the parser's tables with a hash on first use, keywords are looked up by word. 71,892 parses and 1,326 compilations equal to before. `STLexer` and `TestLexer` are no longer exported.
+- **Review r8 (the merges up to 1fa2af8e):** a selection or MOVE of an unsigned difference (`F(MAX(us - 5, us - 6))` with an INT
+  subrange) faulted in the TwinCAT set; it is cut to the base type first now, as TwinCAT does (Probe168; `selectedDifferenceOf` in
+  `ast-utils.ts`, item 509). `ur := ud - 5` with a UINT subrange stays an error: C0032 in TwinCAT too (Probe167). TwinCAT also refuses the plain
+  `u := ud - 5` and `ur := ud`, which are warnings here. Left: an archive with digests built before the edge of an input joined them (cde99084)
+  is refused once; only unmerged builds wrote such archives, so rebuild them. Gaps found: items 516 to 518.
 - **Review r6 (31A, 31C, 35A, 36A, 37A, 37B):** `(us - ui) - (-ud)` is wrong in the default set and iec-3 (regression, fixed by 45A). `F(ui - 5)` with an INT subrange faults in the TwinCAT set; measured (Probe160): TwinCAT cuts it to the base type first, so -2 is in range (item 460, package 47B).
 - **Names and VAR_TEMP a block inherits (items 472 to 475 of hunt 27, fixed in `wip/merge-clean`):** a member of an inherited variable named like an enumeration, a library block's variable that hides a PROPERTY of its base (`ownLibraryVariable`, `symbol-table.ts`), and
   `SUPER^()`, which sets the base's VAR_TEMP back at each call now, in a METHOD too. Measured (Probe162, 4026.29): TwinCAT knows a block's VAR_TEMP in its own body only, not in derived blocks or METHODs; we take that access as an extension. Test: `inherited-member-names-e2e`.

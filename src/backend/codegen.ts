@@ -80,7 +80,7 @@ import {
   groupedOperand,
   isNarrowUnsigned,
   mayLeaveSubrangeBase,
-  unsignedDifferenceOf,
+  selectedDifferenceOf,
   signedComputeType,
   getChildren,
   isEnArgument,
@@ -11994,7 +11994,9 @@ export class CodeGenerator {
       exactIntegerValue(e) ??
       untypedIntegerConstant(e, true, this.untypedConstantCache)?.value;
     const constant = valueExpr === undefined ? undefined : folded(valueExpr);
-    const difference = valueExpr && unsignedDifferenceOf(valueExpr);
+    const difference =
+      valueExpr &&
+      selectedDifferenceOf(valueExpr, (call) => this.passedOperands(call));
     const store =
       difference !== undefined
         ? `iec_subrange_store_wrapped<${difference}_t>`

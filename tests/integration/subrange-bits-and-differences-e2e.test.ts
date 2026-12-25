@@ -152,6 +152,27 @@ int main() {
     ).toEqual(cases.map(([, v]) => v));
   });
 
+  it("a difference handed on by a selection is converted too", () => {
+    const cases: [string, string][] = [
+      ["r := F(MAX(us - 5, us - 6));", "-2"],
+      ["sr := MAX(us - 5, us - 6); r := sr;", "-2"],
+      ["sr := SEL(TRUE, us, us - 5); r := sr;", "-2"],
+      ["sr := SEL(TRUE, u, u - 5); r := sr;", "-2"],
+      ["r := F(SEL(TRUE, u, u - 5));", "-2"],
+      ["b(x := SEL(TRUE, us, us - 5)); r := b.x;", "-2"],
+      ["sr := MOVE(u - 5); r := sr;", "-2"],
+      ["sr := MUX(1, u, (u - 5)); r := sr;", "-2"],
+      ["sr := SEL(FALSE, u, u - 5); r := sr;", "3"],
+      ["sr := SEL(TRUE, u, u - 50);", "Value -47 outside -10..10"],
+    ];
+    expect(
+      runCases(
+        cases.map(([c]) => c),
+        TWINCAT,
+      ),
+    ).toEqual(cases.map(([, v]) => v));
+  });
+
   it("without unsigned_arithmetic a difference stays checked by value", () => {
     expect(
       runCases(
@@ -185,7 +206,7 @@ int main() {
 
 describe("refusals beside a subrange", () => {
   const wider = (from: string, to: string): string =>
-    `Cannot convert ${from} to ${to}(-10..10): a difference of ${from} below 0 does not fit; convert it with ${from}_TO_${to}`;
+    `Cannot convert ${from} to ${to}(-10..10): a difference of ${from} may not fit; convert it with ${from}_TO_${to}`;
   it.each([
     ["sr := ud - 5;", "UDINT", "INT"],
     ["sr := SUB(ud, 5);", "UDINT", "INT"],
@@ -198,6 +219,18 @@ describe("refusals beside a subrange", () => {
   ])("%s: the difference is wider than the base type", (body, from, to) => {
     expect(messages(body, TWINCAT)).toEqual([wider(from, to)]);
     expect(messages(body)).toEqual([]);
+  });
+
+  it("a wider difference is refused in a subrange of an unsigned type too", () => {
+    expect(messages("ur := ud - 5;", TWINCAT)).toEqual([
+      "Cannot convert UDINT to UINT(0..2000): a difference of UDINT may not fit; convert it with UDINT_TO_UINT",
+    ]);
+  });
+
+  it("a wider difference handed on by a selection is refused", () => {
+    expect(messages("sr := MAX(ud - 5, ud - 6);", TWINCAT)).toEqual([
+      wider("UDINT", "INT"),
+    ]);
   });
 
   it("a converted difference is taken", () => {
