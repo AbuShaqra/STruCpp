@@ -134,6 +134,49 @@ export class FbExitPlan {
     );
   }
 
+  /**
+   * Whether `fb`, the first block of its chain the unit declares, has no work
+   * and needs an empty `__fb_exit_all`: `__DELETE` through a pointer to it then
+   * runs that of a derived block. In a library any later block may derive from it.
+   */
+  needsRootExit(fb: FunctionBlockDeclaration, inLibrary: boolean): boolean {
+    if (
+      fb.isFinal ||
+      this.needs(fb.name) ||
+      (fb.extends !== undefined && this.isDeclared(fb.extends))
+    ) {
+      return false;
+    }
+    if (inLibrary) return true;
+    this.rootsWithWork ??= new Set(
+      this.types.ast.functionBlocks
+        .filter((d) => d.extends !== undefined && this.definesExit(d))
+        .map((d) => this.rootOf(d)),
+    );
+    return this.rootsWithWork.has(fb.name.toUpperCase());
+  }
+
+  private rootsWithWork: Set<string> | undefined;
+
+  /** Whether the unit itself declares block `name`. */
+  private isDeclared(name: string): boolean {
+    const fb = this.types.chainFbs.get(name.toUpperCase());
+    return fb !== undefined && !this.types.isLibrary(fb);
+  }
+
+  /** The upper-case name of the last block of the EXTENDS chain of `fb` the unit declares. */
+  private rootOf(fb: FunctionBlockDeclaration): string {
+    const seen = new Set<string>([fb.name.toUpperCase()]);
+    let base = fb.extends?.toUpperCase();
+    let root = fb.name.toUpperCase();
+    while (base !== undefined && !seen.has(base) && this.isDeclared(base)) {
+      seen.add(base);
+      root = base;
+      base = this.types.chainFbs.get(base)?.extends?.toUpperCase();
+    }
+    return root;
+  }
+
   /** The variables of `fb` that are part of an instance and have work; a VAR_STAT belongs to all of them. */
   heldMembers(fb: FunctionBlockDeclaration): VarDeclaration[] {
     const shared = new Set(

@@ -108,11 +108,11 @@ const RUNS: Array<[string, string, string, string, string]> = [
     "41",
   ],
   [
-    "no call where the declared type has none",
+    "that of the object where the declared block has none",
     BLOCKS,
     "p : POINTER TO NX; i : POINTER TO INT;",
     "p := __NEW(FD); __DELETE(p); i := __NEW(INT, 3); __DELETE(i); T(1000);",
-    "1000",
+    "99 1000",
   ],
   [
     "THIS in a METHOD, of a derived object and by an INTERFACE too, and in a body",
