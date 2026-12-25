@@ -4,7 +4,9 @@
  * and writing from outside are refused.
  */
 import { describe, it, expect } from "vitest";
-import { compile } from "../../src/index.js";
+import { compile, compileLibraries } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
+import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
 
 type Options = Parameters<typeof compile>[1];
 const MODES: Array<[string, Options]> = [
@@ -66,4 +68,82 @@ describe("property visibility", () => {
       });
     });
   }
+});
+
+describe("property visibility behind a PROPERTY", () => {
+  const HOLDER = `FUNCTION_BLOCK FB_H
+VAR_OUTPUT a : FB_A; END_VAR
+VAR v : INT; END_VAR
+PROPERTY Ptr : POINTER TO FB_A GET Ptr := ADR(a); END_GET END_PROPERTY
+PROPERTY Me : REFERENCE TO FB_A GET Me REF= a; END_GET END_PROPERTY
+METHOD Own : INT Own := v; END_METHOD
+END_FUNCTION_BLOCK
+`;
+  it.each([
+    "a := h.Me.Pv;",
+    "h.Me.Pv := 1;",
+    "a := h.Ptr^.Pv;",
+    "h.Ptr^.Pv := 1;",
+  ])("is checked: %s", (statement) => {
+    const source = (s: string): string[] =>
+      compile(
+        `${TYPES}${HOLDER}PROGRAM Main VAR h : FB_H; a : INT; END_VAR ${s} END_PROGRAM`,
+        TWINCAT_PROFILE,
+      ).errors.map((e) => e.message);
+    expect(source(statement)).toEqual([PRIV]);
+    expect(source(statement.replace("Pv", "Pt"))).toHaveLength(1);
+    expect(source("a := h.Me.Pub + h.Ptr^.Pub;")).toEqual([]);
+  });
+
+  it("warns of another library's INTERNAL one in a group", () => {
+    const r = compileLibraries(
+      { libraries: ["LA", "LB"].map((name) => ({ name, files: [name] })) },
+      [
+        {
+          library: "LA",
+          fileName: "LA",
+          source: (TYPES + HOLDER).replace(
+            "PROPERTY PRIVATE",
+            "PROPERTY INTERNAL",
+          ),
+        },
+        {
+          library: "LB",
+          fileName: "LB",
+          source:
+            "FUNCTION F_B : INT VAR h : FB_H; END_VAR h.Me.Pv := 6; F_B := h.Ptr^.Pv; END_FUNCTION",
+        },
+      ],
+      TWINCAT_PROFILE,
+    );
+    expect(r.errors).toEqual([]);
+    const told = (r.warnings ?? []).filter((w) =>
+      w.message.includes("INTERNAL"),
+    );
+    expect(told).toHaveLength(2);
+  });
+
+  it("is checked with both blocks in a compiled library", () => {
+    const lib = compileStlib([{ source: TYPES + HOLDER, fileName: "la.st" }], {
+      name: "LA",
+      version: "1.0.0",
+      namespace: "la",
+      ...TWINCAT_PROFILE,
+    });
+    expect(lib.errors).toEqual([]);
+    const program = (s: string): string[] =>
+      compile(`PROGRAM Main VAR h : FB_H; a : INT; END_VAR ${s} END_PROGRAM`, {
+        ...TWINCAT_PROFILE,
+        libraries: [lib.archive],
+      }).errors.map((e) => e.message);
+    for (const path of ["h.Me", "h.Ptr^"]) {
+      expect(program(`a := ${path}.Pv;`)).toEqual([PRIV]);
+      expect(program(`${path}.Pv := 1;`)).toEqual([PRIV]);
+      expect(program(`a := ${path}.Pt;`)).toHaveLength(1);
+      expect(program(`a := ${path}.nope;`)).toEqual([
+        "Function block 'FB_A' has no member 'nope'",
+      ]);
+      expect(program(`a := ${path}.Pub;`)).toEqual([]);
+    }
+  });
 });
