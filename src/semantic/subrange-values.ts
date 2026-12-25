@@ -2,9 +2,11 @@
 // Copyright (c) 2026 Autonomy®
 /** The bounds of a subrange TYPE and the integer constants stored into one. */
 import type {
+  CompilationUnit,
   Expression,
   TypeDeclaration,
   TypeReference,
+  VarDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
 import { exactIntegerValue } from "../literal-utils.js";
@@ -194,6 +196,52 @@ function foldTypedConstant(
   }
 }
 
+type ConstantDeclaration = Pick<VarDeclaration, "type" | "initialValue">;
+
+/** Global scope → the constants its CONFIGURATIONs and RESOURCEs declare, by upper-case name. */
+const configurationConstants = new WeakMap<
+  Scope,
+  ReadonlyMap<string, ConstantDeclaration>
+>();
+
+/**
+ * Makes the constants of the CONFIGURATIONs of `ast` known to the folding in
+ * scopes below `globalScope`. One that two of them give different values, or
+ * that one declares without CONSTANT, stays unknown.
+ */
+export function recordConfigurationConstants(
+  ast: CompilationUnit,
+  globalScope: Scope,
+): void {
+  const all = new Map<string, Array<ConstantDeclaration | undefined>>();
+  for (const block of ast.configurations.flatMap((c) => c.varBlocks)) {
+    for (const d of block.declarations) {
+      for (const name of d.names) {
+        const upper = name.toUpperCase();
+        const list = all.get(upper) ?? [];
+        list.push(
+          block.isConstant && d.initialValue !== undefined ? d : undefined,
+        );
+        all.set(upper, list);
+      }
+    }
+  }
+  const known = new Map<string, ConstantDeclaration>();
+  for (const [upper, [first, ...others]] of all) {
+    if (first === undefined) continue;
+    const value = foldIntegerConstant(first.initialValue!, undefined, true);
+    const same = others.every(
+      (d) =>
+        d !== undefined &&
+        value !== undefined &&
+        d.type.name.toUpperCase() === first.type.name.toUpperCase() &&
+        foldIntegerConstant(d.initialValue!, undefined, true) === value,
+    );
+    if (same) known.set(upper, first);
+  }
+  configurationConstants.set(globalScope, known);
+}
+
 /** The constant the plain name `e` is: its written value, the scope that is read in and its declared type. */
 function constantNamed(
   e: VariableExpression,
@@ -213,12 +261,24 @@ function constantNamed(
   let symbol = scope.lookupStorage(e.name);
   // A VAR_EXTERNAL CONSTANT stands for the global of its name
   if (
-    symbol?.kind === "constant" &&
-    symbol.declaration?.initialValue === undefined
+    symbol === undefined ||
+    (symbol.kind === "constant" &&
+      symbol.declaration?.initialValue === undefined)
   ) {
     let root: Scope = scope;
     while (root.parent !== undefined) root = root.parent;
     symbol = root.lookupLocal(e.name);
+    const configured =
+      symbol === undefined
+        ? configurationConstants.get(root)?.get(e.name.toUpperCase())
+        : undefined;
+    if (configured?.initialValue !== undefined) {
+      return {
+        value: configured.initialValue,
+        scope: root,
+        declared: configured.type,
+      };
+    }
   }
   const declaration =
     symbol?.kind === "constant" || symbol?.kind === "variable"
@@ -291,6 +351,26 @@ function isCalculated(e: Expression): boolean {
   if (e.kind === "ParenthesizedExpression") return isCalculated(e.expression);
   if (e.kind === "UnaryExpression") return isCalculated(e.operand);
   return e.kind === "BinaryExpression";
+}
+
+/**
+ * The integer a conversion of the constant expression `e` gives: a REAL one is
+ * rounded. Undefined for any other expression, for a REAL one halfway between
+ * two integers and where REAL and LREAL arithmetic would differ.
+ */
+export function foldConvertedConstant(
+  e: Expression,
+  scope: Scope | undefined,
+): bigint | undefined {
+  const whole = foldIntegerConstant(e, scope, true);
+  if (whole !== undefined) return whole;
+  const value = foldReal(e, scope, 0);
+  if (value === undefined || !Number.isFinite(value)) return undefined;
+  const near = Math.round(value);
+  return Math.abs(value - Math.trunc(value)) === 0.5 ||
+    (isCalculated(e) && Math.round(Math.fround(value)) !== near)
+    ? undefined
+    : BigInt(near);
 }
 
 /** The value of a REAL constant expression: literals, constants as their declared type holds them, signs, + - * and /. */

@@ -1276,8 +1276,9 @@ The size is that of the constant when the source is compiled: a library whose pa
 new value, as an archive keeps the sizes it was compiled with.
 
 A constant index outside the bounds of any `ARRAY` is an error in every set (IEC 61131-3, 6.4.4.5.1; TwinCAT C0049): `The index 5 is
-outside the bounds 1..3 of the ARRAY`. One known only at run time is a run-time fault. A conversion, standard function, `**` or bit operator of a named constant (`a[TO_INT(K)]`) and a
-constant of a CONFIGURATION or RESOURCE are not followed: such an index is checked at run time.
+outside the bounds 1..3 of the ARRAY`. One known only at run time is a run-time fault. A conversion of a constant (`a[TO_INT(K)]`)
+and a constant of a CONFIGURATION or RESOURCE are followed. A standard function, `**` or bit operator of a named constant is not: such an
+index is checked at run time.
 
 ### Inputs left out of a call
 
