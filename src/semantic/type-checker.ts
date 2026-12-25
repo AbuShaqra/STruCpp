@@ -3770,11 +3770,7 @@ export class TypeChecker {
           : undefined;
       }
       if (expr.kind === "LiteralExpression") {
-        return expr.literalType === "INT" ||
-          expr.literalType === "REAL" ||
-          expr.literalType === "BOOL"
-          ? "scalar"
-          : undefined;
+        return "scalar";
       }
       if (expr.kind === "DrefExpression") {
         const read = this.drefTarget(expr);
@@ -3829,6 +3825,26 @@ export class TypeChecker {
         ? "scalar"
         : undefined;
     };
+    if (value.kind === "LiteralExpression" && value.literalType === "NULL") {
+      const type = this.accessedDeclaredType(target, scope);
+      const whole =
+        type !== undefined &&
+        accessLevels(type).length === 0 &&
+        type.arrayDimensions === undefined &&
+        this.elementaryTypes[this.aliasBase(type.name)] === undefined &&
+        (this.isFbTypeName(this.aliasBase(type.name)) ||
+          this.isStructType(this.aliasBase(type.name)));
+      if (whole) {
+        const { startLine, startCol, file } = value.sourceSpan;
+        this.addError(
+          `Cannot assign NULL to ${type.name.toUpperCase()}`,
+          startLine,
+          startCol,
+          file,
+        );
+        return true;
+      }
+    }
     const t = kind(target);
     const v = kind(value);
     if (t === undefined || v === undefined || t === v) return false;
@@ -3891,6 +3907,11 @@ export class TypeChecker {
         if ((library.temps ?? []).some(named)) {
           return { name: library.name, kind: "internal" };
         }
+        if (
+          declarationNamed(library.declaration.properties, upper) !== undefined
+        ) {
+          return undefined;
+        }
         library = this.symbolTables.lookupFunctionBlockBase(library);
         continue;
       }
@@ -3913,6 +3934,10 @@ export class TypeChecker {
             blockType: block.blockType,
             ...(access !== undefined ? { access } : {}),
           };
+        }
+        // A nearer PROPERTY is the member of the name, not a base's PRIVATE variable
+        if (declarationNamed(fb.properties, upper) !== undefined) {
+          return undefined;
         }
         current = fb.extends?.toUpperCase();
         continue;
@@ -10291,6 +10316,10 @@ export class TypeChecker {
           return `'${path}' is a ${what}; its target is reached with '^': '${path}^.${step.name}'`;
         }
         if (step.kind === "dereference" && outer === undefined) {
+          // `^` dereferences the pointer an alias names
+          if (implicit && this.pointerAliasTarget(type.name) !== undefined) {
+            continue;
+          }
           if (implicit) {
             // refuseReferenceToCaret reports the variable itself
             return i === 0
@@ -10707,7 +10736,12 @@ export class TypeChecker {
     }
     if (
       COMPARISON_OPS.has(expr.operator) &&
-      expr.comparesReferences !== true &&
+      (expr.comparesReferences !== true ||
+        // An ARRAY itself beside a reference; an instance has a comparison of its own
+        [expr.left, expr.right].some((e) => {
+          const kind = this.uncomparableOperand(e, scope);
+          return kind !== undefined && "array" in kind;
+        })) &&
       this.refuseComparedInstance(expr.operator, [expr.left, expr.right], scope)
     ) {
       return undefined;
@@ -15507,6 +15541,12 @@ export class TypeChecker {
     const noInteger =
       ctrlBase !== undefined &&
       FOR_BOUND_REFUSED.has(typeNameUtil(base).toUpperCase());
+    const name = typeNameUtil(base);
+    const whole =
+      this.isArrayTypeName(name) ||
+      name.startsWith("__INLINE_ARRAY_") ||
+      this.isFbTypeName(name) ||
+      this.isStructType(name);
     if (
       !noInteger &&
       (label === "step" ||
@@ -15523,7 +15563,7 @@ export class TypeChecker {
     }
     const { startLine, startCol, file } = bound.sourceSpan;
     const message = `FOR ${label} value type ${typeNameUtil(boundType)} is not compatible with control variable type ${typeNameUtil(ctrlType)}`;
-    if (noInteger && (this.strict || this.inOutErrors)) {
+    if (whole || (noInteger && (this.strict || this.inOutErrors))) {
       this.addError(message, startLine, startCol, file);
     } else {
       this.addWarning(message, startLine, startCol, file);
@@ -22971,6 +23011,10 @@ export class TypeChecker {
       return (
         inner.kind === "LiteralExpression" ||
         inner.kind === "ArrayLiteralExpression" ||
+        (inner.kind === "VariableExpression" &&
+          ["ref_to", "pointer_to"].includes(
+            this.accessedDeclaredType(inner, scope)?.referenceKind ?? "",
+          )) ||
         t?.typeKind === "reference" ||
         this.structOperandName(o, t, scope) !== undefined ||
         (t?.typeKind === "elementary" &&
@@ -30344,6 +30388,13 @@ export class TypeChecker {
       );
     if (inner.kind !== "VariableExpression") {
       refuse("a computed value");
+      return;
+    }
+    if (
+      inner.namedBitIndex === true ||
+      /^\d+$/.test(inner.fieldAccess.at(-1) ?? "")
+    ) {
+      refuse("a bit");
       return;
     }
     // A PROPERTY is read through its getter: a value, not the variable
@@ -44404,7 +44455,7 @@ export class TypeChecker {
     const alias = this.isPointerAliasTarget(target, scope);
     const shape = this.pointerTargetShape(target, scope);
     if (shape?.chain[0] !== "pointer_to" && !alias) return false;
-    if (isUntypedZero(value)) return false;
+    if (isUntypedZero(value) || this.selectsZero(value)) return false;
     // One diagnostic for a selection already refused
     if (this.refusedSelections.has(unparenthesized(value))) return true;
     if (this.refuseSelectedNonAddress(value, scope)) return true;
@@ -44494,6 +44545,26 @@ export class TypeChecker {
       this.hintIntegerAddress(v, base, scope);
       return true;
     });
+  }
+
+  /** `SEL(b, 0, 0)`: every value it can give is the literal 0. */
+  private selectsZero(value: Expression): boolean {
+    const call = unparenthesized(value);
+    if (
+      call.kind !== "FunctionCallExpression" ||
+      call.instance !== undefined ||
+      !["SEL", "MUX"].includes(call.functionName.toUpperCase()) ||
+      !this.isStandardFunctionName(call.functionName.toUpperCase())
+    ) {
+      return false;
+    }
+    const inputs = stripEnEno([...call.arguments])
+      .filter((a) => !a.isOutput)
+      .slice(1);
+    return (
+      inputs.length > 0 &&
+      inputs.every((a) => isUntypedZero(a.value) || this.selectsZero(a.value))
+    );
   }
 
   /** `yieldsAddress`, also through a returned STRUCT or pointer (`F()^.p`), an offset, MOVE, SEL or MUX. */
@@ -50078,7 +50149,9 @@ export class TypeChecker {
     const args = this.selectedValues(expr);
     if (args === undefined) return;
     const selects = upper === "SEL" || upper === "MUX";
-    if (selects) this.markSelectionType(args);
+    if (selects) {
+      this.warnSelectedSign(expr, args, this.markSelectionType(args));
+    }
     if (args.some((e) => e.selectAs !== undefined)) return;
     this.signBesideSigned(args);
     const computed =
@@ -50145,6 +50218,34 @@ export class TypeChecker {
       const signed = bits(e, SIGNED_BITS);
       return signed > 0 && signed <= unsigned;
     });
+  }
+
+  /** `SEL(b, ud, d)` as a DINT, `SEL(b, ul, l)` as a LINT: a large unsigned input comes out negative. */
+  private warnSelectedSign(
+    expr: FunctionCallExpression,
+    args: readonly Expression[],
+    type: Expression["selectAs"],
+  ): void {
+    if (type !== "DINT" && type !== "LINT") return;
+    const width = type === "DINT" ? 32 : 64;
+    const limit = type === "DINT" ? 2147483647n : IEC_LINT_MAX;
+    const nameOf = (e: Expression): string =>
+      (e.resolvedType && this.integerOrBitBase(e.resolvedType)) ?? "";
+    const input = args.find(
+      (e) =>
+        signedComputeType(e) === undefined &&
+        UNSIGNED_BITS[nameOf(e)] === width &&
+        (this.constantIntegerValue(e) ?? limit + 1n) > limit,
+    );
+    if (input === undefined || this.mixedSignCompareReported.has(expr)) return;
+    this.mixedSignCompareReported.add(expr);
+    const at = input.sourceSpan;
+    this.addWarning(
+      `${expr.functionName.toUpperCase()} takes a ${nameOf(input)} as ${type} beside a signed value: from ${limit + 1n} on it becomes negative; convert one of them`,
+      at.startLine,
+      at.startCol,
+      at.file,
+    );
   }
 
   private warnComputedSelection(

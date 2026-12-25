@@ -55,6 +55,17 @@ FUNCTION_BLOCK C EXTENDS B METHOD PUBLIC H : INT H := v() + 1; END_METHOD END_FU
     value: "56",
   },
   {
+    title: "a PROPERTY named like a PRIVATE variable of the base",
+    base: `FUNCTION_BLOCK A VAR PRIVATE v : INT := 1; END_VAR
+METHOD PUBLIC Av : INT Av := v; END_METHOD END_FUNCTION_BLOCK`,
+    derived: `FUNCTION_BLOCK B EXTENDS A VAR k : INT := 5; END_VAR
+PROPERTY PUBLIC v : INT GET v := k; END_GET SET k := v; END_SET END_PROPERTY
+METHOD PUBLIC Bv : INT Bv := v + THIS^.v; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B METHOD PUBLIC Cv : INT v := 4; Cv := v; END_METHOD END_FUNCTION_BLOCK`,
+    body: "VAR x : C; END_VAR r := x.v * 1000 + x.Av() * 100 + x.Bv(); x.v := 3; r := r + x.v; r := r - x.Cv();",
+    value: "5109",
+  },
+  {
     title: "ACTIONs named like a PRIVATE METHOD and variable of the base",
     base: `FUNCTION_BLOCK A VAR PRIVATE q : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
 METHOD PRIVATE v o := o + 1; END_METHOD METHOD PUBLIC Run v(); END_METHOD END_FUNCTION_BLOCK`,

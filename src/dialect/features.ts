@@ -451,7 +451,7 @@ export const FEATURES = Object.freeze(
       constructs: ["NOT of a signed integer, stored in a wider type"],
     },
     signed_negation: {
-      docs: "`-` of an unsigned integer or bit string of 32 or 64 bits is signed in its width: `l := -ud` of a UDINT 5 is -5 and `-ud < 0` is TRUE; without the feature it stays unsigned, 4294967291",
+      docs: "`-` of an unsigned integer or bit string of 32 or 64 bits is signed in its width: `l := -ud` of a UDINT 5 is -5 and `-ud < 0` is TRUE; without the feature a 32-bit one is negated by value, as a LINT, and a 64-bit one stays unsigned",
       summary: "- of an unsigned integer gives the signed value",
       constructs: ["the sign `-` before an unsigned integer or a bit string"],
     },
