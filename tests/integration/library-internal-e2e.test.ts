@@ -1147,3 +1147,361 @@ int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.A.get() << " " <<
     expect(errors.join()).toContain("red");
   });
 });
+
+describe("libraries of a group that share names, in each order", () => {
+  let tempDir: string;
+  beforeAll(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-group-order-"));
+  });
+  afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  type Sources = Record<string, string>;
+  let count = 0;
+  /** What `call` gives with `loaded` compiled first, the libraries of `order` as one group. */
+  const valueIn = (
+    sources: Sources,
+    loaded: string,
+    order: string,
+    call: string,
+  ): string | undefined => {
+    const dependencies =
+      loaded === ""
+        ? []
+        : [
+            reloaded(
+              compileStlib(
+                [{ source: sources[loaded]!, fileName: `G${loaded}.st` }],
+                {
+                  name: loaded,
+                  version: "1.0.0",
+                  namespace: loaded.toLowerCase(),
+                  stNamespace: loaded,
+                  ...TWINCAT_PROFILE,
+                },
+              ).archive,
+            ),
+          ];
+    const names = order.split(" ");
+    const r = compileLibraries(
+      { libraries: names.map((name) => ({ name, files: [`G${name}.st`] })) },
+      names.map((library) => ({
+        library,
+        fileName: `G${library}.st`,
+        source: sources[library]!,
+      })),
+      { ...TWINCAT_PROFILE, dependencies },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    if (!hasGpp) return undefined;
+    const program = compile(
+      `PROGRAM MAIN VAR c : INT; END_VAR c := ${call}; END_PROGRAM`,
+      {
+        headerFileName: "generated.hpp",
+        libraries: [...dependencies, ...r.archives.map(reloaded)],
+        ...TWINCAT_PROFILE,
+      },
+    );
+    expect(program.errors.map((e) => e.message)).toEqual([]);
+    return compileAndRunStandalone({
+      tempDir,
+      pchPath: createPCH(tempDir),
+      headerCode: program.headerCode,
+      cppCode: program.cppCode,
+      mainCode: `#include <iostream>
+int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.C.get(); }`,
+      testName: `order${count++}`,
+    }).trim();
+  };
+
+  // x: 3 + 11 * 10; y: 11 + 12
+  it.each([
+    ["", "LA LB LC"],
+    ["", "LC LB LA"],
+    ["", "LC LA LB"],
+    ["LB", "LA LC"],
+    ["LB", "LC LA"],
+  ])(
+    "settles a VAR_EXTERNAL of a base in another library: loaded '%s', group '%s'",
+    (loaded, order) => {
+      const sources = {
+        LA: "FUNCTION_BLOCK FB_A VAR_EXTERNAL red : INT; END_VAR METHOD M : INT red := red + 1; M := red; END_METHOD END_FUNCTION_BLOCK",
+        LB: "VAR_GLOBAL red : INT := 10; END_VAR FUNCTION F_LB : INT F_LB := red; END_FUNCTION",
+        LC:
+          "TYPE E_C : (red := 3, blue := 9) INT; END_TYPE " +
+          "FUNCTION_BLOCK FB_C EXTENDS FB_A METHOD N : INT N := red + M() * 10; END_METHOD END_FUNCTION_BLOCK " +
+          "FUNCTION_BLOCK FB_D EXTENDS FB_A VAR_EXTERNAL red : INT; END_VAR METHOD N : INT N := red + SUPER^.M(); END_METHOD END_FUNCTION_BLOCK " +
+          "FUNCTION F_LC : INT VAR x : FB_C; y : FB_D; END_VAR F_LC := x.N() * 100 + y.N(); END_FUNCTION",
+      };
+      expect(valueIn(sources, loaded, order, "F_LC()") ?? "11323").toBe(
+        "11323",
+      );
+    },
+    120000,
+  );
+
+  const FB =
+    "FUNCTION_BLOCK FB_T VAR_INPUT i : INT; END_VAR VAR_OUTPUT q : INT; END_VAR q := q + i; END_FUNCTION_BLOCK ";
+  const SHARED: Sources = {
+    LB:
+      FB +
+      "VAR_GLOBAL red : INT := 10; f : FB_T; END_VAR VAR_GLOBAL CONSTANT cst : INT := 3; END_VAR",
+    LD:
+      "VAR_GLOBAL red : INT := 100; f : FB_T; END_VAR VAR_GLOBAL CONSTANT cst : INT := 6; END_VAR " +
+      "FUNCTION F_LD : INT VAR red : INT := 7; END_VAR F_LD := red + .red; END_FUNCTION",
+  };
+  const USE =
+    "LD.GLD.f(i := 5, q => n); F_LC := LD.GLD.red * 10 + LD.GLD.cst * 100 + n; END_FUNCTION";
+  const HIDING: [string, Sources][] = [
+    [
+      "local",
+      {
+        LA: "FUNCTION F_LA : INT F_LA := 1; END_FUNCTION",
+        LC:
+          "FUNCTION F_LC : INT VAR GLD : INT; n : INT; x : ARRAY[0..LD.GLD.cst] OF INT; END_VAR " +
+          USE,
+      },
+    ],
+    [
+      "global",
+      {
+        LA:
+          "TYPE ST_X : STRUCT red : INT := 1; cst : INT := 2; END_STRUCT END_TYPE " +
+          "VAR_GLOBAL GLD : ST_X; END_VAR",
+        LC: "FUNCTION F_LC : INT VAR n : INT; END_VAR " + USE,
+      },
+    ],
+  ];
+  it.each(
+    HIDING.flatMap(([hiding, more]) =>
+      [
+        ["LB", "LD LC LA"],
+        ["", "LB LD LA LC"],
+        ["", "LC LA LD LB"],
+      ].map(
+        ([loaded, order]) =>
+          [hiding, loaded!, order!, { ...SHARED, ...more }] as const,
+      ),
+    ),
+  )(
+    "reaches a list past a %s of its name: loaded '%s', group '%s'",
+    (_, loaded, order, sources) => {
+      expect(valueIn(sources, loaded, order, "F_LC() + F_LD()") ?? "1712").toBe(
+        "1712",
+      );
+    },
+    120000,
+  );
+
+  it.each([
+    ["LB", "LD LC"],
+    ["", "LB LD LC"],
+    ["", "LC LD LB"],
+  ])(
+    "takes a library's global before its list of the name: loaded '%s', group '%s'",
+    (loaded, order) => {
+      const sources = {
+        // The shared `red` alone has the group rename
+        LB: FB + "VAR_GLOBAL red : INT := 1; END_VAR",
+        LD:
+          "TYPE ST_T : STRUCT v : INT := 6; t : FB_T; END_STRUCT END_TYPE " +
+          "VAR_GLOBAL GLD : ST_T; v : INT := 70; red : INT := 2; END_VAR " +
+          "FUNCTION F_LD : INT F_LD := LD.GLD.v + GLD.v; END_FUNCTION",
+        LC: "FUNCTION F_LC : INT LD.GLD.t(i := 5); F_LC := LD.GLD.v * 100 + LD.GLD.t.q * 10 + LD.red; END_FUNCTION",
+      };
+      expect(
+        valueIn(sources, loaded, order, "F_LC() * 10 + F_LD()") ?? "6532",
+      ).toBe("6532");
+    },
+    120000,
+  );
+
+  it.each([
+    ["LB", "LC"],
+    ["", "LB LC"],
+  ])(
+    "links a global named like a standard function: loaded '%s', group '%s'",
+    (loaded, order) => {
+      const sources = {
+        LB: FB + "VAR_GLOBAL shr : INT := 2; len : FB_T; END_VAR",
+        LC: "FUNCTION F_LC : INT VAR p : POINTER TO INT; END_VAR p := ADR(LB.shr); LB.len(i := 5); F_LC := LB.shr * 100 + p^ * 10 + LB.len.q; END_FUNCTION",
+      };
+      expect(valueIn(sources, loaded, order, "F_LC()") ?? "225").toBe("225");
+    },
+    120000,
+  );
+
+  it.each([
+    ["LB", "LC LA"],
+    ["LB", "LA LC"],
+    ["", "LB LA LC"],
+  ])(
+    "keeps a global `shr` apart from another library's `shr_` and a local's: loaded '%s', group '%s'",
+    (loaded, order) => {
+      const sources = {
+        LB: "VAR_GLOBAL shr : INT := 1; END_VAR FUNCTION F_LB : INT VAR shr_ : INT := 5; END_VAR F_LB := shr * 10 + shr_; END_FUNCTION",
+        LA: "VAR_GLOBAL shr_ : INT := 2; END_VAR FUNCTION F_LA : INT F_LA := shr_ * 10 + LB.shr; END_FUNCTION",
+        LC: "FUNCTION F_LC : INT VAR shr_ : INT := 7; END_VAR F_LC := LB.shr * 100 + LA.shr_ * 10 + shr_; END_FUNCTION",
+      };
+      expect(
+        valueIn(sources, loaded, order, "F_LC() * 100 + F_LA() + F_LB() * 2") ??
+          "12751",
+      ).toBe("12751");
+    },
+    120000,
+  );
+
+  it.each([
+    ["LB", "LC"],
+    ["", "LC LB"],
+  ])(
+    "names a global one way in every block of a unit: loaded '%s', group '%s'",
+    (loaded, order) => {
+      const sources = {
+        LB: "VAR_GLOBAL shr : INT := 1; END_VAR VAR_GLOBAL CONSTANT rol : INT := 2; END_VAR",
+        // Only F_1 has the variables the C++ names SHR_ and ROL_ would meet
+        LC:
+          "TYPE T_A : ARRAY[0..LB.rol] OF INT; END_TYPE " +
+          "FUNCTION F_0 : INT VAR x : ARRAY[0..LB.rol] OF INT; t : T_A; END_VAR F_0 := UPPER_BOUND(x, 1) + UPPER_BOUND(t, 1) + LB.shr; END_FUNCTION " +
+          "FUNCTION F_1 : INT VAR shr_ : INT := 5; rol_ : INT := 6; x : ARRAY[0..LB.rol] OF INT; END_VAR F_1 := UPPER_BOUND(x, 1) + shr_ + shr + LB.shr; END_FUNCTION " +
+          "FUNCTION F_2 : INT VAR_EXTERNAL shr : INT; END_VAR VAR shr_ : INT := 7; END_VAR F_2 := shr + shr_; END_FUNCTION " +
+          "FUNCTION F_LC : INT F_LC := F_0() * 100 + F_1() * 10 + F_2(); END_FUNCTION",
+      };
+      expect(valueIn(sources, loaded, order, "F_LC()") ?? "598").toBe("598");
+    },
+    120000,
+  );
+
+  it.each([
+    ["VAR_GLOBAL shr_ : INT := 700; END_VAR", "", "11"],
+    ["", "VAR shr_ : INT := 700; END_VAR", "11"],
+    ["", "VAR_EXTERNAL shr : INT; END_VAR VAR shr_ : INT; END_VAR", "11"],
+  ])(
+    "reads a library's `shr` bare and qualified in a program: %s %s",
+    (globals, locals, value) => {
+      const library = reloaded(
+        compileStlib(
+          [
+            {
+              source: "VAR_GLOBAL shr : INT := 1; END_VAR",
+              fileName: "GLB.st",
+            },
+          ],
+          {
+            name: "LB",
+            version: "1.0.0",
+            namespace: "lb",
+            stNamespace: "LB",
+            ...TWINCAT_PROFILE,
+          },
+        ).archive,
+      );
+      const program = compile(
+        `${globals} FUNCTION F_P : INT F_P := LB.shr; END_FUNCTION PROGRAM MAIN VAR c : INT; END_VAR ${locals} c := LB.shr * 5 + shr * 5 + F_P(); END_PROGRAM`,
+        {
+          headerFileName: "generated.hpp",
+          libraries: [library],
+          ...TWINCAT_PROFILE,
+        },
+      );
+      expect(program.errors.map((e) => e.message)).toEqual([]);
+      if (!hasGpp) return;
+      expect(
+        compileAndRunStandalone({
+          tempDir,
+          pchPath: createPCH(tempDir),
+          headerCode: program.headerCode,
+          cppCode: program.cppCode,
+          mainCode: `#include <iostream>
+int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.C.get(); }`,
+          testName: `order${count++}`,
+        }).trim(),
+      ).toBe(value);
+    },
+    120000,
+  );
+
+  it("calls the standard SHR in a library beside a loaded global `shr`", () => {
+    const options = { version: "1.0.0", ...TWINCAT_PROFILE };
+    const lb = reloaded(
+      compileStlib(
+        [{ source: "VAR_GLOBAL shr : INT := 1; END_VAR", fileName: "GLB.st" }],
+        { name: "LB", namespace: "lb", stNamespace: "LB", ...options },
+      ).archive,
+    );
+    const lc = compileStlib(
+      [
+        {
+          source:
+            "FUNCTION F_LC : INT VAR shr_ : INT := 5; END_VAR F_LC := WORD_TO_INT(SHR(WORD#16, 2)) * 100 + shr_ * 10 + LB.shr; END_FUNCTION",
+          fileName: "GLC.st",
+        },
+      ],
+      {
+        name: "LC",
+        namespace: "lc",
+        stNamespace: "LC",
+        dependencies: [lb],
+        ...options,
+      },
+    );
+    expect(lc.errors.map((e) => e.message)).toEqual([]);
+    if (!hasGpp) return;
+    const program = compile(
+      "PROGRAM MAIN VAR c : INT; END_VAR c := F_LC(); END_PROGRAM",
+      {
+        headerFileName: "generated.hpp",
+        libraries: [lb, reloaded(lc.archive)],
+        ...TWINCAT_PROFILE,
+      },
+    );
+    expect(program.errors.map((e) => e.message)).toEqual([]);
+    expect(
+      compileAndRunStandalone({
+        tempDir,
+        pchPath: createPCH(tempDir),
+        headerCode: program.headerCode,
+        cppCode: program.cppCode,
+        mainCode: `#include <iostream>
+int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.C.get(); }`,
+        testName: `order${count++}`,
+      }).trim(),
+    ).toBe("451");
+  }, 120000);
+
+  it("refuses `LB.shr` where both of its C++ names are variables", () => {
+    const lb = compileStlib(
+      [{ source: "VAR_GLOBAL shr : INT := 1; END_VAR", fileName: "GLB.st" }],
+      {
+        name: "LB",
+        version: "1.0.0",
+        namespace: "lb",
+        stNamespace: "LB",
+        ...TWINCAT_PROFILE,
+      },
+    ).archive;
+    const r = compile(
+      "PROGRAM MAIN VAR c, shr_, shr__lb : INT; END_VAR c := LB.shr; END_PROGRAM",
+      { libraries: [reloaded(lb)], ...TWINCAT_PROFILE },
+    );
+    expect(r.errors[0]?.message).toMatch(/whose C\+\+ name SHR_ another/);
+  });
+
+  it.each([
+    ["LB", "LC"],
+    ["", "LB LC"],
+    ["", "LC LB"],
+  ])(
+    "calls a block of a struct behind a REFERENCE TO: loaded '%s', group '%s'",
+    (loaded, order) => {
+      const sources = {
+        LB:
+          FB +
+          "TYPE ST_T : STRUCT t : FB_T; END_STRUCT END_TYPE TYPE ST_V EXTENDS ST_T : STRUCT z : INT; END_STRUCT END_TYPE " +
+          "VAR_GLOBAL s : ST_V; rs : REFERENCE TO ST_V REF= s; END_VAR",
+        LC: "FUNCTION F_LC : INT LB.rs.t(i := 4); F_LC := LB.s.t.q; END_FUNCTION",
+      };
+      expect(valueIn(sources, loaded, order, "F_LC()") ?? "4").toBe("4");
+    },
+    120000,
+  );
+});

@@ -46,6 +46,7 @@ import {
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { isElementaryType } from "./type-registry.js";
+import { StdFunctionRegistry } from "./std-function-registry.js";
 import { resolveFieldDeclaration } from "./type-utils.js";
 import {
   addClashRename,
@@ -200,6 +201,8 @@ export interface LibraryNamespaceOptions {
   renamedBefore?: ClashRenames;
   /** Declarations renamed whatever else names them, by library (`hiddenDeclarationRenames`). */
   renamedAnyway?: ClashRenames;
+  /** Upper-cased variable names of the test files and the program compiled with them. */
+  testVariables?: ReadonlySet<string>;
   /** The program is compiled already, with these renames: a name takes only one of them, or one its archives hold. */
   compiled?: ReadonlyMap<string, ReadonlySet<string>>;
   /** The feature named_global_lists: a library's list qualifies its variables. Absent: on. */
@@ -401,6 +404,61 @@ export function buildSiblingLibraryNamespaces(
         : {}),
     };
   });
+}
+
+/** The upper-cased names of the variables, other than globals, of `varBlocks`. */
+function addVariableNames(
+  names: Set<string>,
+  varBlocks: readonly VarBlock[],
+): void {
+  for (const block of varBlocks) {
+    if (block.blockType === "VAR_GLOBAL") continue;
+    for (const decl of block.declarations) {
+      for (const name of decl.names) names.add(name.toUpperCase());
+    }
+  }
+}
+
+/** The upper-cased names of the unit's variables other than globals, and of the members its blocks can inherit from `archives`. */
+function variableNamesOf(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+): ReadonlySet<string> {
+  const names = new Set<string>();
+  walkAST(ast, (n) => {
+    if (n.kind === "VarBlock") addVariableNames(names, [n as VarBlock]);
+  });
+  if (ast.functionBlocks.some((fb) => fb.extends !== undefined)) {
+    for (const { manifest } of archives) {
+      for (const fb of manifest.functionBlocks) {
+        for (const v of [
+          ...fb.inputs,
+          ...fb.outputs,
+          ...fb.inouts,
+          ...(fb.locals ?? []),
+        ]) {
+          names.add(v.name.toUpperCase());
+        }
+      }
+    }
+  }
+  return names;
+}
+
+/** The upper-cased variable names of `testFiles` and of the program they test; none without a test file. */
+export function testVariableNames(
+  testFiles: readonly TestFile[],
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+): ReadonlySet<string> {
+  const names = new Set<string>(
+    testFiles.length > 0 ? variableNamesOf(ast, archives) : [],
+  );
+  for (const file of testFiles) {
+    addVariableNames(names, file.setup?.varBlocks ?? []);
+    for (const test of file.testCases) addVariableNames(names, test.varBlocks);
+  }
+  return names;
 }
 
 /**
@@ -702,6 +760,10 @@ export function lowerLibraryNamespaces(
   const groupMode =
     options.siblings !== undefined || options.sourceOwners !== undefined;
   const emptyNames: ReadonlySet<string> = new Set();
+  /** The answers of {@link takesOthersName}, and the names it looks among. */
+  const othersNames = new Map<string, boolean>();
+  const standardFunctions = new StdFunctionRegistry();
+  let unitVariables: ReadonlySet<string> | undefined;
   const ownerOfSpan = (span: SourceSpan): string | undefined =>
     span.file !== undefined
       ? options.sourceOwners?.get(span.file)?.toUpperCase()
@@ -1255,6 +1317,15 @@ export function lowerLibraryNamespaces(
     }
     const owning = archives.find((a) => a.manifest.name === info.library);
     const firstOwner = owner.get(upper);
+    // `shr` is `SHR_` in C++, which a local or another declaration may be called
+    const emittedUpper = recordedEmitted?.toUpperCase();
+    const isOthersName =
+      emittedUpper !== undefined &&
+      emittedUpper !== upper &&
+      owning !== undefined &&
+      isGlobalOf(info.library, upper) &&
+      (locals.has(emittedUpper) ||
+        isDeclaredElsewhere(info.library, emittedUpper));
     // Its C++ name is an earlier library's too (`MID__L`, `SQRT_`): renamed beside it
     if (
       recordedEmitted !== undefined &&
@@ -1269,6 +1340,13 @@ export function lowerLibraryNamespaces(
       return renameBeside(info.library, upper, written, span);
     }
     if (recordedEmitted !== undefined) {
+      if (isOthersName) {
+        report(
+          `'${written}' names the '${name}' of library ${info.library}, whose C++ name ${recordedEmitted} another declaration here has; rename that one`,
+          span,
+        );
+        return undefined;
+      }
       renamedDeclarations.set(recordedEmitted, {
         library: info.library,
         upper,
@@ -1322,10 +1400,53 @@ export function lowerLibraryNamespaces(
     );
   }
 
+  /** Whether the sources or a library other than `library` declare `upper`. */
+  function isDeclaredElsewhere(library: string, upper: string): boolean {
+    return (
+      declared.has(upper) ||
+      [...namespaces.values()].some(
+        (n) => n.library !== library && n.names.has(upper),
+      )
+    );
+  }
+
+  /**
+   * Whether the C++ name of the loaded `library`'s global `upper` (`SHR_` of
+   * `shr`) is another declaration's or any block's variable. Decided once for
+   * the unit, so that every use takes the same name.
+   */
+  function takesOthersName(library: string, upper: string): boolean {
+    const key = `${library}.${upper}`;
+    const known = othersNames.get(key);
+    if (known !== undefined) return known;
+    const archive = archives.find((a) => a.manifest.name === library);
+    const emitted = archive?.manifest.globals
+      ?.find((g) => g.name.toUpperCase() === upper)
+      ?.cppName?.toUpperCase();
+    const isVariable = (cpp: string): boolean =>
+      (unitVariables ??= variableNamesOf(ast, archives)).has(cpp) ||
+      options.testVariables?.has(cpp) === true;
+    const taken =
+      archive !== undefined &&
+      options.enabled &&
+      options.compiled === undefined &&
+      options.clashRenames !== undefined &&
+      emitted !== undefined &&
+      emitted !== upper &&
+      (isDeclaredElsewhere(library, emitted) || isVariable(emitted)) &&
+      !declared.has(clashRenamedName(upper, library)) &&
+      !isVariable(clashRenamedName(upper, library)) &&
+      clashRenameRefusal(archive, upper, archives, true) === undefined &&
+      clashRenameTakenBy(archives, upper, library) === undefined;
+    othersNames.set(key, taken);
+    return taken;
+  }
+
   /** Whether a use elsewhere renames `library`'s `upper`: every other use takes the new name too. */
   function isRenamedAnyway(library: string, upper: string): boolean {
     return (
       options.renamedAnyway?.get(library)?.has(upper) === true ||
+      takesOthersName(library, upper) ||
       // A global of a compiled program has the one name its uses were given
       (options.compiled?.get(library)?.has(upper) === true &&
         isGlobalOf(library, upper))
@@ -1519,6 +1640,18 @@ export function lowerLibraryNamespaces(
   const bareLibraryFunction = (name: string): string => {
     const upper = name.toUpperCase();
     const library = owner.get(upper);
+    // `SHR(...)` beside a global `shr` is the standard function
+    if (
+      library !== undefined &&
+      standardFunctions.isStandardFunction(upper) &&
+      takesOthersName(library, upper) &&
+      archives
+        .find((a) => a.manifest.name === library)
+        ?.manifest.functions.some((f) => f.name.toUpperCase() === upper) !==
+        true
+    ) {
+      return name;
+    }
     return library !== undefined && isRenamedAnyway(library, upper)
       ? bareLibraryType(name)
       : name;
@@ -1539,10 +1672,13 @@ export function lowerLibraryNamespaces(
     locals: ReadonlySet<string>,
   ): string | undefined => {
     const upper = name.toUpperCase();
-    const library = owner.get(upper);
+    // A value named like a standard function is a library's global
+    const first = owner.get(upper);
+    const library =
+      first === STD_FUNCTIONS_LIBRARY ? libraryOwner.get(upper) : first;
     if (
       library === undefined ||
-      groupMode ||
+      (groupMode && !takesOthersName(library, upper)) ||
       options.clashRenames === undefined ||
       locals.has(upper) ||
       declared.has(upper) ||
@@ -1563,6 +1699,10 @@ export function lowerLibraryNamespaces(
     locals: ReadonlySet<string>,
   ): ReadonlySet<string> => {
     const left = new Set(locals);
+    // In a library compile the global keeps its ST name: only its C++ name changes
+    if (options.renamedAnyway === undefined && options.compiled === undefined) {
+      return left;
+    }
     walkAST(pou, (n) => {
       if (n.kind !== "VarBlock" || (n as VarBlock).blockType !== "VAR_EXTERNAL")
         return;
@@ -1748,6 +1888,7 @@ export function lowerLibraryNamespaces(
               }
             }
           }
+          if (call.namesList === true) break;
           const written = call.functionName.split(".");
           const parts = written.slice(
             outerNamespaceCount(written, call.sourceSpan, locals),
@@ -1825,7 +1966,7 @@ export function lowerLibraryNamespaces(
         }
         case "VariableExpression": {
           const v = n as VariableExpression;
-          if (refusedObjects.has(v)) break;
+          if (refusedObjects.has(v) || v.namesList === true) break;
           dropOuterNamespaces(v, locals);
           if (lowerListVariable(v, locals)) break;
           const global =

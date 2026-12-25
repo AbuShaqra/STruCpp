@@ -196,6 +196,7 @@ import {
   hiddenDeclarationRenames,
   lowerLibraryNamespaces,
   lowerTestFileLibraryNamespaces,
+  testVariableNames,
   sourceDeclaredNames,
   stNamespaceOfName,
   type SiblingEmittedName,
@@ -3762,11 +3763,17 @@ function runPipeline(
           () => "",
         )
       : undefined;
+    const testVariables = testVariableNames(
+      mergedOptions.testFiles ?? [],
+      ast,
+      mergedOptions.libraries ?? [],
+    );
     const namespaceErrors = lowerLibraryNamespaces(
       ast,
       mergedOptions.libraries ?? [],
       {
         clashRenames,
+        testVariables,
         renamedBefore: internalRenames,
         ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
@@ -3815,6 +3822,7 @@ function runPipeline(
           mergedOptions.libraries ?? [],
           {
             clashRenames,
+            testVariables,
             ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
             enabled: true,
             featureMessage: () => "",

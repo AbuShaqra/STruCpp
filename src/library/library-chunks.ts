@@ -171,6 +171,8 @@ interface SymbolOwnership {
   variables: Map<string, string>;
   /** The library declaring a TYPE, FUNCTION_BLOCK or interface of the name. */
   types: Map<string, string>;
+  /** The global of a dependency whose C++ name (`SHR_`) differs from its chunk's. */
+  cppGlobals: Map<string, { library: string; name: string }>;
 }
 
 /**
@@ -203,6 +205,7 @@ function buildSymbolOwnership(
     names: new Map(),
     variables: new Map(),
     types: new Map(),
+    cppGlobals: new Map(),
   };
   const own = (name: string): void => setOwner(ownership, name, ownLibraryName);
   const ownType = (name: string): void => {
@@ -216,6 +219,7 @@ function buildSymbolOwnership(
   for (const dep of [...dependencies].reverse()) {
     const depName = dep.manifest.name;
     populateManifestSymbols(dep.manifest, depName, ownership);
+    recordCppGlobals(dep, ownership);
     // Inline globals declared by a dependency live in its chunks.
     // Phase 4+ will read these from `chunks`; for now we don't see
     // them in the manifest, so cross-library global references stay
@@ -276,6 +280,21 @@ function setOwner(
 ): void {
   ownership.names.set(name.toUpperCase(), library);
   ownership.variables.set(name.toUpperCase(), library);
+}
+
+function recordCppGlobals(dep: StlibArchive, ownership: SymbolOwnership): void {
+  const chunks = new Set(
+    (dep.chunks ?? [])
+      .filter((c) => c.kind === "inlineGlobal")
+      .map((c) => c.name.toUpperCase()),
+  );
+  for (const { name, cppName } of dep.manifest.globals ?? []) {
+    const emitted = cppName?.toUpperCase();
+    if (emitted === undefined || chunks.has(emitted)) continue;
+    if (chunks.has(name.toUpperCase())) {
+      ownership.cppGlobals.set(emitted, { library: dep.manifest.name, name });
+    }
+  }
 }
 
 function populateManifestSymbols(
@@ -1097,11 +1116,14 @@ function computeChunkDeps(
     library: string | undefined,
     declared: string,
     kind?: LibraryChunk["kind"],
+    /** The code writes the C++ name itself: `X__LIB` in it is another name. */
+    asEmitted = false,
   ): void => {
     if (library === undefined) return;
     // The C++ names it `X__LIB` where another use of it needs a name of its own
     const beside = clashRenamedName(declared, library);
-    const depName = writtenInCpp().has(beside) ? beside : declared;
+    const depName =
+      !asEmitted && writtenInCpp().has(beside) ? beside : declared;
     if (
       !deps.some(
         (d) =>
@@ -1134,11 +1156,17 @@ function computeChunkDeps(
     );
   }
   for (const n of referenced.variables) {
-    const library = ownership.variables.get(n);
+    const known = ownership.variables.get(n);
+    const global =
+      known === undefined ? ownership.cppGlobals.get(n) : undefined;
+    const library = known ?? global?.library;
+    const name = global?.name ?? n;
     add(
       library,
-      n,
-      library === undefined ? undefined : depKind(library, n, "value"),
+      name,
+      library === undefined ? undefined : depKind(library, name, "value"),
+      global !== undefined &&
+        n !== clashRenamedName(global.name, global.library),
     );
   }
   for (const n of referenced.addresses) {
@@ -1289,6 +1317,7 @@ function buildGroupSymbolOwnership(
     names: new Map(),
     variables: new Map(),
     types: new Map(),
+    cppGlobals: new Map(),
   };
   const reportMissing = (
     kind: string,
@@ -1351,6 +1380,7 @@ function buildGroupSymbolOwnership(
   for (const dep of [...dependencies].reverse()) {
     const depName = dep.manifest.name;
     populateManifestSymbols(dep.manifest, depName, ownership);
+    recordCppGlobals(dep, ownership);
     if (dep.chunks !== undefined) {
       for (const chunk of dep.chunks) {
         if (chunk.kind === "function") {
