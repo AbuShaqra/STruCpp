@@ -33212,7 +33212,7 @@ export class TypeChecker {
       typeof target === "string"
         ? target
         : target.kind === "VariableExpression"
-          ? ` of '${[target.name, ...target.fieldAccess].join(".")}'`
+          ? ` of '${this.chainText(target)}'`
           : " it is stored in";
     const span = value.sourceSpan;
     this.addError(

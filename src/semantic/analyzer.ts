@@ -12840,6 +12840,7 @@ export class SemanticAnalyzer {
           !this.qualifiesUndefinedType(expr)
         ) {
           this.checkNameDeclared(expr.name, scope, ctx, expr.sourceSpan);
+          this.refuseTempThroughThis(expr, ctx);
           this.refuseFunctionName(expr.name, scope, ctx, expr.sourceSpan);
           if (
             expr.namesType !== true &&
@@ -14043,8 +14044,52 @@ export class SemanticAnalyzer {
     ) {
       return undefined;
     }
+    return this.tempDeclaredBy(upper, ctx.fbName);
+  }
+
+  private refuseBlockTemp(
+    name: string,
+    owner: string,
+    span: { startLine: number; startCol: number; file?: string },
+  ): void {
+    this.addError(
+      `'${name}' is a VAR_TEMP of FUNCTION_BLOCK '${owner}': only the block's body and its ACTIONs reach it, not a METHOD or PROPERTY`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** `THIS^.u` and `SUPER^.u` of a VAR_TEMP in a METHOD or PROPERTY, as the bare `u` is refused. */
+  private refuseTempThroughThis(
+    expr: VariableExpression,
+    ctx: UndeclaredVarContext,
+  ): void {
+    if (
+      ctx.fbName === undefined ||
+      ctx.valueless === "ACTION" ||
+      (ctx.methodName === undefined && ctx.propertyName === undefined) ||
+      !/^(THIS|SUPER)$/i.test(expr.name)
+    ) {
+      return;
+    }
+    const step = expr.accessChain?.find((s) => s.kind !== "dereference");
+    const member =
+      step === undefined
+        ? expr.fieldAccess[0]
+        : step.kind === "field"
+          ? step.name
+          : undefined;
+    if (member === undefined) return;
+    const owner = this.tempDeclaredBy(member.toUpperCase(), ctx.fbName);
+    if (owner !== undefined)
+      this.refuseBlockTemp(member, owner, expr.sourceSpan);
+  }
+
+  /** The block, `fbName` or a base of it, whose VAR_TEMP the member `upper` is. */
+  private tempDeclaredBy(upper: string, fbName: string): string | undefined {
     const seen = new Set<FunctionBlockSymbol>();
-    let sym = this.symbolTables.lookupFunctionBlock(ctx.fbName);
+    let sym = this.symbolTables.lookupFunctionBlock(fbName);
     while (sym !== undefined && !seen.has(sym)) {
       seen.add(sym);
       const block = sym.declaration.varBlocks.find((b) =>
@@ -14087,12 +14132,7 @@ export class SemanticAnalyzer {
     }
     const tempOwner = this.blockTempOwner(upper, scope, ctx);
     if (tempOwner !== undefined) {
-      this.addError(
-        `'${name}' is a VAR_TEMP of FUNCTION_BLOCK '${tempOwner}': only the block's body and its ACTIONs reach it, not a METHOD or PROPERTY`,
-        sourceSpan.startLine,
-        sourceSpan.startCol,
-        sourceSpan.file,
-      );
+      this.refuseBlockTemp(name, tempOwner, sourceSpan);
       return;
     }
     if (this.qualifiedOnlyInternalNames.has(upper)) {
