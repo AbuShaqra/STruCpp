@@ -14,6 +14,7 @@
 
 import { blockNamed } from "../frontend/declaration-index.js";
 import type {
+  ActionDeclaration,
   AccessStep,
   ASTNode,
   CompilationUnit,
@@ -109,8 +110,8 @@ interface ListAccess {
   forNamespace?: true;
   /** The path starts at a variable of this list of a sibling's, named bare. */
   ownList?: string;
-  /** The path starts at a list of the sources that a local name hides. */
-  pastLocal?: true;
+  /** The path starts at a list of the sources that a local or global of its name hides. */
+  hiddenList?: true;
   /** The list's library, where the access was refused. */
   library?: string;
 }
@@ -940,7 +941,10 @@ export function lowerLibraryNamespaces(
         return {
           path: path.slice(1),
           settled: true,
-          ...(locals.has(member) ? { pastLocal: true as const } : {}),
+          ...(locals.has(member) ||
+          (groupMode ? groupNames : declaredBesideLists).has(member)
+            ? { hiddenList: true as const }
+            : {}),
         };
       }
       return listVariable([space!], member, path.slice(1), span);
@@ -1036,7 +1040,10 @@ export function lowerLibraryNamespaces(
     if (at.library !== undefined) v.libraryQualified = at.library;
     if (at.forNamespace === true) v.listForNamespace = true;
     if (at.ownList !== undefined) v.ownList = at.ownList;
-    if (at.pastLocal === true) v.globalDot = v.sourceSpan;
+    if (at.hiddenList === true) {
+      v.globalDot = v.sourceSpan;
+      v.namesList = true;
+    }
     const [name, ...rest] = at.path;
     v.name = name!;
     v.fieldAccess = [...rest, ...v.fieldAccess.slice(fields.length)];
@@ -1597,7 +1604,10 @@ export function lowerLibraryNamespaces(
     );
   };
   /** Lower a POU whose variables are `locals`. */
-  const lowerPou = (pou: ASTNode, locals: ReadonlySet<string>): void => {
+  const lowerPou = (
+    pou: ProgramDeclaration | FunctionDeclaration | FunctionBlockDeclaration,
+    locals: ReadonlySet<string>,
+  ): void => {
     const types = new Map<string, string>();
     walkAST(pou, (n) => {
       if (n.kind !== "VarDeclaration") return;
@@ -1608,7 +1618,12 @@ export function lowerLibraryNamespaces(
       for (const name of names) types.set(name.toUpperCase(), type.name);
     });
     localTypes = types;
-    lowerNode(pou, withoutRenamedExternals(pou, locals));
+    const names = withoutRenamedExternals(pou, locals);
+    lowerNode(pou, names);
+    // walkAST does not enter these
+    for (const action of actionsOf(pou, ast)) {
+      for (const statement of action.body) lowerNode(statement, names);
+    }
     localTypes = new Map();
   };
 
@@ -1672,7 +1687,9 @@ export function lowerLibraryNamespaces(
             functionName: path.slice(-2).join("."),
             arguments: args,
             sourceSpan,
-            ...(listed?.pastLocal === true ? { globalDot: sourceSpan } : {}),
+            ...(listed?.hiddenList === true
+              ? { globalDot: sourceSpan, namesList: true }
+              : {}),
           });
           lowerNode(n, locals, bound);
           break;
@@ -1746,7 +1763,10 @@ export function lowerLibraryNamespaces(
             }
             if (listed.forNamespace === true) call.listForNamespace = true;
             if (listed.ownList !== undefined) call.ownList = listed.ownList;
-            if (listed.pastLocal === true) call.globalDot = call.sourceSpan;
+            if (listed.hiddenList === true) {
+              call.globalDot = call.sourceSpan;
+              call.namesList = true;
+            }
             break;
           }
           const dot = call.functionName.indexOf(".");
@@ -2036,12 +2056,24 @@ export function lowerLibraryNamespaces(
   for (const fb of ast.functionBlocks) {
     lowerPou(fb, blockMemberNames(fb, ast, archives, renamedDeclarations));
   }
-  for (const a of ast.actions) lowerNode(a, none);
   for (const i of ast.interfaces) lowerNode(i, none);
   for (const t of ast.types) lowerNode(t, none);
   for (const b of ast.globalVarBlocks) lowerNode(b, none);
   for (const c of ast.configurations) lowerNode(c, none);
   return reportedOnce(errors);
+}
+
+/** The ACTIONs of `pou`, those written `ACTION POU.name` outside it included. */
+function actionsOf(
+  pou: ProgramDeclaration | FunctionDeclaration | FunctionBlockDeclaration,
+  ast: CompilationUnit,
+): ActionDeclaration[] {
+  if (pou.kind === "FunctionDeclaration") return [];
+  const upper = pou.name.toUpperCase();
+  return [
+    ...pou.actions,
+    ...ast.actions.filter((a) => a.owner?.toUpperCase() === upper),
+  ];
 }
 
 /** `errors` without repeats: each variable of a TYPE holds a copy of its default, at one place in the source. */

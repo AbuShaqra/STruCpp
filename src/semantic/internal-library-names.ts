@@ -447,8 +447,13 @@ export function globalsBehindOwnValues(
     }
     const isSeveral =
       globals.length > 1 || units.some(({ unit }) => declares(unit, upper));
-    // Which of several a VAR_EXTERNAL names is not told
-    if (isSeveral && units.some(({ unit }) => isExternal(unit, upper))) {
+    // Which of several a VAR_EXTERNAL names is not told, but in the library of one
+    if (
+      isSeveral &&
+      units.some(
+        ({ unit }) => !declares(unit, upper) && isExternal(unit, upper),
+      )
+    ) {
       continue;
     }
     // Elsewhere in the group the name means the global, if nothing else open has it
@@ -744,6 +749,7 @@ export function settleValuesBesideInternal(
             const upper = n.toUpperCase();
             const meantHere = globalOf.get(upper)?.name ?? loadedOf.get(upper);
             if (meantHere !== undefined) return meantHere;
+            if (ownGlobals.has(upper)) return n;
             const list = globals.get(upper) ?? [];
             const global =
               list.length === 1
