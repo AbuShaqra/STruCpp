@@ -783,7 +783,7 @@ export function resolveAccessType(
     let cur: AccessType = unaliased(current);
     // A REFERENCE TO is used as its target.
     if (step.kind !== "dereference" && cur.referenceKind === "reference_to") {
-      cur = dereferenced(cur);
+      cur = unaliased(dereferenced(cur));
     }
     if (step.kind === "dereference") {
       // `rp^` of a REFERENCE TO a pointer: the pointer it refers to
