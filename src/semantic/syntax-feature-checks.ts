@@ -21,6 +21,7 @@ import type {
   ProgramDeclaration,
   PropertyDeclaration,
   StructDefinition,
+  StructInitializerExpression,
   TaskDeclaration,
   VarBlock,
   VarDeclaration,
@@ -41,6 +42,15 @@ export interface SyntaxFeatureCheck {
 }
 
 type Node = ASTNode & { kind: string };
+
+/** The declarations an access specifier may follow the keyword of. */
+const DECLARED_ACCESS: ReadonlyMap<string, string> = new Map([
+  ["ProgramDeclaration", "a PROGRAM"],
+  ["FunctionDeclaration", "a FUNCTION"],
+  ["FunctionBlockDeclaration", "a FUNCTION_BLOCK"],
+  ["InterfaceDeclaration", "an INTERFACE"],
+  ["TypeDeclaration", "a TYPE"],
+]);
 
 type MarkerNode = ASTNode & {
   omittedArguments?: Argument[];
@@ -258,6 +268,12 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
   {
     feature: FEATURES.empty_init_parens,
     match: (node) => {
+      if (
+        node.kind === "StructInitializerExpression" &&
+        (node as StructInitializerExpression).emptyParens === true
+      ) {
+        return { construct: "Empty init parentheses", span: node.sourceSpan };
+      }
       if (node.kind !== "VarDeclaration") return undefined;
       const decl = node as VarDeclaration;
       if (decl.emptyInitParens !== true) return undefined;
@@ -309,6 +325,41 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
         construct: "TO endVar := endValue",
         span: stmt.sourceSpan,
       };
+    },
+  },
+  {
+    feature: FEATURES.pou_access_specifiers,
+    match: (node) => {
+      const access = DECLARED_ACCESS.has(node.kind)
+        ? (node as FunctionDeclaration).access
+        : undefined;
+      // INTERNAL is IEC 61131-3's own (6.9.2)
+      return access === undefined || access.specifier === "INTERNAL"
+        ? undefined
+        : {
+            construct: `${access.specifier} of ${DECLARED_ACCESS.get(node.kind)}`,
+            span: access.span,
+          };
+    },
+  },
+  {
+    feature: FEATURES.accessor_access_specifiers,
+    match: (node) => {
+      if (node.kind !== "PropertyDeclaration") return undefined;
+      const { getterAccess, setterAccess } = node as PropertyDeclaration;
+      return [
+        ["GET", getterAccess] as const,
+        ["SET", setterAccess] as const,
+      ].flatMap(([name, access]) =>
+        access === undefined
+          ? []
+          : [
+              {
+                construct: `Access specifier ${access.specifier} of ${name}`,
+                span: access.span,
+              },
+            ],
+      );
     },
   },
   {

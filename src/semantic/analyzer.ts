@@ -338,6 +338,7 @@ import {
   unspecifiedAccess,
   type OopProblem,
 } from "./oop-rules.js";
+import { accessorAccess, accessorAccessText } from "./accessor-access.js";
 import {
   POU_OPERATORS,
   lowerTestPouOperators,
@@ -2821,15 +2822,22 @@ export class SemanticAnalyzer {
     const provided = new Map<string, PropertyDeclaration>();
     const seen = new Set<string>();
     /** `GET.P`, `SET.P`: an accessor may come from a level above the nearest PROPERTY. */
-    const providedAccessors = new Set<string>();
+    const providedAccessors = new Map<string, PropertyDeclaration>();
     const provide = (properties: readonly PropertyDeclaration[]): void => {
       for (const p of properties) {
         const key = p.name.toUpperCase();
         const nearest = !provided.has(key);
         if (nearest) provided.set(key, p);
-        if (!nearest && (p.isAbstract || p.visibility !== "PUBLIC")) continue;
-        if (p.getter !== undefined) providedAccessors.add(`GET.${key}`);
-        if (p.setter !== undefined) providedAccessors.add(`SET.${key}`);
+        if (!nearest && p.isAbstract) continue;
+        for (const accessor of ["getter", "setter"] as const) {
+          const id = `${accessor === "getter" ? "GET" : "SET"}.${key}`;
+          if (p[accessor] === undefined || providedAccessors.has(id)) continue;
+          const own = accessor === "getter" ? p.getterAccess : p.setterAccess;
+          if (!nearest && own === undefined && p.visibility !== "PUBLIC") {
+            continue;
+          }
+          providedAccessors.set(id, p);
+        }
       }
     };
     let current: FunctionBlockDeclaration | undefined = fb;
@@ -2863,18 +2871,59 @@ export class SemanticAnalyzer {
         // An unnamed property prototype is refused by the parser already.
         if (req.name === "") continue;
         const property = provided.get(key);
-        if (
-          property !== undefined &&
-          (property.visibility === "PRIVATE" ||
-            property.visibility === "PROTECTED")
-        ) {
+        const closed = (():
+          | { why: string; by: PropertyDeclaration }
+          | undefined => {
+          if (property === undefined) return undefined;
+          for (const accessor of ["getter", "setter"] as const) {
+            if (req[accessor] === undefined) continue;
+            const name = accessor === "getter" ? "GET" : "SET";
+            const by = providedAccessors.get(`${name}.${key}`);
+            if (by === undefined) continue;
+            const access = accessorAccess(by, accessor);
+            const own =
+              accessor === "getter" ? by.getterAccess : by.setterAccess;
+            if (
+              own !== undefined &&
+              (access.visibility !== "PUBLIC" || access.internal === true)
+            ) {
+              return {
+                why: `its ${name} of property '${by.name}' is ${accessorAccessText(access)}`,
+                by,
+              };
+            }
+            if (own === undefined && by.visibility !== "PUBLIC") {
+              return {
+                why: `its property '${by.name}' is ${by.visibility}`,
+                by,
+              };
+            }
+          }
+          // One without a specifier of its own accessors is closed as a whole
+          return property.getterAccess === undefined &&
+            property.setterAccess === undefined &&
+            property.visibility !== "PUBLIC" &&
+            (["getter", "setter"] as const).some(
+              (accessor) =>
+                req[accessor] !== undefined &&
+                !providedAccessors.has(
+                  `${accessor === "getter" ? "GET" : "SET"}.${key}`,
+                ),
+            )
+            ? {
+                why: `its property '${property.name}' is ${property.visibility}`,
+                by: property,
+              }
+            : undefined;
+        })();
+        if (property !== undefined && closed !== undefined) {
           if (refusedAccess.has(key)) continue;
           refusedAccess.add(key);
-          const at = fb.properties.includes(property)
-            ? property.sourceSpan
+          const at = fb.properties.includes(closed.by)
+            ? closed.by.sourceSpan
             : fb.sourceSpan;
           this.addError(
-            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but its property '${property.name}' is ${property.visibility}, an interface's is PUBLIC`,
+            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but ${closed.why}, an interface's is PUBLIC`,
             at.startLine,
             at.startCol,
             at.file,
@@ -5434,7 +5483,13 @@ export class SemanticAnalyzer {
     // is legal, and pruning there covers everything beneath it.
     const declarationInitializers = new Set<Expression>();
     const initArguments = new Map<Expression, string>();
+    const constants = new Set<string>();
     walkRoots(roots, (node) => {
+      if (node.kind === "VarBlock" && (node as VarBlock).isConstant) {
+        for (const decl of (node as VarBlock).declarations) {
+          for (const name of decl.names) constants.add(name.toUpperCase());
+        }
+      }
       if (node.kind === "VarDeclaration") {
         const decl = node as VarDeclaration;
         if (decl.initialValue) declarationInitializers.add(decl.initialValue);
@@ -5454,6 +5509,55 @@ export class SemanticAnalyzer {
         if (type.defaultValue) declarationInitializers.add(type.defaultValue);
       }
     });
+
+    // `[N((a := 1))]`: the type checker refuses N as a repeat count
+    const repeatsByConstant = (node: ASTNode): boolean => {
+      if (node.kind !== "FunctionCallExpression") return false;
+      const call = node as FunctionCallExpression;
+      const name = call.functionName.toUpperCase();
+      return (
+        call.arguments.length === 1 &&
+        call.arguments[0]!.name === undefined &&
+        constants.has(name) &&
+        this.symbolTables.lookupFunction(name) === undefined
+      );
+    };
+    const refuseOperands = (initializer: Expression): void => {
+      let operands = 0;
+      const counted = new Set<ASTNode>();
+      walkAST(initializer, (node) => {
+        if (node.kind === "ArrayLiteralExpression") {
+          (node as ArrayLiteralExpression).elements
+            .filter(repeatsByConstant)
+            .forEach((e) => counted.add(e));
+        }
+        if (counted.has(node)) return undefined;
+        if (
+          node.kind !== "BinaryExpression" &&
+          node.kind !== "UnaryExpression" &&
+          node.kind !== "FunctionCallExpression" &&
+          node.kind !== "MethodCallExpression" &&
+          node.kind !== "VariableExpression" &&
+          node.kind !== "CallResultAccessExpression"
+        ) {
+          return undefined;
+        }
+        walkAST(node, (inner) => {
+          if (inner.kind !== "StructInitializerExpression") return undefined;
+          operands++;
+          this.addError(
+            "A structure initializer '(NAME := value, ...)' is a whole initial " +
+              "value, not an operand, argument or index.",
+            inner.sourceSpan.startLine,
+            inner.sourceSpan.startCol,
+            inner.sourceSpan.file,
+          );
+          return false;
+        });
+        return operands > 0 ? false : undefined;
+      });
+    };
+    declarationInitializers.forEach(refuseOperands);
 
     walkRoots(roots, (node) => {
       if (declarationInitializers.has(node as Expression)) return false;

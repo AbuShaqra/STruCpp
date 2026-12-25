@@ -1491,6 +1491,9 @@ interface ActionReceiver {
   call: (name: string, target: string) => string;
 }
 
+/** A METHOD or FUNCTION as `methodOutputParam` looks at it. */
+type ValuelessRoutine = Pick<MethodDeclaration, "returnType" | "varBlocks">;
+
 /**
  * C++ code generator for IEC 61131-3 programs.
  */
@@ -15430,7 +15433,11 @@ export class CodeGenerator {
     const func =
       declarationNamed(this.ast?.functions, expr.functionName.toUpperCase()) ??
       this.libraryFunctionDeclaration(expr.functionName);
-    return func !== undefined && func.returnType === undefined;
+    return (
+      func !== undefined &&
+      func.returnType === undefined &&
+      expr.firstOutputResult !== true
+    );
   }
 
   /**
@@ -24674,7 +24681,7 @@ export class CodeGenerator {
   private methodResultOwnerType(
     method: MethodDeclaration | undefined,
   ): string | undefined {
-    const ret = method?.returnType;
+    const ret = method?.returnType ?? this.methodOutputParam(method)?.type;
     if (
       ret === undefined ||
       ret.arrayDimensions !== undefined ||
@@ -24789,11 +24796,11 @@ export class CodeGenerator {
       case "FunctionCallExpression": {
         const fnUpper = expr.functionName.toUpperCase();
         const ownMethod = this.ownMethodCalled(expr);
-        if (ownMethod) return ownMethod.returnType?.name.toUpperCase();
+        if (ownMethod) return this.valueTypeName(ownMethod);
         // Check user-defined functions
         if (this.ast) {
           const funcDecl = declarationNamed(this.ast.functions, fnUpper);
-          if (funcDecl) return funcDecl.returnType?.name.toUpperCase();
+          if (funcDecl) return this.valueTypeName(funcDecl);
         }
         // Check conversion functions (INT_TO_REAL → REAL)
         const conv = this.stdRegistry.resolveConversion(fnUpper);
@@ -24834,9 +24841,8 @@ export class CodeGenerator {
                 fb.methods,
                 expr.methodName.toUpperCase(),
               );
-              if (method?.returnType) {
-                return method.returnType.name.toUpperCase();
-              }
+              const value = method && this.valueTypeName(method);
+              if (value !== undefined) return value;
             }
           }
         }
@@ -25036,6 +25042,10 @@ export class CodeGenerator {
     fromTypeUpper: string,
     toTypeUpper: string,
   ): string {
+    // PVOID and __XWORD hold an address as a 64-bit number
+    if (fromTypeUpper === "PVOID" || fromTypeUpper === "__XWORD") {
+      fromTypeUpper = "LWORD";
+    }
     // Only a genuinely numeric source. A temporal source is a
     // temporal→temporal conversion, which is a semantic question (does
     // DT_TO_DATE truncate to the day?) rather than a unit one, and is left
@@ -26661,7 +26671,11 @@ export class CodeGenerator {
             INTEGER_RANGES[from] !== undefined &&
             this.isAddressOperand(arg.value)
           ) {
-            return this.addressAsInteger(from, generated);
+            return this.scaleConversionArg(
+              this.addressAsInteger(from, generated),
+              from,
+              conversion.toType.toUpperCase(),
+            );
           }
           // `REAL_TO_USINT(i)` of an INT: the argument becomes a REAL first
           const source = this.elementaryAliasBase(this.baseTypeName(arg.value));
@@ -26677,7 +26691,11 @@ export class CodeGenerator {
           }
           // `INT_TO_DINT(u)` of a UINT: the argument becomes an INT first
           if (this.wrapsIntoInput(arg.value, from)) {
-            return `static_cast<${from}_t>(${generated})`;
+            return this.scaleConversionArg(
+              `static_cast<${from}_t>(${generated})`,
+              from,
+              conversion.toType.toUpperCase(),
+            );
           }
           const calculated = this.calculationType(
             arg.value,
@@ -26870,7 +26888,9 @@ export class CodeGenerator {
         if (
           stdFunc.isConversion &&
           stdFunc.specificReturnType !== undefined &&
-          expr.arguments[0]?.value.addressInto !== undefined
+          expr.arguments[0] !== undefined &&
+          (expr.arguments[0].value.addressInto !== undefined ||
+            this.isAddressOperand(expr.arguments[0].value))
         ) {
           args[0] = this.scaleConversionArg(
             args[0]!,
@@ -26922,9 +26942,27 @@ export class CodeGenerator {
       expr.arguments.some((arg) => arg.name !== undefined) ||
       (expr.omittedArguments !== undefined && expr.omittedArguments.length > 0);
     if (hasNamedArgs && this.ast) {
-      const reordered = this.reorderNamedArguments(expr);
+      const reorder = (): string[] | null | undefined => {
+        const reordered = this.reorderNamedArguments(expr);
+        if (reordered) this.sizeRuntimeNamedStrings(reordered, expr);
+        return reordered;
+      };
+      const valueless =
+        expr.firstOutputResult === true
+          ? (declarationNamed(this.ast.functions, nameUpper) ??
+            this.libraryFunctionDeclaration(nameUpper, expr.libraryFunction))
+          : undefined;
+      if (valueless !== undefined) {
+        return this.firstOutputOfCall(expr, valueless.varBlocks, () => {
+          const args = reorder();
+          if (args) return args;
+          throw new Error(
+            `Internal error: no parameters of '${expr.functionName}'`,
+          );
+        });
+      }
+      const reordered = reorder();
       if (reordered) {
-        this.sizeRuntimeNamedStrings(reordered, expr);
         return `${expr.functionName}(${reordered.join(", ")})`;
       }
     }
@@ -26969,55 +27007,79 @@ export class CodeGenerator {
     const calleeParams = calleeBlocks
       ? this.callParameterDecls(calleeBlocks)
       : undefined;
-    const args = expr.arguments.map((arg, idx) => {
-      const param = calleeParams?.[idx];
-      return arg.inOutTemp === true && param?.blockType === "VAR_IN_OUT"
-        ? this.tempInOutArgument(arg.value, param.type)
-        : this.generateExpression(arg.value);
-    });
-    // `TRIM('a')`: the runtime's text helpers are templates of a string's length
-    if (calleeBlocks === undefined && RUNTIME_TEXT_HELPERS.has(nameUpper)) {
-      expr.arguments.forEach(({ value }, i) => {
-        let text = value;
-        while (text.kind === "ParenthesizedExpression") text = text.expression;
-        if (
-          text.kind === "LiteralExpression" &&
-          text.literalType === "STRING"
-        ) {
-          args[i] = `TO_STRING(${args[i]})`;
-        }
+    const generateArgs = (): string[] => {
+      const args = expr.arguments.map((arg, idx) => {
+        const param = calleeParams?.[idx];
+        return arg.inOutTemp === true && param?.blockType === "VAR_IN_OUT"
+          ? this.tempInOutArgument(arg.value, param.type)
+          : this.generateExpression(arg.value);
       });
-    }
-    if (calleeBlocks === undefined && RUNTIME_HELPERS.has(nameUpper)) {
-      expr.arguments.forEach(({ value }, i) => {
-        args[i] = this.runtimeHelperArgument(value, args[i]!);
-      });
-    }
-    // Pad the parameters the call leaves out (outputs, defaulted inputs)
-    const suppliedArgs = args.length;
-    if (calleeBlocks)
-      this.padOmittedArguments(args, calleeBlocks, expr.arguments);
+      // `TRIM('a')`: the runtime's text helpers are templates of a string's length
+      if (calleeBlocks === undefined && RUNTIME_TEXT_HELPERS.has(nameUpper)) {
+        expr.arguments.forEach(({ value }, i) => {
+          let text = value;
+          while (text.kind === "ParenthesizedExpression")
+            text = text.expression;
+          if (
+            text.kind === "LiteralExpression" &&
+            text.literalType === "STRING"
+          ) {
+            args[i] = `TO_STRING(${args[i]})`;
+          }
+        });
+      }
+      if (calleeBlocks === undefined && RUNTIME_HELPERS.has(nameUpper)) {
+        expr.arguments.forEach(({ value }, i) => {
+          args[i] = this.runtimeHelperArgument(value, args[i]!);
+        });
+      }
+      // Pad the parameters the call leaves out (outputs, defaulted inputs)
+      const suppliedArgs = args.length;
+      if (calleeBlocks)
+        this.padOmittedArguments(args, calleeBlocks, expr.arguments);
 
-    // Apply implicit widening casts for user-defined function args
-    const paramTypes = this.getParamTypes(nameUpper);
-    if (paramTypes) {
-      this.coerceUserFuncArgs(args, expr.arguments, paramTypes);
-    }
+      // Apply implicit widening casts for user-defined function args
+      const paramTypes = this.getParamTypes(nameUpper);
+      if (paramTypes) {
+        this.coerceUserFuncArgs(args, expr.arguments, paramTypes);
+      }
 
-    // Positional arguments bound to REFERENCE TO inputs.
-    if (calleeBlocks) {
-      this.temporalInputs(args, expr.arguments, calleeBlocks);
-      const supplied = args.slice(0, suppliedArgs);
-      this.bindPositionalReferenceInputs(
-        supplied,
-        calleeBlocks,
-        expr.arguments,
-      );
-      args.splice(0, suppliedArgs, ...supplied);
+      // Positional arguments bound to REFERENCE TO inputs.
+      if (calleeBlocks) {
+        this.temporalInputs(args, expr.arguments, calleeBlocks);
+        const supplied = args.slice(0, suppliedArgs);
+        this.bindPositionalReferenceInputs(
+          supplied,
+          calleeBlocks,
+          expr.arguments,
+        );
+        args.splice(0, suppliedArgs, ...supplied);
+      }
+      this.sizeRuntimeNamedStrings(args, expr);
+      return args;
+    };
+    if (expr.firstOutputResult === true && calleeBlocks !== undefined) {
+      return this.firstOutputOfCall(expr, calleeBlocks, generateArgs);
     }
-    this.sizeRuntimeNamedStrings(args, expr);
+    return `${expr.functionName}(${generateArgs().join(", ")})`;
+  }
 
-    return `${expr.functionName}(${args.join(", ")})`;
+  /** A call of a FUNCTION without a result used as a value: its first VAR_OUTPUT. */
+  private firstOutputOfCall(
+    expr: FunctionCallExpression,
+    varBlocks: VarBlock[],
+    generateArgs: () => string[],
+  ): string {
+    return this.generateOutputMethodCall(
+      { varBlocks },
+      expr,
+      generateArgs,
+      (args) =>
+        this.qualifyHiddenFunctionCall(
+          expr,
+          `${expr.functionName}(${args.join(", ")})`,
+        ),
+    );
   }
 
   /** STRING or WSTRING when `name` is one, also through TYPE aliases of the sources and libraries. */
@@ -27583,9 +27645,15 @@ export class CodeGenerator {
     return args;
   }
 
+  /** The type name of a call's value: the result, else the first VAR_OUTPUT. */
+  private valueTypeName(routine: ValuelessRoutine): string | undefined {
+    const type = routine.returnType ?? this.methodOutputParam(routine)?.type;
+    return type?.name.toUpperCase();
+  }
+
   /** The first VAR_OUTPUT of a value-less METHOD: the TwinCAT/CODESYS call result. */
   private methodOutputParam(
-    method: MethodDeclaration | undefined,
+    method: ValuelessRoutine | undefined,
   ): { name: string; type: TypeReference; index: number } | undefined {
     if (method === undefined || method.returnType !== undefined) {
       return undefined;
@@ -27614,7 +27682,7 @@ export class CodeGenerator {
   /** The argument `call` gives VAR_OUTPUT `output` of `method`, by name or by place. */
   private outputArgument(
     call: FunctionCallExpression | MethodCallExpression,
-    method: MethodDeclaration,
+    method: ValuelessRoutine,
     output: string,
   ): Argument | undefined {
     const named = call.arguments.find(
@@ -27636,7 +27704,7 @@ export class CodeGenerator {
    * first output as the expression value.
    */
   private generateOutputMethodCall(
-    method: MethodDeclaration | undefined,
+    method: ValuelessRoutine | undefined,
     call: FunctionCallExpression | MethodCallExpression,
     genArgs: () => string[],
     makeCall: (args: string[]) => string,

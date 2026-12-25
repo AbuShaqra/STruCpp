@@ -110,10 +110,12 @@ describe("a FUNCTION without a result", () => {
     ]) {
       expect(errorsOf(source(body), options)).toEqual([refused]);
     }
-    // The output is none either: only a METHOD has that rule
-    expect(errorsOf(source("y := Add2(x);"), options)).toEqual([
-      "FUNCTION 'Add2' returns no value: call it as a statement",
-    ]);
+    // One with a VAR_OUTPUT has that as value (void_call_results)
+    expect(errorsOf(source("y := Add2(x);"), options)).toEqual(
+      _name === "iec-3"
+        ? ["FUNCTION 'Add2' returns no value: call it as a statement"]
+        : [],
+    );
   });
 
   it.each(SETS)("has no result variable (%s)", (_name, options) => {

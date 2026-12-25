@@ -126,7 +126,9 @@ import type {
   VarBlockType,
   VarDeclaration,
   VariableExpression,
+  Visibility,
 } from "../frontend/ast.js";
+import { accessorAccess, type Accessor } from "../semantic/accessor-access.js";
 
 /**
  * Serialize a VAR_INPUT initial-value expression back into an ST string for the
@@ -1231,6 +1233,24 @@ function manifestVisibility(member: MethodDeclaration | PropertyDeclaration): {
     : { visibility: member.visibility };
 }
 
+/** The access of GET and SET for the manifest, where one has a specifier of its own. */
+function accessorVisibilities(
+  prop: PropertyDeclaration,
+): Pick<LibraryPropertyEntry, "getVisibility" | "setVisibility"> {
+  const exported = (accessor: Accessor): Visibility => {
+    const access = accessorAccess(prop, accessor);
+    return access.internal === true ? "PROTECTED" : access.visibility;
+  };
+  return {
+    ...(prop.getterAccess !== undefined
+      ? { getVisibility: exported("getter") }
+      : {}),
+    ...(prop.setterAccess !== undefined
+      ? { setVisibility: exported("setter") }
+      : {}),
+  };
+}
+
 /** A property of a library FB for the manifest: its type, accessors and visibility when not PUBLIC. */
 function serializeProperty(prop: PropertyDeclaration): LibraryPropertyEntry {
   return {
@@ -1240,6 +1260,7 @@ function serializeProperty(prop: PropertyDeclaration): LibraryPropertyEntry {
     ...(prop.getter !== undefined ? { get: true as const } : {}),
     ...(prop.setter !== undefined ? { set: true as const } : {}),
     ...manifestVisibility(prop),
+    ...accessorVisibilities(prop),
     ...(prop.isFinal === true ? { isFinal: true as const } : {}),
     ...(prop.isAbstract === true ? { isAbstract: true as const } : {}),
   };
@@ -1379,7 +1400,7 @@ function serializeLocal(
 
 /** Match a top-of-line POU header. */
 const POU_HEADER_RE =
-  /^[ \t]*(FUNCTION_BLOCK|FUNCTION|PROGRAM|TYPE)[ \t]+(\w+)/gm;
+  /^[ \t]*(FUNCTION_BLOCK|FUNCTION|PROGRAM|TYPE)[ \t]+(?:(?:PUBLIC|PRIVATE|PROTECTED|INTERNAL|ABSTRACT|FINAL)[ \t]+(?=\w))*(\w+)/gm;
 
 /**
  * Build a "POU name → category" map from categorized source inputs.

@@ -189,6 +189,10 @@ export class STParser extends CstParser {
    */
   public programDeclaration = this.RULE("programDeclaration", () => {
     this.CONSUME(tokens.PROGRAM);
+    this.OPTION8({
+      GATE: (): boolean => this.isPouAccessSpecifierAhead(),
+      DEF: (): CstNode => this.SUBRULE(this.pouAccessSpecifier),
+    });
     this.CONSUME(tokens.Identifier);
     // A `;` after the header (feature pou_header_semicolon, checked in the analyzer)
     this.OPTION9(() => {
@@ -231,6 +235,10 @@ export class STParser extends CstParser {
    */
   public functionDeclaration = this.RULE("functionDeclaration", () => {
     this.CONSUME(tokens.FUNCTION);
+    this.OPTION8({
+      GATE: (): boolean => this.isPouAccessSpecifierAhead(),
+      DEF: (): CstNode => this.SUBRULE(this.pouAccessSpecifier),
+    });
     this.SUBRULE(this.identifierOrKeyword);
     // No result type: a FUNCTION without a result, called as a statement
     this.OPTION2(() => {
@@ -264,12 +272,20 @@ export class STParser extends CstParser {
     "functionBlockDeclaration",
     () => {
       this.CONSUME(tokens.FUNCTION_BLOCK);
+      this.OPTION7({
+        GATE: (): boolean => this.isPouAccessSpecifierAhead(),
+        DEF: (): CstNode => this.SUBRULE(this.pouAccessSpecifier),
+      });
       // Optional ABSTRACT and/or FINAL modifier (semantic analysis catches contradictions)
       this.OPTION(() => {
         this.CONSUME(tokens.ABSTRACT);
       });
       this.OPTION6(() => {
         this.CONSUME(tokens.FINAL);
+      });
+      this.OPTION8({
+        GATE: (): boolean => this.isPouAccessSpecifierAhead(),
+        DEF: (): CstNode => this.SUBRULE2(this.pouAccessSpecifier),
       });
       this.SUBRULE(this.identifierOrKeyword);
       // Optional EXTENDS clause; the base may be qualified (`NS.FB`, library_namespaces)
@@ -399,6 +415,10 @@ export class STParser extends CstParser {
    */
   public interfaceDeclaration = this.RULE("interfaceDeclaration", () => {
     this.CONSUME(tokens.INTERFACE);
+    this.OPTION8({
+      GATE: (): boolean => this.isPouAccessSpecifierAhead(),
+      DEF: (): CstNode => this.SUBRULE(this.pouAccessSpecifier),
+    });
     this.CONSUME(tokens.Identifier);
     // Optional EXTENDS clause (interface inheritance); a base may be qualified (`NS.I`)
     this.OPTION(() => {
@@ -676,6 +696,10 @@ export class STParser extends CstParser {
    */
   public propertyGetter = this.RULE("propertyGetter", () => {
     this.CONSUME(tokens.Identifier); // GET
+    this.OPTION2({
+      GATE: (): boolean => this.isAccessorSpecifierAhead(),
+      DEF: (): CstNode => this.SUBRULE(this.pouAccessSpecifier),
+    });
     // An optional declaration part: the accessor's own locals
     this.MANY({
       GATE: (): boolean =>
@@ -693,6 +717,10 @@ export class STParser extends CstParser {
    */
   public propertySetter = this.RULE("propertySetter", () => {
     this.CONSUME(tokens.Identifier); // SET
+    this.OPTION2({
+      GATE: (): boolean => this.isAccessorSpecifierAhead(),
+      DEF: (): CstNode => this.SUBRULE(this.pouAccessSpecifier),
+    });
     // An optional declaration part: the accessor's own locals
     this.MANY({
       GATE: (): boolean =>
@@ -729,6 +757,19 @@ export class STParser extends CstParser {
   /** `R_EDGE` or `F_EDGE` after the type of an input. */
   public edgeQualifier = this.RULE("edgeQualifier", () => {
     this.CONSUME(tokens.Identifier);
+  });
+
+  /** The access specifier of a declaration (`FUNCTION INTERNAL F`) or of a GET or SET. */
+  public pouAccessSpecifier = this.RULE("pouAccessSpecifier", () => {
+    this.OR({
+      DEF: [
+        { ALT: () => this.CONSUME(tokens.PUBLIC) },
+        { ALT: () => this.CONSUME(tokens.PRIVATE) },
+        { ALT: () => this.CONSUME(tokens.PROTECTED) },
+        { ALT: () => this.CONSUME(tokens.Identifier) },
+      ],
+      IGNORE_AMBIGUITIES: true,
+    });
   });
 
   /** `INTERNAL`, accepted where a METHOD or PROPERTY visibility is written. */
@@ -1066,7 +1107,8 @@ export class STParser extends CstParser {
    */
   public structInitializer = this.RULE("structInitializer", () => {
     this.CONSUME(tokens.LParen);
-    this.AT_LEAST_ONE_SEP({
+    // None: `fb : FB_A := ()` (feature empty_init_parens)
+    this.MANY_SEP({
       SEP: tokens.Comma,
       DEF: () => this.SUBRULE(this.structElementInitializer),
     });
@@ -1105,6 +1147,10 @@ export class STParser extends CstParser {
    * Supports: struct, enum (simple or typed), array, subrange, or alias
    */
   public singleTypeDeclaration = this.RULE("singleTypeDeclaration", () => {
+    this.OPTION8({
+      GATE: (): boolean => this.isPouAccessSpecifierAhead(),
+      DEF: (): CstNode => this.SUBRULE(this.pouAccessSpecifier),
+    });
     this.CONSUME(tokens.Identifier);
     // `TYPE X EXTENDS Base : STRUCT`; gated by the feature struct_extends in the analyzer.
     this.OPTION5(() => {
@@ -2074,6 +2120,67 @@ export class STParser extends CstParser {
     );
   }
 
+  /** An access specifier before the name of a declaration, or before its ABSTRACT or FINAL. */
+  private isPouAccessSpecifierAhead(): boolean {
+    const next = this.LA(2).tokenType;
+    const named =
+      this.isIdentifierOrKeywordToken(next) || this.isIdentifierToken(next);
+    if (isAccessSpecifier(this.LA(1).tokenType)) {
+      // Else it is written as the name, which the error message says
+      return (
+        named ||
+        next === tokens.ABSTRACT ||
+        next === tokens.FINAL ||
+        isAccessSpecifier(next)
+      );
+    }
+    return (
+      this.isWord(this.LA(1), "INTERNAL") &&
+      named &&
+      !this.usesNameAsStatementAhead() &&
+      !this.isSetOrResetAt(3) &&
+      // A POU named INTERNAL that begins with a label; FUNCTION and TYPE have a type there
+      !(
+        this.LA(3).tokenType === tokens.Colon &&
+        [
+          tokens.FUNCTION_BLOCK,
+          tokens.PROGRAM,
+          tokens.ABSTRACT,
+          tokens.FINAL,
+        ].includes(this.LA(0).tokenType)
+      ) &&
+      // A POU named INTERNAL that begins with `ACTION A:`
+      !(next === tokens.ACTION && this.LA(4).tokenType === tokens.Colon)
+    );
+  }
+
+  /** `S=` or `R=` at lookahead `k`, two tokens. */
+  private isSetOrResetAt(k: number): boolean {
+    return (
+      /^[SR]$/i.test(this.LA(k).image) &&
+      this.LA(k + 1).tokenType === tokens.Equal
+    );
+  }
+
+  /** An access specifier after GET or SET; a statement may use the name INTERNAL. */
+  private isAccessorSpecifierAhead(): boolean {
+    if (isAccessSpecifier(this.LA(1).tokenType)) return true;
+    if (!this.isWord(this.LA(1), "INTERNAL") || this.isSetOrResetAt(2)) {
+      return false;
+    }
+    const next = this.LA(2).tokenType;
+    return ![
+      tokens.Assign,
+      tokens.RefAssign,
+      tokens.AssignAttempt,
+      tokens.Dot,
+      tokens.LBracket,
+      tokens.LParen,
+      tokens.Caret,
+      tokens.Colon,
+    ].includes(next);
+  }
+
   /** `INTERNAL` before a method or property name is a visibility modifier. */
   private isInternalVisibilityAhead(): boolean {
     const previous = this.LA(0).tokenType;
@@ -2272,8 +2379,9 @@ export class STParser extends CstParser {
   private isStructInitializerAhead(): boolean {
     return (
       this.LA(1).tokenType === tokens.LParen &&
-      this.isIdentifierOrKeywordToken(this.LA(2).tokenType) &&
-      this.LA(3).tokenType === tokens.Assign
+      (this.LA(2).tokenType === tokens.RParen ||
+        (this.isIdentifierOrKeywordToken(this.LA(2).tokenType) &&
+          this.LA(3).tokenType === tokens.Assign))
     );
   }
 

@@ -271,6 +271,10 @@ export interface LibraryPropertyEntry {
   /** Declared visibility when not PUBLIC. Optional, no format bump: absent
    *  (an older archive, or a PUBLIC property) reads as PUBLIC. */
   visibility?: "PRIVATE" | "PROTECTED";
+  /** GET's own access, when it is declared with one; it replaces `visibility`. */
+  getVisibility?: "PUBLIC" | "PRIVATE" | "PROTECTED";
+  /** SET's own access, as `getVisibility`. */
+  setVisibility?: "PUBLIC" | "PRIVATE" | "PROTECTED";
   /** Declared FINAL. Absent in older archives. */
   isFinal?: true;
   /** Declared ABSTRACT. Absent in older archives. */

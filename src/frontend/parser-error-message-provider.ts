@@ -142,6 +142,7 @@ const RULE_DESCRIPTIONS: Record<string, string> = {
   interfaceMethodDeclaration: "parsing an interface method signature",
   propertyGetter: "parsing a property GET accessor",
   propertySetter: "parsing a property SET accessor",
+  pouAccessSpecifier: "parsing an access specifier",
 };
 
 /**
@@ -350,7 +351,7 @@ export function suggestionForParseError(
       before !== undefined && DECLARING_KEYWORDS.has(before)
         ? `the name declared by ${before}`
         : "a name";
-    return `${keywordAsName(tokenName, use)} An access specifier is not supported here.`;
+    return keywordAsName(tokenName, use);
   }
   // `VAR Public : INT;`, `METHOD Public : INT`: read as the access specifier
   if (

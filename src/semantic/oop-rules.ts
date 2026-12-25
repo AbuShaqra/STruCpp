@@ -15,6 +15,7 @@ import type {
   RepeatStatement,
   Statement,
 } from "../frontend/ast.js";
+import { accessorAccess, accessorAccessText } from "./accessor-access.js";
 import { walkAST } from "../ast-utils.js";
 import { STATE_VARIABLE } from "../il/il-to-st.js";
 import type { SourceSpan } from "../types.js";
@@ -165,7 +166,10 @@ export function overrideAccessProblems(
       break;
     }
   }
-  return pairs.flatMap(({ own, base, from }) => {
+  const accessors = fb.properties.flatMap((own) =>
+    accessorOverrideProblems(fb, own, bases),
+  );
+  const members = pairs.flatMap(({ own, base, from }) => {
     if (own.isOverride !== true) return [];
     const what = `${kindOf(own)} '${own.name}' of FUNCTION_BLOCK '${fb.name}'`;
     if (base.visibility === "PRIVATE") {
@@ -180,6 +184,57 @@ export function overrideAccessProblems(
     const why = own.kind === "MethodDeclaration" ? unspecifiedAccess(own) : "";
     const message = `${what} is ${accessText(own)}${why}, the one of '${from}' it overrides is ${accessText(base)}: give both the same access specifier`;
     return [(iec3 ? error : warning)(message, own.sourceSpan)];
+  });
+  return [...accessors, ...members];
+}
+
+/** A GET or SET keeps the access of the one it replaces, and a PRIVATE one is not replaced. */
+function accessorOverrideProblems(
+  fb: FunctionBlockDeclaration,
+  own: PropertyDeclaration,
+  bases: readonly FunctionBlockDeclaration[],
+): OopProblem[] {
+  return (["getter", "setter"] as const).flatMap((accessor) => {
+    if (own[accessor] === undefined) return [];
+    const from = bases.find((b) =>
+      b.properties.some(
+        (p) =>
+          p.name.toUpperCase() === own.name.toUpperCase() &&
+          p[accessor] !== undefined,
+      ),
+    );
+    const base = from?.properties.find(
+      (p) =>
+        p.name.toUpperCase() === own.name.toUpperCase() &&
+        p[accessor] !== undefined,
+    );
+    if (from === undefined || base === undefined) return [];
+    const specifier = accessor === "getter" ? "getterAccess" : "setterAccess";
+    // Without a specifier of either accessor the PROPERTY's rules apply
+    if (own[specifier] === undefined && base[specifier] === undefined) {
+      return [];
+    }
+    const ownText = accessorAccessText(accessorAccess(own, accessor));
+    const baseText = accessorAccessText(accessorAccess(base, accessor));
+    const name = accessor === "getter" ? "GET" : "SET";
+    const what = `${name} of property '${own.name}' of FUNCTION_BLOCK '${fb.name}'`;
+    const at = own[specifier]?.span ?? own.sourceSpan;
+    if (baseText === "PRIVATE") {
+      return [
+        error(
+          `${what} cannot override the one of '${from.name}', which is PRIVATE to it`,
+          at,
+        ),
+      ];
+    }
+    return ownText === baseText
+      ? []
+      : [
+          error(
+            `${what} is ${ownText}, the one of '${from.name}' it overrides is ${baseText}: give both the same access specifier`,
+            at,
+          ),
+        ];
   });
 }
 

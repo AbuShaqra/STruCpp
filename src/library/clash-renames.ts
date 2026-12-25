@@ -195,7 +195,7 @@ export function declaredSpelling(archive: StlibArchive, upper: string): string {
   const sources = codeOf(archive);
   const name = upper.replace(/[^A-Za-z0-9_]/g, "");
   const pou = new RegExp(
-    `\\b(?:FUNCTION_BLOCK(?:\\s+(?:ABSTRACT|FINAL|PUBLIC|INTERNAL))*|FUNCTION|TYPE|INTERFACE)\\s+(${name})\\b`,
+    `\\b(?:FUNCTION_BLOCK|FUNCTION|TYPE|INTERFACE)\\s+(?:(?:ABSTRACT|FINAL|PUBLIC|PRIVATE|PROTECTED|INTERNAL)\\s+)*(${name})\\b`,
     "i",
   ).exec(sources)?.[1];
   if (pou !== undefined) return pou;
