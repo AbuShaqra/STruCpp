@@ -78,6 +78,7 @@ const EXPECTED_FEATURES = [
   "persistent_variables",
   "plain_en_eno",
   "platform_types",
+  "pointer_time_conversions",
   "pointer_to",
   "postfix_enum_base",
   "pou_header_semicolon",

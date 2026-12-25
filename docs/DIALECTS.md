@@ -213,6 +213,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `no_ltime_timer_presets`        | no `LTIME` preset `PT` of a `TIME` timer: `ton1(PT := LTIME#1s)`, which IEC 61131-3 allows (Table 46), is refused, as TwinCAT does; `LTP`, `LTON` and `LTOF` take one ([below](#ltime-presets))                                                                                                                                                                                                                                               |
 | `required_function_inputs`      | every input without an initial value is given in the call of a `FUNCTION`: `F(a := 1)` without `b`, which IEC 61131-3 allows (6.6.1.4: `b` has its initial value), is refused, as TwinCAT does ([below](#inputs-left-out-of-a-call)) (default set)                                                                                                                                                                                            |
 | `constant_bit_access`           | a bit selected by the name of a constant: `w.K` with `K : INT := 3` is `w.3`; IEC 61131-3 takes an integer literal only (Table 17) (default set)                                                                                                                                                                                                                                                                                              |
+| `pointer_time_conversions`      | `TO_TIME(p)`, `TO_LTIME(p)`, `TO_DT(p)` and the other conversions to a duration or a date convert the address a POINTER TO holds, with a warning; without it they are refused                                                                                                                                                                                                                                                                 |
 
 ### Query operators
 
@@ -650,6 +651,7 @@ When a feature is off the compile fails with an error at the construct's own lin
 | `INT (A := 16#FFFF)`, an enumeration value past its written base type | `enum_bit_patterns` | `The value 65535 of 'A' in enumeration 'E' is outside INT` (at the value); the note names the feature where the bits of the type can hold the value |
 | `TASK t(INTERVAL := T#10ms);` | `task_without_priority` | `TASK without PRIORITY needs the feature task_without_priority; add PRIORITY := n, 0 for the highest` (at the TASK); the three properties may be written in any order |
 | `w.K` with a constant `K` | `constant_bit_access` | `A bit selected by the constant 'K' needs the feature constant_bit_access; write the number of the bit` |
+| `TO_DT(p)` of a `POINTER TO` | `pointer_time_conversions` | `'TO_DT' cannot convert an address, got POINTER TO BYTE: write '^' after the pointer to convert what it points to` |
 | `ARRAY[0..E1#B + 1]`, `V1 := E1#B + 1` (an operator on an enumeration in a constant) | `enum_integer_ops` | `'+' on the enumeration value 'E1#B' in a constant needs the feature enum_integer_ops`; an enumeration's own values may define its others, `White := Red OR Blue` |
 | `x := fb.M()` of a METHOD without a result | `void_call_results` | `METHOD 'M' returns no value: call it as a statement`; with the feature `x` gets its first `VAR_OUTPUT`, and one without any is refused with the same message, as are an ACTION and a FUNCTION without a result |
 | `fb.Action(x := 1)` | `action_arguments` | the ACTION argument refusal without the feature |
@@ -1214,6 +1216,12 @@ refused by the feature no_ltime_timer_presets; use an LTON, which takes an LTIME
 same for an assigned preset (`ton1.PT := x`), an initial value (`ton1 : TON := (PT := LTIME#1s)`), IL and test files, for an alias of a
 timer, a block derived from one, and `TP_TIME`, `TON_TIME` and `TOF_TIME`. The TwinCAT set has the feature; the default set and `iec-3`
 take the preset and check that a `TIME` can hold it.
+
+### Pointers converted to a time or a date
+
+`TO_DT(p)`, `TO_LTIME(p)` and the other conversions to a duration or a date refuse a `POINTER TO`: mostly the `^` was forgotten.
+TwinCAT accepts them and converts the address; its profile has the feature `pointer_time_conversions`, which does the same as
+`TO_DT(TO_LWORD(p))`, with a warning. A `REF_TO` is refused in every set.
 
 ### Inputs left out of a call
 

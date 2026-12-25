@@ -133,6 +133,7 @@ const EXPECTED_FEATURE_IDS = [
   "no_ltime_timer_presets",
   "required_function_inputs",
   "constant_bit_access",
+  "pointer_time_conversions",
 ];
 
 const DEFAULT_FEATURE_IDS = [
