@@ -10664,7 +10664,7 @@ export class TypeChecker {
         }
         if (step.kind === "dereference" && outer === undefined) {
           // `^` dereferences the pointer an alias names
-          if (implicit && this.pointerAliasTarget(type.name) !== undefined) {
+          if (implicit && this.namesAddress({ name: type.name })) {
             continue;
           }
           if (implicit) {
@@ -10828,7 +10828,7 @@ export class TypeChecker {
       (type.referenceChain?.length ?? 1) !== 1 ||
       type.arrayDimensions !== undefined ||
       // A REFERENCE TO a pointer alias: `^` dereferences the pointer it reaches.
-      this.pointerAliasTarget(type.name) !== undefined
+      this.namesAddress({ name: type.name })
     ) {
       return;
     }
@@ -13109,11 +13109,11 @@ export class TypeChecker {
     if (pointerReadTarget(declared, e) === undefined) {
       // `f.Q^.p` through a PROPERTY Q
       const read = this.accessedType(e, scope, this.memberOrPropertyLookup);
-      const level =
-        read?.referenceKind === "reference_to"
-          ? read.referenceChain?.[1]
-          : read?.referenceKind;
-      if (level !== "pointer_to") return false;
+      if (read === undefined) return false;
+      const value = this.expandAccessAlias(
+        read.referenceKind === "reference_to" ? dereferenced(read) : read,
+      );
+      if (value.referenceKind !== "pointer_to") return false;
       e.pointerTerm = true;
     }
     this.pointerAddressReads.add(e);
@@ -17808,6 +17808,10 @@ export class TypeChecker {
       if (current === undefined) return undefined;
       current = this.expandAccessAlias(this.bitAliasTarget(current));
       if (step.kind === "dereference") {
+        // `r^` of a REFERENCE TO a pointer: the pointer it refers to
+        if (current.referenceKind === "reference_to") {
+          current = this.expandAccessAlias(dereferenced(current));
+        }
         const outer = current.referenceChain?.[0] ?? current.referenceKind;
         if (outer !== "pointer_to" && outer !== "ref_to") return undefined;
         current = dereferenced(current);
