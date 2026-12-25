@@ -18792,8 +18792,10 @@ export class TypeChecker {
                 : undefined) ?? firstArgType;
           }
         } else if (desc && (nameUpper === "SEL" || nameUpper === "MUX")) {
+          const inputs = selectedInputs(userArgs);
           returnType =
-            this.selectedInputsType(selectedInputs(userArgs), scope) ??
+            this.signedSelectionType(inputs) ??
+            this.selectedInputsType(inputs, scope) ??
             returnType;
         } else if (desc && nameUpper === "LIMIT") {
           returnType =
@@ -18872,10 +18874,10 @@ export class TypeChecker {
         }
         // SEL / MUX: the type of the inputs selected from
         if (nameUpper === "SEL" || nameUpper === "MUX") {
-          const selected = this.selectedInputsType(
-            selectedInputs(stripEnEno(expr.arguments)),
-            scope,
-          );
+          const inputs = selectedInputs(stripEnEno(expr.arguments));
+          const selected =
+            this.signedSelectionType(inputs) ??
+            this.selectedInputsType(inputs, scope);
           if (selected) {
             expr.resolvedType = selected;
             return selected;
@@ -50070,12 +50072,13 @@ export class TypeChecker {
     const upper = expr.functionName.toUpperCase();
     const args = this.selectedValues(expr);
     if (args === undefined) return;
-    if (upper === "SEL" || upper === "MUX") {
-      for (const e of args) delete e.selectAs;
-    }
+    const selects = upper === "SEL" || upper === "MUX";
+    if (selects) this.markSelectionType(args);
     if (args.some((e) => e.selectAs !== undefined)) return;
     this.signBesideSigned(args);
-    const computed = args.find((e) => signedComputeType(e) !== undefined);
+    const computed =
+      args.find((e) => signedComputeType(e) !== undefined) ??
+      (selects ? this.signedBesideUnsigned(args) : undefined);
     if (computed === undefined) return;
     if (upper === "MOVE") {
       expr.signedAs = signedComputeType(computed)!;
@@ -50120,6 +50123,25 @@ export class TypeChecker {
     expr.signedAs = type;
   }
 
+  /** The first of `args` that may be negative, where C++ would take all as unsigned. */
+  private signedBesideUnsigned(
+    args: readonly Expression[],
+  ): Expression | undefined {
+    const bits = (e: Expression, of: Record<string, number>): number =>
+      this.untypedInteger(e) || e.resolvedType === undefined
+        ? 0
+        : (of[this.integerOrBitBase(e.resolvedType) ?? ""] ?? 0);
+    const unsigned = Math.max(...args.map((e) => bits(e, UNSIGNED_BITS)));
+    if (unsigned < 32) return undefined;
+    return args.find((e) => {
+      if (this.untypedInteger(e)) {
+        return (this.constantIntegerValue(e) ?? 0n) < 0n;
+      }
+      const signed = bits(e, SIGNED_BITS);
+      return signed > 0 && signed <= unsigned;
+    });
+  }
+
   private warnComputedSelection(
     expr: FunctionCallExpression,
     unsigned: string,
@@ -50129,7 +50151,7 @@ export class TypeChecker {
     this.mixedSignCompareReported.add(expr);
     const at = computed.sourceSpan;
     this.addWarning(
-      `${expr.functionName.toUpperCase()} takes a computed value that may be negative as ${unsigned}, where it counts as a large number; convert one of them`,
+      `${expr.functionName.toUpperCase()} takes a value that may be negative as ${unsigned}, where it counts as a large number; convert one of them`,
       at.startLine,
       at.startCol,
       at.file,

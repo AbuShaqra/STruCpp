@@ -3170,8 +3170,8 @@ class BoundResolver {
   }
 
   /**
-   * `-` of `value`, which `operand` has: an unsigned integer or bit string of
-   * 32 or 64 bits stays unsigned, or is signed in its width with signed_negation.
+   * `-` of `value`, which `operand` has, as a statement computes it: by value
+   * for 32 bits, unsigned for 64; signed in its width with signed_negation.
    */
   private negated(operand: Expression, value: bigint): bigint {
     const type = this.operandType(operand);
@@ -3184,7 +3184,9 @@ class BoundResolver {
     if (bits === undefined) return -value;
     return this.signs.signedNegation === true
       ? BigInt.asIntN(bits, -value)
-      : BigInt.asUintN(bits, -value);
+      : bits === 32
+        ? -value
+        : BigInt.asUintN(bits, -value);
   }
 
   /** The declared types the `-` and NOT of constants, enumeration values and subrange bounds are stored in. */

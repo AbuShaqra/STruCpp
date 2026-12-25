@@ -254,9 +254,7 @@ TYPE E : DINT (A1 := NOT K, B1); F : LINT (A2 := -U, B2); G : INT (A3 := NOT K);
       expect(run(source, names, TC3)).toBe(
         "65534 65534 -5 -5 -2 1 -7 -5 -2 -2",
       );
-      expect(run(source, names, DEFAULT)).toBe(
-        "-2 -2 -5 4294967291 -2 1 4294967289 -5 -2 -2",
-      );
+      expect(run(source, names, DEFAULT)).toBe("-2 -2 -5 -5 -2 1 -7 -5 -2 -2");
     },
     60_000,
   );
@@ -273,12 +271,14 @@ TYPE E : DINT (A1 := NOT K, B1); F : LINT (A2 := -U, B2); G : INT (A3 := NOT K);
     60_000,
   );
 
-  it("takes -U of a UDINT as a bound with signed_negation only", () => {
+  it("takes -U of a UDINT as a bound by value", () => {
     const bounds = `${CONSTANTS}${main("x : ARRAY[-U..2] OF INT;", "")}`;
     expect(errorsOf(bounds, TC3)).toEqual([]);
-    expect(errorsOf(bounds, DEFAULT)).toEqual([
-      "The upper bound 2 of an ARRAY dimension is below its lower bound 4294967291",
-    ]);
+    expect(errorsOf(bounds, DEFAULT)).toEqual([]);
+    // 64 bits stay unsigned, as in a statement
+    expect(errorsOf(bounds.replace("U : UDINT", "U : ULINT"), DEFAULT)).toEqual(
+      [expect.stringContaining("bound 18446744073709551611 is not supported")],
+    );
   });
 
   it("keeps - of an untyped or signed constant", () => {

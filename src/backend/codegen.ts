@@ -17109,6 +17109,11 @@ export class CodeGenerator {
       varName !== `${this.currentFunctionName}_result` &&
       (this.programExternals.has(variable.name.toUpperCase()) ||
         this.isLockedLocalReferenceStore(variable));
+    const realStep =
+      stmt.step !== undefined &&
+      /^L?REAL$/i.test(
+        this.elementaryAliasBase(this.inferExprType(stmt.step) ?? "") ?? "",
+      );
     const advance = (by: string): string => {
       if (enumBase !== undefined) {
         const next = this.enumCasts(
@@ -17136,7 +17141,11 @@ export class CodeGenerator {
         stepVal !== undefined
           ? Math.sign(stepVal)
           : this.literalIntSign(stmt.step);
-      if (stepSign === undefined && this.isSignedInteger(stmt.step)) {
+      if (stepSign === undefined && realStep) {
+        this.emit(
+          `${indent}for (${begin}; (${stepExpr}) >= 0 ? ${reaches("<=")} : ${reaches(">=")}; ${advance(stepExpr)}) {`,
+        );
+      } else if (stepSign === undefined && this.isSignedInteger(stmt.step)) {
         // The sign is known at run time only
         this.emit(
           `${indent}for (${begin}; static_cast<LINT_t>(${stepExpr}) >= 0 ? ${reaches("<=")} : ${reaches(">=")}; ${advance(stepExpr)}) {`,
