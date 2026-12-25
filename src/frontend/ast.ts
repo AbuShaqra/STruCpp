@@ -1612,6 +1612,8 @@ export interface VariableExpression extends TypedNode {
    * Also set on a library's global written `NS.name`.
    */
   libraryGlobal?: true;
+  /** A bare name in a group that a value of an enumeration and another library's global have. */
+  besideGlobal?: true;
   /** Set when written as `NS.name` with a library namespace, which was removed: that library's name. */
   libraryQualified?: string;
   /**

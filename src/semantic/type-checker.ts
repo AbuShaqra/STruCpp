@@ -29169,6 +29169,18 @@ export class TypeChecker {
     ) {
       return;
     }
+    if (value.besideGlobal === true) {
+      const upper = value.name.toUpperCase();
+      const base = this.aliasBase(typeName);
+      const type = this.symbolTables.lookupType(base)?.resolvedType;
+      if (
+        type?.typeKind === "enum" &&
+        (type as EnumType).values.some((v) => v.toUpperCase() === upper)
+      ) {
+        value.enumType = base;
+      }
+      return;
+    }
     const global = this.libraryGlobalShape(value.name);
     if (global === undefined) return;
     if (
@@ -29364,7 +29376,8 @@ export class TypeChecker {
       this.isBareName(e) &&
       e.typedLiteral !== true &&
       e.namesType !== true &&
-      this.isLibraryValueName(e.name.toUpperCase()) &&
+      (e.besideGlobal === true ||
+        this.isLibraryValueName(e.name.toUpperCase())) &&
       !this.isSourceVariable(e.name, scope) &&
       this.enumOwning(e.name) !== undefined
     );
@@ -29423,7 +29436,9 @@ export class TypeChecker {
     const settle = (operand: Expression | undefined): void => {
       if (operand === undefined) return;
       const e = unparenthesized(operand);
-      if (this.isEnumGlobalName(e, within)) e.libraryGlobal = true;
+      if (this.isEnumGlobalName(e, within) && e.besideGlobal !== true) {
+        e.libraryGlobal = true;
+      }
     };
     switch (node.kind) {
       case "AssignmentStatement":

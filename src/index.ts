@@ -30,6 +30,7 @@ import {
 } from "./semantic/ambiguous-library-names.js";
 import type { InternalAccess } from "./semantic/group-internal.js";
 import {
+  globalsBehindOwnValues,
   hiddenInternalNames,
   hiddenSiblingNames,
   internalLibraryNameUses,
@@ -986,6 +987,14 @@ function shakeLibraryChunks(
               referencedNames.add(upper);
             }
           }
+        }
+        break;
+      }
+      case "VarBlock": {
+        const block = node as VarBlock;
+        if (block.blockType !== "VAR_EXTERNAL") break;
+        for (const name of block.declarations.flatMap((d) => d.names)) {
+          variableNames.add(name.toUpperCase());
         }
         break;
       }
@@ -3266,9 +3275,29 @@ function runPipeline(
       );
     }
     markImplicitParameters(ast, implicitPragmas);
-    const separated =
-      hasFeature(dialect.features, FEATURES.named_global_lists) &&
-      separateEnumNames(ast);
+    const ownerOfGroup =
+      mergedOptions.libraryGroup === undefined
+        ? undefined
+        : groupOwnerOf(mergedOptions.libraryGroup);
+    const groupGlobals = ast.globalVarBlocks;
+    const separated = hasFeature(dialect.features, FEATURES.named_global_lists)
+      ? separateEnumNames(ast)
+      : ownerOfGroup !== undefined &&
+        // Two libraries' names, each in a scope of its own
+        separateEnumNames(
+          ast,
+          (l, t, name) =>
+            ownerOfGroup(l) !== ownerOfGroup(t) &&
+            // One two libraries declare needs their namespaces
+            (hasFeature(dialect.features, FEATURES.library_namespaces) ||
+              groupGlobals.every(
+                (b) =>
+                  ownerOfGroup(b) === ownerOfGroup(l) ||
+                  b.declarations.every((d) =>
+                    d.names.every((n) => n.toUpperCase() !== name),
+                  ),
+              )),
+        );
     if (qualifiedOnlyEnabled || separated) {
       for (const d of renameQualifiedOnlyGlobals(
         ast,
@@ -3372,12 +3401,22 @@ function runPipeline(
     }
     // The bare name of an INTERNAL declaration means an open one of the name
     const loadedLibraries = mergedOptions.libraries ?? [];
+    const compiledUnit = ast;
     const hideInternalNames = (group?: GroupLibraries): void => {
       const hidden = hiddenInternalNames(
         loadedLibraries,
         group,
         group === undefined ? libraryReexports : [],
       );
+      if (group !== undefined || mergedOptions.libraryName !== undefined) {
+        for (const [library, names] of globalsBehindOwnValues(
+          compiledUnit,
+          loadedLibraries,
+          group,
+        )) {
+          for (const name of names) addClashRename(hidden, library, name);
+        }
+      }
       if (hidden.size === 0) return;
       const renamed = renameClashingDeclarations(loadedLibraries, hidden);
       if (renamed.errors.length > 0) return;
@@ -3831,6 +3870,7 @@ function runPipeline(
           groupSharedPlan?.byLibrary
             .get(library.toUpperCase())
             ?.get(name.toUpperCase())?.types?.emittedName ?? name,
+        internalRenames,
       );
     }
     // A refused `NS.N` bound is not reported again as no constant

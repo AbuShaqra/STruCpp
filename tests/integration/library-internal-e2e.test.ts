@@ -684,6 +684,128 @@ ${name} := arr[1] * 1000 + st.f * 10 + tmr.q + tmr.M(k := 3) * 10 + UPPER_BOUND(
         "1 4",
       ],
       [
+        "a global named by its library's namespace",
+        [
+          "TYPE INTERNAL E_A : (red := 1) INT; END_TYPE " +
+            F("F_LA", "F_LA := red;"),
+          "VAR_GLOBAL red : INT := 10; END_VAR " + F("F_LB", "F_LB := red;"),
+          F("F_LC", "LB.red := LB.red + 1; F_LC := LB.red;"),
+        ],
+        "1 11",
+      ],
+      [
+        "a VAR_EXTERNAL of such a global",
+        [
+          "TYPE INTERNAL E_A : (red := 1) INT; END_TYPE " +
+            F("F_LA", "F_LA := red;"),
+          "VAR_GLOBAL red : INT := 10; END_VAR " + F("F_LB", "F_LB := red;"),
+          "FUNCTION_BLOCK FB_C VAR_EXTERNAL red : INT; END_VAR VAR_OUTPUT q : INT; END_VAR red := red + 2; q := red; END_FUNCTION_BLOCK " +
+            F("F_LC", "VAR x : FB_C; END_VAR x(); F_LC := x.q;"),
+        ],
+        "1 12",
+      ],
+      [
+        "its own value named like a global of another library",
+        [
+          F("F_LA", "F_LA := red;") + " VAR_GLOBAL red : INT := 10; END_VAR",
+          F("F_LB", "F_LB := 0;"),
+          "TYPE INTERNAL E_A : (red := 1) INT; END_TYPE " +
+            F(
+              "F_LC",
+              "VAR e : E_A := red; END_VAR F_LC := red * 10 + e; IF e = red THEN F_LC := F_LC + 100; END_IF",
+            ),
+        ],
+        "10 111",
+      ],
+      [
+        "its own value in a label, a default, a list and a STRUCT value, beside a loaded global",
+        [
+          F("F_LA", "F_LA := red;") + " VAR_GLOBAL red : INT := 100; END_VAR",
+          F("F_LB", "F_LB := 0;"),
+          "TYPE E_C : (red := 3, blue := 4) INT; END_TYPE TYPE T_C : STRUCT x : INT := red; END_STRUCT; END_TYPE " +
+            F(
+              "F_LC",
+              "VAR t : T_C; a : ARRAY[0..1] OF INT := [red, 5]; u : T_C := (x := blue); END_VAR CASE t.x OF red: F_LC := t.x * 100 + a[0] * 10 + u.x; END_CASE",
+            ),
+        ],
+        "100 334",
+      ],
+      [
+        "a loaded constant by its library in a bound and a length, beside its own value",
+        [
+          F("F_LA", "F_LA := cst;") +
+            " VAR_GLOBAL CONSTANT cst : INT := 5; END_VAR",
+          F("F_LB", "F_LB := 0;"),
+          "TYPE INTERNAL E_C : (cst := 9, zz := 3) INT; END_TYPE " +
+            F(
+              "F_LC",
+              "VAR b : ARRAY[0..LA.cst] OF INT; s : STRING(LA.cst); c : ARRAY[0..E_C.cst] OF INT; END_VAR F_LC := UPPER_BOUND(b, 1) * 100 + UDINT_TO_INT(SIZEOF(s)) * 10 + UPPER_BOUND(c, 1);",
+            ),
+        ],
+        "5 569",
+      ],
+      [
+        "a loaded global by its list, beside its own value",
+        [
+          F("F_LA", "F_LA := red;") + " VAR_GLOBAL red : INT := 10; END_VAR",
+          F("F_LB", "F_LB := 0;"),
+          "TYPE E_C : (red := 3, blue := 4) INT; END_TYPE " +
+            F("F_LC", "F_LC := E_C#red + LA.red + LA.LA.red;"),
+        ],
+        "10 23",
+      ],
+      [
+        "its own value beside a VAR_EXTERNAL of a block and one derived from it",
+        [
+          F("F_LA", "F_LA := 1;") + " VAR_GLOBAL red : INT := 100; END_VAR",
+          F("F_LB", "F_LB := 0;"),
+          "TYPE E_C : (red := 3, blue := 4) INT; END_TYPE FUNCTION_BLOCK FB_X VAR_EXTERNAL red : INT; END_VAR VAR_OUTPUT q : INT; END_VAR red := red + 1; q := red; END_FUNCTION_BLOCK " +
+            "FUNCTION_BLOCK FB_Y EXTENDS FB_X METHOD PUBLIC N : INT N := red; END_METHOD END_FUNCTION_BLOCK " +
+            F(
+              "F_LC",
+              "VAR y : FB_Y; x : FB_X; END_VAR x(); F_LC := red * 1000 + y.N();",
+            ),
+        ],
+        "1 3101",
+      ],
+      [
+        "a VAR_EXTERNAL beside an open enumeration's value",
+        [
+          "TYPE E_A : (red, blue); END_TYPE " + F("F_LA", "F_LA := 5;"),
+          "VAR_GLOBAL red : INT := 10; END_VAR " + F("F_LB", "F_LB := 0;"),
+          F(
+            "F_LC",
+            "VAR_EXTERNAL red : INT; END_VAR red := red + 1; F_LC := red;",
+          ),
+        ],
+        "5 11",
+      ],
+      [
+        "an open enumeration's value where one is expected, beside a global",
+        [
+          "TYPE E_A : (red, blue); END_TYPE " + F("F_LA", "F_LA := 5;"),
+          "VAR_GLOBAL red : INT := 10; END_VAR " + F("F_LB", "F_LB := red;"),
+          F(
+            "F_LC",
+            "VAR e : E_A := blue; END_VAR IF e <> red THEN F_LC := 3; END_IF",
+          ),
+        ],
+        "5 3",
+      ],
+      [
+        "an alias of an open enumeration in a bound",
+        [
+          ENUM + F("F_LA", "F_LA := red;"),
+          E_S_OPEN + "TYPE E_AL : E_S; END_TYPE " + F("F_LB", "F_LB := red;"),
+          ENUM +
+            F(
+              "F_LC",
+              "VAR b : ARRAY[0..E_AL.blue] OF INT; END_VAR F_LC := UPPER_BOUND(b, 1) * 10 + red;",
+            ),
+        ],
+        "1 201",
+      ],
+      [
         "a copy's value as a bound, an open enumeration of the name first",
         [
           E_S_OPEN + F("F_LA", "F_LA := red;"),
@@ -701,6 +823,95 @@ ${name} := arr[1] * 1000 + st.f * 10 + tmr.q + tmr.M(k := 3) * 10 + UPPER_BOUND(
       },
       120000,
     );
+
+    it.skipIf(!hasGpp)(
+      "keeps a global and an INTERNAL value apart without global lists",
+      () => {
+        const built = build(
+          [
+            "TYPE INTERNAL E_A : (red, blue); END_TYPE " +
+              F("F_LA", "F_LA := 1;"),
+            "VAR_GLOBAL red : INT := 10; END_VAR " + F("F_LB", "F_LB := red;"),
+            F("F_LC", "F_LC := red + 1;"),
+          ],
+          {},
+        );
+        expect(run(built)).toBe("1 11");
+      },
+      120000,
+    );
+
+    it("refuses to write its own value, not another library's global of the name", () => {
+      const { errors } = build(
+        [
+          F("F_LA", "F_LA := red;") + " VAR_GLOBAL red : INT := 100; END_VAR",
+          F("F_LB", "F_LB := 0;"),
+          "TYPE E_C : (red := 3, blue := 4) INT; END_TYPE " +
+            F("F_LC", "red := 5; F_LC := red;"),
+        ],
+        TWINCAT_PROFILE,
+      );
+      expect(errors.join()).toContain("cannot be assigned");
+    });
+
+    it("refuses a name a value and a global of two libraries share, without global lists", () => {
+      const { errors } = build(
+        [
+          "TYPE E_A : (red, blue); END_TYPE " + F("F_LA", "F_LA := 1;"),
+          "VAR_GLOBAL red : INT := 10; END_VAR " + F("F_LB", "F_LB := 0;"),
+          F("F_LC", "F_LC := red;"),
+        ],
+        {},
+      );
+      expect(errors.join()).toContain("is both a value of enumeration");
+    });
+
+    it("needs the namespaces for a global qualified by its library", () => {
+      const { errors } = build(
+        [
+          "TYPE INTERNAL E_A : (red, blue); END_TYPE " +
+            F("F_LA", "F_LA := 1;"),
+          "VAR_GLOBAL red : INT := 10; END_VAR " + F("F_LB", "F_LB := 0;"),
+          F("F_LC", "F_LC := LB.red;"),
+        ],
+        {},
+      );
+      expect(errors.join()).toContain("needs the feature");
+    });
+
+    it("takes no bound from an alias that two libraries declare apart", () => {
+      const E = (n: number): string =>
+        `TYPE E_S : (red := ${n}, blue := ${n * 2}) INT; END_TYPE TYPE E_AL : E_S; END_TYPE `;
+      const built = build(
+        [
+          E(1) + F("F_LA", "F_LA := 1;"),
+          E(10) + F("F_LB", "F_LB := 1;"),
+          F(
+            "F_LC",
+            "VAR b : ARRAY[0..E_AL.blue] OF INT; END_VAR F_LC := UPPER_BOUND(b, 1);",
+          ),
+        ],
+        TWINCAT_PROFILE,
+      );
+      if (built.errors.length > 0) {
+        expect(built.errors.join()).toContain("is not a constant");
+      } else if (hasGpp) expect(run(built)).toBe("1 2");
+    }, 120000);
+
+    it("warns of a variable named like a value of its own or an open enumeration only", () => {
+      const { warnings } = build(
+        [
+          "TYPE INTERNAL E_A : (red := 1) INT; END_TYPE " +
+            F("F_LA", "VAR red : INT; END_VAR F_LA := red;"),
+          F("F_LB", "VAR red : INT; END_VAR F_LB := red;"),
+          F("F_LC", "F_LC := 1;"),
+        ],
+        TWINCAT_PROFILE,
+      );
+      expect(
+        warnings.filter((w) => w.includes("names both the variable")).length,
+      ).toBe(1);
+    });
 
     it("still tells of one that no open declaration has", () => {
       expect(

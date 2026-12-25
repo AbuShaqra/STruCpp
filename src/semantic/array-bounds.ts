@@ -324,25 +324,43 @@ export function libraryEnumValueTable(
     }
     out.set(upper, value);
   };
-  /** Each enumeration's names: its own and those of its aliases. */
-  const namesOf = new Map<string, string[]>();
-  const aliased = new Map<string, string>();
-  for (const { manifest: m } of archives) {
+  /** What each library's names of enumerations and aliases stand for. */
+  const declared = archives.map(({ manifest: m }) => {
+    const byName = new Map<string, LibraryTypeEntry>();
     for (const t of m.types ?? []) {
-      if (t.kind === "alias" && typeof t.baseType === "string") {
-        aliased.set(t.name.toUpperCase(), t.baseType.toUpperCase());
+      if (t.kind !== "enum" && t.kind !== "alias") continue;
+      byName.set(t.name.toUpperCase(), t);
+      if (t.cppName !== undefined) byName.set(t.cppName.toUpperCase(), t);
+    }
+    return byName;
+  });
+  /** The enumerations `t` of the library `own` is an alias of: that library's own, else each of the name. */
+  const enumerationsOf = (
+    t: LibraryTypeEntry,
+    own: ReadonlyMap<string, LibraryTypeEntry>,
+    depth = 0,
+  ): LibraryTypeEntry[] => {
+    if (t.kind === "enum") return [t];
+    if (typeof t.baseType !== "string" || depth > 32) return [];
+    const base = t.baseType.toUpperCase();
+    return (own.has(base) ? [own] : declared).flatMap((names) => {
+      const entry = names.get(base);
+      return entry === undefined ? [] : enumerationsOf(entry, names, depth + 1);
+    });
+  };
+  const aliasesOf = new Map<LibraryTypeEntry, Set<string>>();
+  for (const names of declared) {
+    for (const [name, t] of names) {
+      if (t.kind !== "alias") continue;
+      for (const e of enumerationsOf(t, names)) {
+        aliasesOf.set(e, (aliasesOf.get(e) ?? new Set()).add(name));
       }
     }
-  }
-  for (const alias of aliased.keys()) {
-    let base = alias;
-    for (let i = 0; i < 32 && aliased.has(base); i++) base = aliased.get(base)!;
-    namesOf.set(base, [...(namesOf.get(base) ?? []), alias]);
   }
   for (const { manifest: m } of archives) {
     for (const t of m.types ?? []) {
       if (t.kind !== "enum" || !Array.isArray(t.members)) continue;
-      const names = [t.name, ...(namesOf.get(t.name.toUpperCase()) ?? [])];
+      const names = [t.name, ...(aliasesOf.get(t) ?? [])];
       // Lowered from `NS.E` it is named by its C++ name
       if (t.cppName !== undefined && t.cppName !== t.name) {
         names.push(t.cppName);
@@ -738,6 +756,30 @@ class BoundResolver {
         def: type.definition,
       });
     }
+    // `ALIAS.v` and `ALIAS#v`; a bare value is the enumeration's
+    for (const type of ast.types) {
+      let def = type.definition;
+      const seen = new Set<string>();
+      while (
+        def.kind === "TypeReference" &&
+        def.referenceKind === "none" &&
+        def.arrayDimensions === undefined &&
+        !seen.has(def.name.toUpperCase())
+      ) {
+        seen.add(def.name.toUpperCase());
+        const base = typeNamed(ast, def.name.toUpperCase());
+        if (base === undefined) break;
+        def = base.definition;
+      }
+      if (seen.size === 0 || def.kind !== "EnumDefinition") continue;
+      enums.push({
+        key: type.name.toUpperCase(),
+        name: type.name,
+        named: true,
+        qualifiedOnly: true,
+        def,
+      });
+    }
     let inlineCount = 0;
     walkAST(ast, (node) => {
       this.noteStoredTypes(node);
@@ -763,7 +805,10 @@ class BoundResolver {
         .map((n) => n.toUpperCase()),
     );
     for (const entry of enums) {
-      this.enumDefKey.set(entry.def, entry.key);
+      // An alias shares its enumeration's definition
+      if (!this.enumDefKey.has(entry.def)) {
+        this.enumDefKey.set(entry.def, entry.key);
+      }
       this.noteStoredTypes(entry.def);
       if (entry.named) this.enumNames.add(entry.key);
       if (!entry.named || entry.qualifiedOnly) continue;

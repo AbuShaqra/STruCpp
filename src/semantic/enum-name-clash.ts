@@ -285,6 +285,10 @@ export function enumNameClashes(
   programsOnly = false,
 ): EnumNameClash[] {
   const members = new Map<string, Enumerator[]>();
+  /** The libraries of a group whose INTERNAL enumeration each is of. */
+  const internalOf = new Map<Enumerator, string>();
+  /** The library whose declarations are scanned. */
+  let user: string | undefined;
   for (const td of ast.types) {
     if (
       td.definition.kind !== "EnumDefinition" ||
@@ -297,10 +301,17 @@ export function enumNameClashes(
       const key = m.name.toUpperCase();
       const list = members.get(key) ?? [];
       if (!list.some((e) => e.enumType.name === td.name)) {
-        list.push({
+        const enumerator: Enumerator = {
           enumType: { name: td.name, span: td.sourceSpan },
           member: { name: m.name, span: m.sourceSpan },
-        });
+        };
+        list.push(enumerator);
+        if (
+          td.access?.specifier === "INTERNAL" &&
+          td.libraryOwner !== undefined
+        ) {
+          internalOf.set(enumerator, td.libraryOwner);
+        }
       }
       members.set(key, list);
     }
@@ -308,7 +319,14 @@ export function enumNameClashes(
   /** The enumerators named `upper`: the sources', else a library's. */
   const enumeratorsOf = (upper: string): Enumerator[] => {
     const own = members.get(upper);
-    if (own !== undefined) return own;
+    if (own !== undefined) {
+      return own.filter((e) => {
+        const internal = internalOf.get(e);
+        return (
+          internal === undefined || user === undefined || internal === user
+        );
+      });
+    }
     const owner = library?.valueOwner(upper);
     return owner === undefined
       ? []
@@ -572,6 +590,7 @@ export function enumNameClashes(
   }
   if (programsOnly) return hits;
   for (const fb of ast.functionBlocks) {
+    user = fb.libraryOwner;
     const vars = pouWithMethods(fb, inheritedOf(fb));
     pouVariables.set(fb.name.toUpperCase(), vars);
     for (const prop of fb.properties) {
@@ -584,12 +603,15 @@ export function enumNameClashes(
     }
   }
   for (const func of ast.functions) {
+    user = func.libraryOwner;
     scan(variablesOf(func.varBlocks), func.varBlocks, [func.body]);
   }
   for (const action of ast.actions) {
+    user = action.libraryOwner;
     const vars = pouVariables.get(action.owner?.toUpperCase() ?? "");
     if (vars !== undefined) scan(vars, [], [action.body]);
   }
+  user = undefined;
   scan(new Map(), ast.globalVarBlocks, []);
   // A CONFIGURATION's globals: one's initial value can name another
   for (const config of ast.configurations) {
