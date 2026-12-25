@@ -1185,11 +1185,14 @@ export function registerLibrarySymbols(
                 ? { resultRefersTo: p.resultRefersTo }
                 : {}),
             },
-            visibility: p.visibility ?? ("PUBLIC" as const),
+            visibility:
+              p.internal === true ? "PUBLIC" : (p.visibility ?? "PUBLIC"),
+            ...(p.internal === true ? { internal: true as const } : {}),
             ...(p.getVisibility !== undefined
               ? {
                   getterAccess: {
-                    specifier: p.getVisibility,
+                    specifier:
+                      p.getInternal === true ? "INTERNAL" : p.getVisibility,
                     span: createDefaultSourceSpan(),
                   },
                 }
@@ -1197,7 +1200,8 @@ export function registerLibrarySymbols(
             ...(p.setVisibility !== undefined
               ? {
                   setterAccess: {
-                    specifier: p.setVisibility,
+                    specifier:
+                      p.setInternal === true ? "INTERNAL" : p.setVisibility,
                     span: createDefaultSourceSpan(),
                   },
                 }

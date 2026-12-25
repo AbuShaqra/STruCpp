@@ -17,7 +17,12 @@ import {
   typeNamed,
   declarationNamed,
 } from "../frontend/declaration-index.js";
-import { internalToOtherLibrary } from "./group-internal.js";
+import {
+  firstTold,
+  internalOverrides,
+  internalToOtherLibrary,
+  type InternalAccess,
+} from "./group-internal.js";
 import {
   convertibleInSignature,
   matchedParameters,
@@ -297,6 +302,7 @@ import {
   restoreDeclaredPlatformTypes,
 } from "./platform-types.js";
 import { testFileAmbiguousNameWarnings } from "./ambiguous-library-names.js";
+import { testFileInternalNameUses } from "./internal-library-names.js";
 import { implicitParameterHint } from "./implicit-parameters.js";
 import {
   bankKey,
@@ -939,6 +945,8 @@ export class SemanticAnalyzer {
   constructor(
     private readonly options: {
       strict?: boolean;
+      /** Who compiles, for the INTERNAL members of libraries. */
+      internalAccess?: InternalAccess;
       features?: ReadonlySet<string>;
       dialect?: ResolvedDialect;
       /** The source texts by file: a warning spells a name as written there. */
@@ -992,6 +1000,10 @@ export class SemanticAnalyzer {
       );
       this.typeChecker.profileSelected = this.profileSelected();
     }
+    this.symbolTables.internalAccess = {
+      librariesWarn: false,
+      ...this.options.internalAccess,
+    };
 
     rewriteAmbiguousRefCalls(ast, existingSymbolTables);
     if (this.iec3Rules) {
@@ -2799,6 +2811,7 @@ export class SemanticAnalyzer {
    * (with its bases) declares: same type, and every accessor it declares.
    */
   private validateImplementedProperties(
+    ast: CompilationUnit,
     fb: FunctionBlockDeclaration,
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
     ifaceDecls: Map<string, InterfaceDeclaration>,
@@ -2891,6 +2904,12 @@ export class SemanticAnalyzer {
                 why: `its ${name} of property '${by.name}' is ${accessorAccessText(access)}`,
                 by,
               };
+            }
+            if (
+              own === undefined &&
+              this.inheritedInternal(ast, fb, fbMap, by) === "error"
+            ) {
+              return { why: `its property '${by.name}' is INTERNAL`, by };
             }
             if (own === undefined && by.visibility !== "PUBLIC") {
               return {
@@ -7001,6 +7020,12 @@ export class SemanticAnalyzer {
       this.checkPropertyModifiers(fb, fbMap);
       this.checkAbstractMembersProvided(fb, fbMap);
       const bases = this.baseBlocks(fb, fbMap);
+      const internal = internalOverrides(
+        ast,
+        fb,
+        bases,
+        this.symbolTables.internalAccess,
+      );
       this.reportOopProblems([
         ...baseBodyCallProblems(fb),
         ...interfaceAccessProblems(fb, ifaceDecls),
@@ -7016,7 +7041,13 @@ export class SemanticAnalyzer {
         ),
         ...inheritedMemberClashes(fb, bases),
         ...(this.iec3Rules ? missingOverrideProblems(fb, bases) : []),
-        ...overrideAccessProblems(fb, bases, this.iec3Rules),
+        ...overrideAccessProblems(
+          fb,
+          bases,
+          this.iec3Rules,
+          new Set(internal.map((o) => o.own)),
+        ),
+        ...internal,
       ]);
 
       // ABSTRACT method in non-abstract FB is an error
@@ -7129,7 +7160,7 @@ export class SemanticAnalyzer {
         }
       }
 
-      this.validateImplementedProperties(fb, fbMap, ifaceDecls);
+      this.validateImplementedProperties(ast, fb, fbMap, ifaceDecls);
       // IMPLEMENTS contract validation: check all interface methods are
       // provided; an ABSTRACT block at least declares each one ABSTRACT
       if (fb.implements) {
@@ -7151,7 +7182,10 @@ export class SemanticAnalyzer {
           const upper = (m.hiddenName ?? m.name).toUpperCase();
           if (m.fromAction === true || inherited.has(upper)) continue;
           inherited.set(upper, m);
-          if (m.visibility === "PUBLIC") fbMethodNames.add(upper);
+          if (m.visibility !== "PUBLIC") continue;
+          if (this.inheritedInternal(ast, fb, fbMap, m) !== "error") {
+            fbMethodNames.add(upper);
+          }
         }
 
         for (const ifaceName of fb.implements) {
@@ -7186,7 +7220,7 @@ export class SemanticAnalyzer {
             ) {
               const hidden = inherited.get(reqMethod);
               this.addError(
-                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? (fb.isAbstract ? "; declare it ABSTRACT or give it a body" : ".") : `: the one it inherits is ${hidden.visibility}${unspecifiedAccess(hidden)}, an interface's is PUBLIC`}`,
+                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? (fb.isAbstract ? "; declare it ABSTRACT or give it a body" : ".") : `: the one it inherits is ${hidden.internal === true ? "INTERNAL" : hidden.visibility}${unspecifiedAccess(hidden)}, an interface's is PUBLIC`}`,
                 fb.sourceSpan.startLine,
                 fb.sourceSpan.startCol,
                 fb.sourceSpan.file,
@@ -7196,6 +7230,34 @@ export class SemanticAnalyzer {
         }
       }
     }
+  }
+
+  /**
+   * How `fb` may provide an INTERFACE's member with the INTERNAL `member` it
+   * inherits from another library; undefined when it is not such a one.
+   */
+  private inheritedInternal(
+    ast: CompilationUnit | undefined,
+    fb: FunctionBlockDeclaration,
+    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
+    member: MethodDeclaration | PropertyDeclaration,
+  ): "error" | "warning" | undefined {
+    if (member.internal !== true) return undefined;
+    const same = (m: MethodDeclaration | PropertyDeclaration): boolean =>
+      m === member;
+    const base = this.baseBlocks(fb, fbMap).find(
+      (b) => b.methods.some(same) || b.properties.some(same),
+    );
+    return (
+      base &&
+      internalToOtherLibrary(
+        ast,
+        base,
+        member,
+        fb.sourceSpan.file,
+        this.symbolTables.internalAccess,
+      )?.severity
+    );
   }
 
   private reportOopProblems(problems: readonly OopProblem[]): void {
@@ -7233,7 +7295,11 @@ export class SemanticAnalyzer {
       seen.add(library);
       const { declaration, libraryMethods } = library;
       if (declaration === undefined) break;
-      bases.push({ ...declaration, methods: libraryMethods?.() ?? [] });
+      bases.push({
+        ...declaration,
+        methods: libraryMethods?.() ?? [],
+        libraryOwner: library.libraryName,
+      });
       name = declaration.extends;
     }
     return bases;
@@ -10040,17 +10106,37 @@ export class SemanticAnalyzer {
     const visibility = methodVisibility.get(`${owner}.${upper}`);
     const block = this.accessUnit && blockNamed(this.accessUnit, owner);
     const method = declarationNamed(block?.methods, upper);
+    const archived =
+      block === undefined
+        ? this.symbolTables.lookupFunctionBlock(owner)
+        : undefined;
+    const declaring = block ?? archived;
+    const called =
+      method ?? declarationNamed(archived?.libraryMethods?.(), upper);
     const internal =
-      block &&
-      method &&
-      internalToOtherLibrary(this.accessUnit, block, method, sourceSpan.file);
-    if (internal !== undefined) {
-      this.addError(
-        internal,
-        sourceSpan.startLine,
-        sourceSpan.startCol,
+      declaring &&
+      called &&
+      internalToOtherLibrary(
+        this.accessUnit,
+        declaring,
+        called,
         sourceSpan.file,
+        this.symbolTables.internalAccess,
+        archived?.libraryName,
       );
+    if (internal !== undefined) {
+      const { startLine, startCol, file } = sourceSpan;
+      if (internal.severity === "error") {
+        this.addError(internal.message, startLine, startCol, file);
+      } else if (
+        firstTold(
+          this.symbolTables.internalAccess,
+          internal.message,
+          sourceSpan,
+        )
+      ) {
+        this.addWarning(internal.message, startLine, startCol, file);
+      }
     } else if (visibility === "PRIVATE") {
       if (callerFB !== owner) {
         this.addError(
@@ -15998,9 +16084,12 @@ export class SemanticAnalyzer {
       if (methods === undefined) return;
       const found = declarationNamed(methods, upper);
       if (found !== undefined) {
-        if (library && found.visibility !== "PUBLIC") {
+        if (
+          library &&
+          (found.visibility !== "PUBLIC" || found.internal === true)
+        ) {
           this.addError(
-            `Cannot call ${found.visibility} method '${method}' of library FUNCTION_BLOCK '${fb.name}' from a test; a test calls only the PUBLIC methods of a library block`,
+            `Cannot call ${found.internal === true ? "INTERNAL" : found.visibility} method '${method}' of library FUNCTION_BLOCK '${fb.name}' from a test; a test calls only the PUBLIC methods of a library block`,
             span.startLine,
             span.startCol,
             span.file,
@@ -16679,6 +16768,16 @@ export function analyzeTestFile(
     ...(strict === true ? { strict: true } : {}),
   });
   // Read before the analysis, which gives the names their C++ spelling
+  const locate =
+    testFile.source !== undefined
+      ? sourceNameLocator(new Map([[testFile.fileName, testFile.source]]))
+      : undefined;
+  const internal = testFileInternalNameUses(
+    testFile,
+    libraries ?? [],
+    sourceAst,
+    locate,
+  );
   const ambiguous = testFileAmbiguousNameWarnings(
     testFile,
     libraries ?? [],
@@ -16688,9 +16787,7 @@ export function analyzeTestFile(
         effective !== undefined &&
         hasFeature(effective.features, FEATURES.library_namespaces),
     },
-    testFile.source !== undefined
-      ? sourceNameLocator(new Map([[testFile.fileName, testFile.source]]))
-      : undefined,
+    locate,
   );
   const result = analyzer.analyzeTestFile(
     testFile,
@@ -16699,6 +16796,9 @@ export function analyzeTestFile(
     libraries,
   );
   result.warnings.push(...ambiguous);
+  result.errors.push(
+    ...internal.map((use) => ({ ...use, severity: "error" as const })),
+  );
   if (sourceAst !== undefined) {
     showDeclaredNames([...result.errors, ...result.warnings], sourceAst);
   }

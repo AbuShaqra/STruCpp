@@ -23,6 +23,9 @@ END_METHOD
 METHOD PUBLIC LPub : INT
 LPub := 1;
 END_METHOD
+METHOD INTERNAL LOwn : INT
+LOwn := 1;
+END_METHOD
 END_FUNCTION_BLOCK`;
 
 const SOURCE = `FUNCTION_BLOCK FB_Base
@@ -113,11 +116,14 @@ VAR l : LibFB; d : FB_L; n : INT; END_VAR
 n := l.LPriv();
 n := l.LProt() + d.LProt();
 n := l.LPub() + d.LPub();
+n := l.LOwn() + d.LOwn();
 END_TEST`),
     ).toEqual([
       "3:6 Cannot call PRIVATE method 'LPriv' of library FUNCTION_BLOCK 'LibFB' from a test; a test calls only the PUBLIC methods of a library block",
       "4:6 Cannot call PROTECTED method 'LProt' of library FUNCTION_BLOCK 'LibFB' from a test; a test calls only the PUBLIC methods of a library block",
       "4:18 Cannot call PROTECTED method 'LProt' of library FUNCTION_BLOCK 'LibFB' from a test; a test calls only the PUBLIC methods of a library block",
+      "6:6 Cannot call INTERNAL method 'LOwn' of library FUNCTION_BLOCK 'LibFB' from a test; a test calls only the PUBLIC methods of a library block",
+      "6:17 Cannot call INTERNAL method 'LOwn' of library FUNCTION_BLOCK 'LibFB' from a test; a test calls only the PUBLIC methods of a library block",
     ]);
   });
 });

@@ -167,7 +167,7 @@ function methodSource(m: LibraryMethodEntry): string {
       `${p.initialValue !== undefined ? ` := ${p.initialValue}` : ""}; END_VAR`,
   );
   return [
-    `METHOD ${m.visibility ?? ""} ${m.name}${ret}`,
+    `METHOD ${m.internal === true ? "INTERNAL" : (m.visibility ?? "")} ${m.name}${ret}`,
     ...params,
     "END_METHOD",
   ].join("\n");

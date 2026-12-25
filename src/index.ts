@@ -28,6 +28,11 @@ import {
   ambiguousBareNameWarnings,
   siblingBareNameWarnings,
 } from "./semantic/ambiguous-library-names.js";
+import type { InternalAccess } from "./semantic/group-internal.js";
+import {
+  internalLibraryNameUses,
+  siblingInternalNameUses,
+} from "./semantic/internal-library-names.js";
 import { sourceNamesOverLibraryEnums } from "./semantic/type-utils.js";
 import {
   withLibraryOverrides,
@@ -2730,6 +2735,15 @@ function runPipeline(
     FEATURES.qualified_only_attribute,
   );
 
+  const internalAccess: InternalAccess = {
+    ...(mergedOptions.libraryGroup === undefined &&
+    mergedOptions.libraryName !== undefined
+      ? { library: mergedOptions.libraryName }
+      : {}),
+    librariesWarn:
+      mergedOptions.strict !== true &&
+      hasFeature(dialect.features, FEATURES.library_internal_access),
+  };
   const strictEnumsEnabled = hasFeature(
     dialect.features,
     FEATURES.strict_enumerations,
@@ -3516,6 +3530,33 @@ function runPipeline(
               functionNames.has(upper) ? "function" : "other",
             ),
         ),
+      );
+    }
+    const internalUses =
+      groupMetadata !== undefined && siblingNamespacesForWarnings !== undefined
+        ? siblingInternalNameUses(
+            ast,
+            siblingNamespacesForWarnings,
+            groupOwnerOf(groupMetadata),
+            mergedOptions.libraries ?? [],
+            locateSuperArgument,
+          )
+        : internalLibraryNameUses(
+            ast,
+            mergedOptions.libraries ?? [],
+            mergedOptions.libraryName,
+            locateSuperArgument,
+          );
+    // Libraries that share their INTERNAL items still build, with a warning
+    if (
+      (groupMetadata !== undefined ||
+        mergedOptions.libraryName !== undefined) &&
+      internalAccess.librariesWarn
+    ) {
+      warnings.push(...internalUses);
+    } else {
+      errors.push(
+        ...internalUses.map((use) => ({ ...use, severity: "error" as const })),
       );
     }
     // Before every other lowering: an array of arrays is an ARRAY OF a TYPE.
@@ -4410,6 +4451,7 @@ function runPipeline(
   const newAnalyzer = (): SemanticAnalyzer =>
     new SemanticAnalyzer({
       strict: mergedOptions.strict === true,
+      internalAccess,
       features: dialect.features,
       dialect,
       sources: sourcesByFile,

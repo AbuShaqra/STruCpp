@@ -467,8 +467,8 @@ FUNCTION FX : INT FX := 1; END_FUNCTION
     ).toEqual(["Cannot assign LB.SS to LA.SS"]);
   });
 
-  it("refuses INTERNAL members in a file of global variables only", () => {
-    const { errors } = compileLibraries(
+  it("warns of INTERNAL members in a file of global variables only", () => {
+    const { errors, warnings } = compileLibraries(
       {
         libraries: ["LA", "LB"].map((name) => ({
           name,
@@ -493,7 +493,8 @@ FUNCTION FX : INT FX := 1; END_FUNCTION
       ],
       { features: FEATURES },
     );
-    expect(errors.map((e) => e.message)).toEqual([
+    expect(errors).toEqual([]);
+    expect(warnings.map((w) => w.message)).toEqual([
       "Cannot access INTERNAL property 'Pr' of 'FI' from library 'LB': it is open to library 'LA' only.",
     ]);
   });
