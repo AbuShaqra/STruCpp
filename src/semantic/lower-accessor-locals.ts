@@ -28,6 +28,7 @@ import type {
   Argument,
   AssignmentStatement,
   CompilationUnit,
+  DeleteStatement,
   ForStatement,
   FunctionCallExpression,
   MethodCallExpression,
@@ -504,6 +505,18 @@ function getterChangesInstance(
           ) {
             changes = true;
           }
+        }
+      } else if (node.kind === "DeleteStatement") {
+        // Frees the instance, or clears a pointer member
+        let operand = (node as DeleteStatement).pointer;
+        while (operand.kind === "ParenthesizedExpression") {
+          operand = operand.expression;
+        }
+        if (
+          operand.kind === "VariableExpression" &&
+          isInstance(operand.name.toUpperCase())
+        ) {
+          changes = true;
         }
       } else if (node.kind === "ForStatement") {
         const control = rootOf((node as ForStatement).controlVariable);

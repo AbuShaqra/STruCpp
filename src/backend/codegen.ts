@@ -11091,6 +11091,15 @@ export class CodeGenerator {
         }
         if (
           pointer.kind === "VariableExpression" &&
+          pointer.name.toUpperCase() === "THIS" &&
+          this.accessSteps(pointer).length === 0
+        ) {
+          // `this` cannot be cleared: free through a copy
+          this.emit(
+            `${indent}{ auto* __self = this; strucpp::${free}(__self); }`,
+          );
+        } else if (
+          pointer.kind === "VariableExpression" &&
           !pointer.isDereference &&
           this.programExternals.has(pointer.name.toUpperCase()) &&
           this.scopeRefKind(pointer.name.toUpperCase()) !== "reference_to"
@@ -30347,6 +30356,10 @@ export class CodeGenerator {
       this.emit(`${indent}}`);
       return;
     }
+    // The body of an instance behind a pointer or a reference may free it
+    const enoFirst =
+      instanceEnoTarget !== null &&
+      /\biec_(?:deref|ref)\(|\(\*/.test(instanceEnoTarget);
     // The caller's ENO => target is a store (a VAR_EXTERNAL writes through)
     const writeTargets = (atIndent: string, value: boolean): void => {
       if (enoVar !== null && !(enoByCall && value)) {
@@ -30356,22 +30369,26 @@ export class CodeGenerator {
           atIndent,
         );
       }
-      if (instanceEnoTarget !== null) {
+      if (instanceEnoTarget !== null && !(enoFirst && value)) {
         this.emit(`${atIndent}${instanceEnoTarget} = ${value};`);
       }
+    };
+    const runBody = (atIndent: string): void => {
+      if (enoFirst) this.emit(`${atIndent}${instanceEnoTarget} = true;`);
+      emitBody(atIndent);
     };
 
     if (enExpr !== null) {
       const bodyIndent = indent + this.options.indent;
       this.emit(`${indent}if (${enExpr}) {`);
-      emitBody(bodyIndent);
+      runBody(bodyIndent);
       writeTargets(bodyIndent, true);
       this.emit(`${indent}} else {`);
       emitSkipped(bodyIndent);
       writeTargets(bodyIndent, false);
       this.emit(`${indent}}`);
     } else {
-      emitBody(indent);
+      runBody(indent);
       writeTargets(indent, true);
     }
   }

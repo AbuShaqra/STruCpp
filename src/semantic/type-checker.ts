@@ -30641,8 +30641,8 @@ export class TypeChecker {
    * `__DELETE(p)` frees what `__NEW` returned, a POINTER TO: its operand is a
    * variable declared POINTER TO (aliases expanded, `POINTER TO ARRAY` too),
    * also through a REFERENCE TO. A REF_TO, any other type, a PROPERTY and a
-   * computed value are refused; a path whose declaration is not known here is
-   * left alone.
+   * computed value are refused, and so is `THIS^`; bare `THIS` is a pointer, with
+   * a warning. A path whose declaration is not known here is left alone.
    */
   private refuseDeleteOperand(operand: Expression, scope: Scope): void {
     const inner = unparenthesized(operand);
@@ -30664,20 +30664,34 @@ export class TypeChecker {
       refuse("a bit");
       return;
     }
+    if (isBareThis(inner) && this.currentFBName !== undefined) {
+      const at = operand.sourceSpan;
+      this.checkDeletedExit(
+        { name: this.currentFBName, referenceKind: "pointer_to" },
+        at,
+      );
+      this.addWarning(
+        "__DELETE(THIS) is refused by TwinCAT 3.1.4026 (C0072), while 3.1.4024 accepts it; p := THIS; __DELETE(p) with a local p works in both",
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+      return;
+    }
+    if (isOwnInstance(inner)) {
+      // Outside a block THIS itself is refused already
+      if (this.currentFBName === undefined) return;
+      refuse("the instance THIS^; write p := THIS; __DELETE(p) with a local p");
+      return;
+    }
     // A PROPERTY is read through its getter: a value, not the variable
     if (this.namesProperty(inner, scope)) {
       refuse("a PROPERTY");
       return;
     }
-    const sym = this.headSymbol(inner, scope);
-    if (sym?.kind !== "variable" && sym?.kind !== "constant") return;
-    const declared = sym.declaration as VarDeclaration | undefined;
-    if (!declared) return;
-    const type = resolveAccessType(
-      this.bitAliasTarget(declared.type),
-      inner,
-      this.aliasedMemberLookup,
-    );
+    const head = this.deletedHeadType(inner, scope);
+    if (head === undefined) return;
+    const type = resolveAccessType(head, inner, this.aliasedMemberLookup);
     if (type === undefined) return;
     const levels =
       type.referenceChain ??
@@ -30707,6 +30721,22 @@ export class TypeChecker {
       }
     }
     refuse(describeReferenceShape(shape));
+  }
+
+  /** The type of the variable a `__DELETE` operand starts at; of `THIS^.x`, the block (its caret is no step). */
+  private deletedHeadType(
+    operand: VariableExpression,
+    scope: Scope,
+  ): AccessType | undefined {
+    if (operand.name.toUpperCase() === "THIS") {
+      return this.currentFBName === undefined
+        ? undefined
+        : { name: this.currentFBName, referenceKind: "none" };
+    }
+    const sym = this.headSymbol(operand, scope);
+    if (sym?.kind !== "variable" && sym?.kind !== "constant") return undefined;
+    const declared = sym.declaration as VarDeclaration | undefined;
+    return declared && this.bitAliasTarget(declared.type);
   }
 
   /** The types whose FB_exit work {@link checkExitWork} reported. */

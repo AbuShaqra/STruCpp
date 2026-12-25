@@ -72,10 +72,11 @@ T* iec_new_array(std::uint64_t count, Init init) {
  */
 template<typename T>
 void iec_delete(T*& ptr) {
-    if (ptr) {
-        ptr->~T();  // Call destructor
-        std::free(ptr);
-        ptr = nullptr;
+    T* object = ptr;
+    if (object) {
+        ptr = nullptr;  // before the free: it may lie in the object
+        object->~T();
+        std::free(object);
     }
 }
 
@@ -86,9 +87,9 @@ template<typename T>
 void iec_delete(IEC_Ptr<T>& ptr) {
     T* raw = ptr.get();
     if (raw) {
+        ptr = nullptr;
         raw->~T();
         std::free(raw);
-        ptr = nullptr;
     }
 }
 
@@ -126,9 +127,9 @@ void iec_delete_exit(T*& ptr) {
     T* object = ptr;
     if (object) {
         iec_exit(*object);
+        ptr = nullptr;
         object->~T();
         std::free(object);
-        ptr = nullptr;
     }
 }
 
@@ -137,9 +138,9 @@ void iec_delete_exit(IEC_Ptr<T>& ptr) {
     T* object = ptr.get();
     if (object) {
         iec_exit(*object);
+        ptr = nullptr;
         object->~T();
         std::free(object);
-        ptr = nullptr;
     }
 }
 
