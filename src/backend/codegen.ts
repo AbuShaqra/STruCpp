@@ -369,6 +369,9 @@ function startsMember(line: string): boolean {
   return depth === 0 && /[:,] $/.test(code);
 }
 
+/** The C++ of an instance reached through a pointer, a reference or a VAR_IN_OUT. */
+const INDIRECT_INSTANCE = /\biec_(?:deref|ref)\(|\(\*/;
+
 /** `__VLA_<rank>D_<ElementType>`, the AST builder's name for an `ARRAY [*]`. */
 const VLA_TYPE_NAME = /^__VLA_(\d+)D_(.+)$/;
 
@@ -6014,6 +6017,17 @@ export class CodeGenerator {
       this.emitHeader("");
       this.emitHeader("    // FB_exit when __DELETE frees the instance");
       this.emitHeader(`    virtual void ${FB_EXIT_ALL}();`);
+    } else if (
+      this.fbExitPlan?.needsRootExit(
+        fb,
+        this.options.emitChunkMarkers === true,
+      ) === true
+    ) {
+      this.emitHeader("");
+      this.emitHeader(
+        "    // A derived block's runs through a pointer to this one",
+      );
+      this.emitHeader(`    virtual void ${FB_EXIT_ALL}() {}`);
     }
 
     // Virtual destructor (needed for classes with virtual methods)
@@ -24293,7 +24307,18 @@ export class CodeGenerator {
     const recv = `__act_${this.tempVarCounter++}`;
     this.emit(`${indent}{`);
     const inner = indent + this.options.indent;
-    this.emit(`${inner}auto&& ${recv} = ${receiver()};`);
+    const instance = receiver();
+    this.emit(`${inner}auto&& ${recv} = ${instance};`);
+    if (
+      this.isIndirectInstance(
+        instance,
+        expr.kind === "MethodCallExpression" ? expr.object : undefined,
+      )
+    ) {
+      this.emit(
+        `${inner}strucpp::iec_call_guard __guard_${this.tempVarCounter++}(${recv});`,
+      );
+    }
     const unbinds: string[] = [];
     const copyOuts: Array<{ target: Expression; source: string }> = [];
     const held: Expression[] = [];
@@ -30356,10 +30381,8 @@ export class CodeGenerator {
       this.emit(`${indent}}`);
       return;
     }
-    // The body of an instance behind a pointer or a reference may free it
     const enoFirst =
-      instanceEnoTarget !== null &&
-      /\biec_(?:deref|ref)\(|\(\*/.test(instanceEnoTarget);
+      instanceEnoTarget !== null && INDIRECT_INSTANCE.test(instanceEnoTarget);
     // The caller's ENO => target is a store (a VAR_EXTERNAL writes through)
     const writeTargets = (atIndent: string, value: boolean): void => {
       if (enoVar !== null && !(enoByCall && value)) {
@@ -30463,6 +30486,100 @@ export class CodeGenerator {
     // Resolve FB type for positional argument mapping
     const fbTypeName =
       program ?? this.getFBInvocationType(call.functionName, call.instance);
+    const getter = /\bget_\w+\(/.test(instanceName);
+    if (
+      !this.isIndirectInstance(instanceName, call.instance) ||
+      (INDIRECT_INSTANCE.test(instanceName) &&
+        !getter &&
+        !call.arguments.some((a) => a.isOutput) &&
+        !this.passesInOut(call, fbTypeName))
+    ) {
+      this.generateHeldInvocation(
+        call,
+        indent,
+        program,
+        instanceName,
+        fbTypeName,
+      );
+      return;
+    }
+    const inner = indent + this.options.indent;
+    const hold = (): string => {
+      const name = `__fb_${this.tempVarCounter++}`;
+      this.emit(`${inner}auto&& ${name} = ${instanceName};`);
+      this.emit(
+        `${inner}strucpp::iec_call_guard __guard_${this.tempVarCounter++}(${name});`,
+      );
+      return name;
+    };
+    // An input may still change the pointer: held after them, unless a getter
+    // would run again or EN decides over the bindings
+    const early =
+      getter ||
+      call.arguments.some((a) => a.name?.toUpperCase() === "EN") ||
+      (fbTypeName !== undefined && this.declaresEn(fbTypeName));
+    this.emit(`${indent}{`);
+    this.generateHeldInvocation(
+      call,
+      inner,
+      program,
+      early ? hold() : instanceName,
+      fbTypeName,
+      early ? undefined : hold,
+    );
+    this.emit(`${indent}}`);
+  }
+
+  /** Whether the C++ `code` of an instance goes through a pointer, a reference or a VAR_IN_OUT: its body may free it. */
+  private isIndirectInstance(
+    code: string,
+    instance: Expression | undefined,
+  ): boolean {
+    if (INDIRECT_INSTANCE.test(code.replace("(*this)", ""))) return true;
+    // `p[i]` of a POINTER TO
+    if (instance?.kind !== "VariableExpression") return false;
+    const steps = this.accessSteps(instance);
+    return steps.some(
+      (step, i) =>
+        step.kind === "subscript" &&
+        this.declaredStoreType({
+          ...instance,
+          subscripts: [],
+          fieldAccess: [],
+          isDereference: false,
+          accessChain: steps.slice(0, i),
+        })?.referenceKind === "pointer_to",
+    );
+  }
+
+  /** Whether a call of a block or PROGRAM gives a VAR_IN_OUT, which may be unbound after the body. */
+  private passesInOut(
+    call: FunctionCallExpression,
+    typeName: string | undefined,
+  ): boolean {
+    const positional =
+      typeName === undefined
+        ? undefined
+        : this.knownProgramTypes.has(typeName.toUpperCase())
+          ? this.programInputNames(typeName)
+          : this.fbPositionalParams(typeName);
+    return call.arguments.some((a) =>
+      a.name === undefined
+        ? positional?.some((p) => this.inOutKind(typeName, p) !== undefined) ===
+          true
+        : !a.isOutput && this.inOutKind(typeName, a.name) !== undefined,
+    );
+  }
+
+  /** The statements of a call of the block or PROGRAM instance `instanceName`; `hold` names it once the inputs are stored. */
+  private generateHeldInvocation(
+    call: FunctionCallExpression,
+    indent: string,
+    program: string | undefined,
+    instanceName: string,
+    fbTypeName: string | undefined,
+    hold?: () => string,
+  ): void {
     const { enExpr, enoVar, filteredArgs } = this.extractBlockEnEno(
       call.arguments,
       fbTypeName,
@@ -30726,6 +30843,15 @@ export class CodeGenerator {
       }
     };
     if (!guard) for (const b of bindings) bind(b, indent);
+    if (hold !== undefined) {
+      const written = instanceName;
+      instanceName = hold();
+      const held = (line: string): string =>
+        line.replaceAll(`${written}.`, () => `${instanceName}.`);
+      unbinds.splice(0, unbinds.length, ...unbinds.map(held));
+      copyBacks.splice(0, copyBacks.length, ...copyBacks.map(held));
+      for (const c of copyOuts) c.source = held(c.source);
+    }
 
     // Capture output arguments (=> syntax), excluding ENO (already handled)
     const captureOutputs = (atIndent: string): void => {

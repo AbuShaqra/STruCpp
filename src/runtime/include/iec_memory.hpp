@@ -28,7 +28,106 @@ template<typename T>
 struct iec_heap_size {
     static constexpr std::size_t value = sizeof(T) == 0 ? 1 : sizeof(T);
 };
+
+/** What precedes each allocation: its size, padded so that the object keeps the alignment of malloc. */
+union iec_heap_header {
+    std::size_t size;
+    std::max_align_t align;
+};
+
+inline void* iec_heap_alloc(std::size_t size) {
+    if (size > static_cast<std::size_t>(PTRDIFF_MAX) - sizeof(iec_heap_header)) return nullptr;
+    void* mem = std::malloc(sizeof(iec_heap_header) + size);
+    if (!mem) return nullptr;
+    iec_heap_header* header = static_cast<iec_heap_header*>(mem);
+    header->size = size;
+    return header + 1;
+}
+
+inline void iec_heap_free(void* object) {
+    std::free(static_cast<iec_heap_header*>(object) - 1);
+}
+
+/** The bytes `object`, which iec_heap_alloc returned, was allocated with. */
+inline std::size_t iec_heap_bytes(const void* object) {
+    return (static_cast<const iec_heap_header*>(object) - 1)->size;
+}
+
+/** Destroys and frees an object of iec_new. */
+template<typename T>
+void iec_destroy(void* object) {
+    static_cast<T*>(object)->~T();
+    iec_heap_free(object);
+}
+
+/** A running call of an instance that the caller still uses after the body. */
+struct iec_held_call {
+    const void* instance;
+    iec_held_call* outer;
+    void* object;            // freed meanwhile, destroyed when the call ends
+    void (*destroy)(void*);
+};
+
+#ifdef STRUCPP_THREADED
+inline iec_held_call*& iec_held_calls() noexcept {
+    static thread_local iec_held_call* innermost = nullptr;
+    return innermost;
+}
+#else
+inline iec_held_call*& iec_held_calls() noexcept {
+    static iec_held_call* innermost = nullptr;
+    return innermost;
+}
+#endif
+
+/** Whether a running call already keeps the freed `object`. */
+inline bool iec_is_released(const void* object) noexcept {
+    for (iec_held_call* c = iec_held_calls(); c; c = c->outer) {
+        if (c->object == object) return true;
+    }
+    return false;
+}
+
+/** Destroys `object` now, or at the end of the outermost call of an instance that lies in it. */
+template<typename T>
+void iec_release(T* object) {
+    const std::uintptr_t begin = reinterpret_cast<std::uintptr_t>(object);
+    iec_held_call* keeper = nullptr;
+    for (iec_held_call* c = iec_held_calls(); c; c = c->outer) {
+        const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(c->instance);
+        if (at >= begin && at - begin < iec_heap_bytes(object)) keeper = c;
+    }
+    if (keeper) {
+        keeper->object = object;
+        keeper->destroy = &iec_destroy<T>;
+    } else {
+        iec_destroy<T>(object);
+    }
+}
 }  // namespace detail
+
+/**
+ * Held by the caller of an instance behind a pointer or a reference while it
+ * runs the body and reads the outputs: a __DELETE of the instance, or of the
+ * object it lies in, destroys it when the call ends.
+ */
+class iec_call_guard {
+public:
+    template<typename T>
+    explicit iec_call_guard(const T& instance) noexcept
+        : call_{static_cast<const void*>(&instance), detail::iec_held_calls(), nullptr, nullptr} {
+        detail::iec_held_calls() = &call_;
+    }
+    ~iec_call_guard() {
+        detail::iec_held_calls() = call_.outer;
+        if (call_.object) call_.destroy(call_.object);
+    }
+    iec_call_guard(const iec_call_guard&) = delete;
+    iec_call_guard& operator=(const iec_call_guard&) = delete;
+
+private:
+    detail::iec_held_call call_;
+};
 
 /**
  * Allocate and construct a single object of type T.
@@ -36,7 +135,7 @@ struct iec_heap_size {
  */
 template<typename T>
 T* iec_new() {
-    void* mem = std::malloc(detail::iec_heap_size<T>::value);
+    void* mem = detail::iec_heap_alloc(detail::iec_heap_size<T>::value);
     if (!mem) return nullptr;
     return new (mem) T();  // Placement new for construction
 }
@@ -49,7 +148,7 @@ T* iec_new() {
 template<typename T>
 T* iec_new_array(std::uint64_t count) {
     if (count == 0 || count > static_cast<std::uint64_t>(PTRDIFF_MAX) / detail::iec_heap_size<T>::value) return nullptr;
-    void* mem = std::malloc(detail::iec_heap_size<T>::value * static_cast<std::size_t>(count));
+    void* mem = detail::iec_heap_alloc(detail::iec_heap_size<T>::value * static_cast<std::size_t>(count));
     if (!mem) return nullptr;
     T* arr = static_cast<T*>(mem);
     for (std::uint64_t i = 0; i < count; ++i) {
@@ -83,8 +182,7 @@ void iec_delete(T*& ptr) {
     T* object = ptr;
     if (object) {
         ptr = nullptr;  // before the free: it may lie in the object
-        object->~T();
-        std::free(object);
+        if (!detail::iec_is_released(object)) detail::iec_release(object);
     }
 }
 
@@ -96,8 +194,7 @@ void iec_delete(IEC_Ptr<T>& ptr) {
     T* raw = ptr.get();
     if (raw) {
         ptr = nullptr;
-        raw->~T();
-        std::free(raw);
+        if (!detail::iec_is_released(raw)) detail::iec_release(raw);
     }
 }
 
@@ -134,10 +231,10 @@ template<typename T>
 void iec_delete_exit(T*& ptr) {
     T* object = ptr;
     if (object) {
-        iec_exit(*object);
+        const bool released = detail::iec_is_released(object);
+        if (!released) iec_exit(*object);
         ptr = nullptr;
-        object->~T();
-        std::free(object);
+        if (!released) detail::iec_release(object);
     }
 }
 
@@ -145,10 +242,10 @@ template<typename T>
 void iec_delete_exit(IEC_Ptr<T>& ptr) {
     T* object = ptr.get();
     if (object) {
-        iec_exit(*object);
+        const bool released = detail::iec_is_released(object);
+        if (!released) iec_exit(*object);
         ptr = nullptr;
-        object->~T();
-        std::free(object);
+        if (!released) detail::iec_release(object);
     }
 }
 
@@ -164,7 +261,7 @@ void iec_delete_array(T*& ptr, std::size_t count) {
         for (std::size_t i = 0; i < count; ++i) {
             ptr[i].~T();
         }
-        std::free(ptr);
+        detail::iec_heap_free(ptr);
         ptr = nullptr;
     }
 }

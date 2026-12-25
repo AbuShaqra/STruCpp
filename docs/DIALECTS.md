@@ -1147,9 +1147,12 @@ applies to a program's actions.
 With `fb_exit`, in the TwinCAT set only, `__DELETE(p)` runs the METHOD FB_exit of the object before it frees it and sets `p` to
 NULL, as TwinCAT does. IEC 61131-3 has no such method.
 
-- **When.** `p` is not NULL and the declared type of `p^` has an FB_exit: its own, an inherited one, or that of an instance it
-  holds. The call is virtual: a derived block behind a POINTER TO its base runs its own. Where the declared type has none, the
-  object is only freed, whatever block it is. An ABSTRACT FB_exit counts, and a STRUCT or an ARRAY TYPE holding blocks does too.
+- **When.** `p` is not NULL and the object has an FB_exit: its own, an inherited one, or that of an instance it holds. The object
+  counts, not the declared type of `p^`: a derived block behind a POINTER TO its base runs its own, also where the base has none. A
+  STRUCT or an ARRAY TYPE holding blocks counts too. Behind a POINTER TO a library's block without an FB_exit the
+  object is only freed when the library was compiled before this rule (rebuild it) or without the feature, as the bundled `TON`.
+- **A block that frees itself in its body** (`__DELETE(THIS)`, or through another pointer to it) runs FB_exit there. The memory is
+  given back when the call `p^(x := 1, y => i)` that runs the body has read the outputs. This holds without the feature too.
 - **Order.** For one instance: the body of its FB_exit, then the FB_exit of each instance it holds itself (in declaration order,
   the elements of an ARRAY, the fields of a STRUCT, `VAR_INST` variables last), then the same of its base block. The base's runs
   without `SUPER^.FB_exit(...)`; written out, that is one more ordinary call. A `VAR_STAT` instance belongs to all instances
