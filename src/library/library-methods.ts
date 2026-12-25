@@ -16,11 +16,13 @@ import type {
 import type { CstNode } from "chevrotain";
 import type {
   CompilationUnit,
+  DeclaredAccess,
   Expression,
   FunctionDeclaration,
   InterfaceDeclaration,
   MethodDeclaration,
   TypeReference,
+  Visibility,
 } from "../frontend/ast.js";
 import { parse } from "../frontend/parser.js";
 import { buildAST as buildParsed } from "../frontend/ast-builder.js";
@@ -178,6 +180,14 @@ function methodSource(m: LibraryMethodEntry): string {
  * when its signatures do not parse. A STRING written without a length gets
  * `stringDefaultLength`, the library's own.
  */
+function recordedAccess(
+  entry: { visibility?: Visibility; internal?: true } | undefined,
+): { visibility: Visibility; internal?: true } {
+  return entry?.internal === true
+    ? { visibility: "PUBLIC", internal: true }
+    : { visibility: entry?.visibility ?? "PUBLIC" };
+}
+
 export function libraryInterfaceDeclaration(
   itf: LibraryInterfaceEntry,
   library: string,
@@ -213,6 +223,26 @@ export function libraryInterfaceDeclaration(
       lowerAnyParameters(method, itf.methods[i]?.parameters ?? []);
       withCppName(method, itf.methods[i]);
       withResultReferences(method, itf.methods[i]);
+      Object.assign(method, recordedAccess(itf.methods[i]));
+      // The library was compiled with the feature this form needs
+      delete method.prototypeAccess;
+    });
+    declared.properties.forEach((property, i) => {
+      const entry = itf.properties?.[i];
+      const accessor = (
+        visibility: Visibility | undefined,
+        internal: true | undefined,
+      ): DeclaredAccess | undefined =>
+        visibility && {
+          specifier: internal === true ? "INTERNAL" : visibility,
+          span: property.sourceSpan,
+        };
+      const getterAccess = accessor(entry?.getVisibility, entry?.getInternal);
+      const setterAccess = accessor(entry?.setVisibility, entry?.setInternal);
+      Object.assign(property, recordedAccess(entry), {
+        ...(getterAccess !== undefined ? { getterAccess } : {}),
+        ...(setterAccess !== undefined ? { setterAccess } : {}),
+      });
     });
     if (stringDefaultLength !== undefined) {
       lowerDefaultStringLength(declared.methods, stringDefaultLength);

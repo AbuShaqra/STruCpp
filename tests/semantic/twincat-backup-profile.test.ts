@@ -61,6 +61,7 @@ const EXPECTED_FEATURES = [
   "inline_enum_elements",
   "inline_subranges",
   "integer_into_pointer",
+  "interface_access_specifiers",
   "interface_zero",
   "library_inout_arguments",
   "library_internal_access",

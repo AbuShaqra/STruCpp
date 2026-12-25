@@ -696,6 +696,11 @@ export const FEATURES = Object.freeze(
         "PUBLIC, PRIVATE and PROTECTED on a PROGRAM, FUNCTION, FUNCTION_BLOCK, INTERFACE or TYPE",
       constructs: ["PUBLIC, PRIVATE or PROTECTED of a declaration"],
     },
+    interface_access_specifiers: {
+      docs: "`PUBLIC` or `INTERNAL` on a `METHOD` of an `INTERFACE`; IEC 61131-3 writes no access specifier there, all are PUBLIC (6.6.6.3) ([below](#access-specifiers-in-an-interface))",
+      summary: "PUBLIC or INTERNAL on a METHOD of an INTERFACE",
+      constructs: ["Access specifier of a METHOD in an INTERFACE"],
+    },
     library_internal_access: {
       docs: "a library that uses an `INTERNAL` declaration of another library builds, with a warning ([below](#internal-declarations-of-a-library)); a program's use is an error in every set",
       summary: "a library using another library's INTERNAL declaration",

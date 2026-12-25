@@ -14,6 +14,7 @@ import type {
   PropertyDeclaration,
   RepeatStatement,
   Statement,
+  Visibility,
 } from "../frontend/ast.js";
 import { accessorAccess, accessorAccessText } from "./accessor-access.js";
 import { walkAST } from "../ast-utils.js";
@@ -65,6 +66,49 @@ function interfacesOf(
   return found;
 }
 
+/** An INTERFACE declares its members PUBLIC, or INTERNAL to its library. */
+export function interfaceDeclarationProblems(
+  itf: InterfaceDeclaration,
+): OopProblem[] {
+  const problem = (
+    what: string,
+    access: Visibility,
+    span: SourceSpan,
+  ): OopProblem =>
+    error(
+      `${what} of INTERFACE '${itf.name}' is ${access}; a member of an INTERFACE is PUBLIC or INTERNAL`,
+      span,
+    );
+  return [
+    ...itf.methods
+      .filter((m) => m.visibility !== "PUBLIC")
+      .map((m) =>
+        problem(
+          `Method '${m.name}'`,
+          m.visibility,
+          m.prototypeAccess?.span ?? m.sourceSpan,
+        ),
+      ),
+    ...itf.properties.flatMap((p) => {
+      if (p.visibility !== "PUBLIC") {
+        return [problem(`Property '${p.name}'`, p.visibility, p.sourceSpan)];
+      }
+      return (["getter", "setter"] as const).flatMap((accessor) => {
+        const { visibility } = accessorAccess(p, accessor);
+        return p[accessor] === undefined || visibility === "PUBLIC"
+          ? []
+          : [
+              problem(
+                `${accessor === "getter" ? "GET" : "SET"} of property '${p.name}'`,
+                visibility,
+                p.sourceSpan,
+              ),
+            ];
+      });
+    }),
+  ];
+}
+
 /** The members of an INTERFACE are PUBLIC, and so are the METHODs a block gives for them (its PROPERTYs: validatePropertyInterfaces). */
 export function interfaceAccessProblems(
   fb: FunctionBlockDeclaration,
@@ -74,14 +118,14 @@ export function interfaceAccessProblems(
   for (const iface of interfacesOf(fb.implements ?? [], interfaces)) {
     const names = new Set(iface.methods.map((m) => m.name.toUpperCase()));
     for (const member of ownMethods(fb)) {
-      if (member.visibility === "PUBLIC") continue;
+      if (member.visibility === "PUBLIC" && member.internal !== true) continue;
       const name = member.hiddenName ?? member.name;
       if (name === "" || !names.has(name.toUpperCase())) {
         continue;
       }
       problems.push(
         error(
-          `Method '${member.name}' of FUNCTION_BLOCK '${fb.name}' is ${member.visibility}${unspecifiedAccess(member)}, but INTERFACE '${iface.name}' declares it, whose members are PUBLIC`,
+          `Method '${member.name}' of FUNCTION_BLOCK '${fb.name}' is ${member.internal === true ? "INTERNAL" : member.visibility}${unspecifiedAccess(member)}, but INTERFACE '${iface.name}' declares it, whose members are PUBLIC`,
           member.sourceSpan,
         ),
       );

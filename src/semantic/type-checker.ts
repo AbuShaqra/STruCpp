@@ -16,6 +16,7 @@ import { escapingAddresses } from "./escaping-addresses.js";
 import {
   firstTold,
   internalToOtherLibrary,
+  libraryOfFile,
   type InternalRefusal,
 } from "./group-internal.js";
 import { isInlineElementType } from "../frontend/lower-inline-array-elements.js";
@@ -4413,6 +4414,12 @@ export class TypeChecker {
     /** Whether the access path ends at `member`. */
     isLast: boolean,
   ): void {
+    this.checkInterfaceMemberAccess(
+      typeName,
+      member,
+      expr.sourceSpan,
+      isLast && this.writeTargets.has(expr) ? "setter" : "getter",
+    );
     const prop = this.fbPropertyDeclaration(typeName, member);
     if (prop === undefined) return;
     const reference =
@@ -9240,6 +9247,8 @@ export class TypeChecker {
       let pointee: string | undefined;
       // The non-elementary pointer target of the last field step (`h.ps^`)
       let fieldPointee: string | undefined;
+      // The element of the unnamed ARRAY the last step, a PROPERTY, gives
+      let propertyElement: string | undefined;
       for (const [index, step] of expr.accessChain.entries()) {
         if (pointee !== undefined && step.kind === "field") {
           this.refuseMissingAccessor(
@@ -9290,6 +9299,8 @@ export class TypeChecker {
           break;
         }
 
+        const elementOfProperty = propertyElement;
+        propertyElement = undefined;
         if (step.kind === "field") {
           if (this.isUnionStorageType(currentTypeName)) inUnion = true;
           // Resolve struct/FB field (local AST + dependency-library FB members)
@@ -9351,6 +9362,9 @@ export class TypeChecker {
             currentType = this.resolveNamedType(fieldType);
           } else if (propType !== undefined) {
             propertyChain = true;
+            if (propType.elementReferenceChain === undefined) {
+              propertyElement = propType.elementTypeName;
+            }
             const shape0 = this.referenceShapeOfType(propType);
             const shape =
               shape0 === undefined
@@ -9424,7 +9438,8 @@ export class TypeChecker {
             // Resolve array element type
             const arrayElem =
               resolveArrayElementType(currentTypeName, this.ast) ??
-              this.libraryArrayElementType(currentTypeName)?.name;
+              this.libraryArrayElementType(currentTypeName)?.name ??
+              elementOfProperty;
             const stringElem =
               arrayElem === undefined
                 ? this.stringElementType(currentTypeName, step.indices.length)
@@ -20147,6 +20162,7 @@ export class TypeChecker {
       this.lookupChainMethod(upper, methodName) !== "missing" &&
       !this.isLibraryValueProperty(upper, methodName)
     ) {
+      this.checkInterfaceMemberAccess(upper, methodName, span);
       return;
     }
     const direct =
@@ -21019,6 +21035,11 @@ export class TypeChecker {
       return recorded;
     }
     if (found === "action") return undefined;
+    this.checkInterfaceMemberAccess(
+      upper,
+      expr.methodName,
+      expr.methodNameSpan ?? expr.sourceSpan,
+    );
     this.checkChainMethodAccess(found, expr.sourceSpan, error);
     if (this.bindsActionArguments(found)) {
       if (report) {
@@ -21116,6 +21137,62 @@ export class TypeChecker {
         : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'${unspecifiedAccess(method)}.`,
       span,
     );
+  }
+
+  /**
+   * A member reached through the INTERFACE `typeName` that is INTERNAL to
+   * another library, for a block that implements it too.
+   */
+  private checkInterfaceMemberAccess(
+    typeName: string,
+    memberName: string,
+    span: SourceSpan,
+    accessor?: Accessor,
+  ): void {
+    const upper = memberName.toUpperCase();
+    const pending = [this.aliasBase(typeName).toUpperCase()];
+    for (const name of pending) {
+      const itf = this.interfaceNamed(name);
+      if (itf === undefined) continue;
+      const member =
+        accessor === undefined
+          ? declarationNamed(itf.methods, upper)
+          : declarationNamed(itf.properties, upper);
+      if (member === undefined) {
+        for (const base of itf.extends ?? []) {
+          if (!pending.includes(base.toUpperCase())) {
+            pending.push(base.toUpperCase());
+          }
+        }
+        continue;
+      }
+      if (this.testBody && itf.library === undefined) return;
+      const access =
+        member.kind === "PropertyDeclaration"
+          ? accessorAccess(member, accessor ?? "getter")
+          : member;
+      const refusal = internalToOtherLibrary(
+        this.ast,
+        itf,
+        {
+          kind: member.kind,
+          name: member.name,
+          ...(access.internal === true ? { internal: true as const } : {}),
+        },
+        span.file,
+        this.symbolTables.internalAccess,
+        itf.library ??
+          (this.ast && libraryOfFile(this.ast, itf.sourceSpan.file)),
+      );
+      if (refusal === undefined) return;
+      const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:interface:${upper}`;
+      if (this.unknownMemberReported.has(key)) return;
+      this.unknownMemberReported.add(key);
+      this.reportInternal(refusal, span, (message, at) =>
+        this.addError(message, at.startLine, at.startCol, at.file),
+      );
+      return;
+    }
   }
 
   /** Tell of a use of another library's INTERNAL method, a warning once per place. */
@@ -24131,6 +24208,15 @@ export class TypeChecker {
         if (owner === undefined || !global.definedByLibrary(upper)) {
           return undefined;
         }
+        // The source cannot mean an INTERNAL one
+        const internal = this.symbolTables.resolvedLibraries?.some((a) =>
+          a.manifest.types.some(
+            (t) =>
+              t.internal === true &&
+              (t.cppName ?? t.name).toUpperCase() === owner.toUpperCase(),
+          ),
+        );
+        if (internal === true) return undefined;
         const type = this.symbolTables.lookupType(owner)?.resolvedType;
         const member =
           type?.typeKind === "enum"
@@ -45873,7 +45959,7 @@ export class TypeChecker {
     const reached = resolveAccessType(
       declared,
       { ...expr, accessChain: expr.accessChain.slice(0, index + 1) },
-      this.accessLookup,
+      last ? this.accessLookup : this.memberOrPropertyLookup,
     );
     if (reached === undefined || (reached.referenceKind ?? "none") !== "none") {
       return undefined;

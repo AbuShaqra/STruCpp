@@ -424,7 +424,7 @@ TYPE E_PubB : (Helper, run, b_x); END_TYPE`;
     expect(r.warnings.filter((w) => w.message.includes("F_X"))).toEqual([]);
   });
 
-  it("name the open declaration of another library", () => {
+  it("leave the bare name to the open declaration of another library", () => {
     const { archives } = alone(
       [
         "FUNCTION INTERNAL F_X : INT F_X := 1; END_FUNCTION",
@@ -437,9 +437,8 @@ TYPE E_PubB : (Helper, run, b_x); END_TYPE`;
         `PROGRAM Main VAR n : INT; END_VAR n := ${f}(); END_PROGRAM`,
         archives,
       );
-    expect(call("F_X")).toEqual([
-      `${refused("FUNCTION 'F_X'")}. Write LB.F_X for that of 'LB'`,
-    ]);
+    expect(call("F_X")).toEqual([]);
+    expect(call("LA.F_X")).toEqual([refused("FUNCTION 'F_X'")]);
     expect(call("LB.F_X")).toEqual([]);
   });
 });

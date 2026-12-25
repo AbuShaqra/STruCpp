@@ -216,6 +216,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `pointer_time_conversions`      | `TO_TIME(p)`, `TO_LTIME(p)`, `TO_DT(p)` and the other conversions to a duration or a date convert the address a POINTER TO holds, with a warning; without it they are refused                                                                                                                                                                                                                                                                 |
 | `accessor_access_specifiers`    | an access specifier on one accessor of a `PROPERTY`, `SET PROTECTED`, which replaces the `PROPERTY`'s for it ([below](#access-specifiers-of-get-and-set))                                                                                                                                                                                                                                                                                     |
 | `pou_access_specifiers`         | `PUBLIC`, `PRIVATE` and `PROTECTED` after `PROGRAM`, `FUNCTION`, `FUNCTION_BLOCK`, `INTERFACE` and `TYPE`, read without effect; `INTERNAL` there is IEC 61131-3's own (6.9.2) and needs no feature                                                                                                                                                                                                                                            |
+| `interface_access_specifiers`   | `PUBLIC` or `INTERNAL` on a `METHOD` of an `INTERFACE`; IEC 61131-3 writes no access specifier there, all are PUBLIC (6.6.6.3) ([below](#access-specifiers-in-an-interface))                                                                                                                                                                                                                                                                  |
 | `library_internal_access`       | a library that uses an `INTERNAL` declaration of another library builds, with a warning ([below](#internal-declarations-of-a-library)); a program's use is an error in every set                                                                                                                                                                                                                                                              |
 | `any_to_conversions`            | `ANY_TO_UDINT(x)` and the like, TwinCAT's other name of the overloaded conversions; IEC 61131-3 names them `TO_UDINT` (Table 22)                                                                                                                                                                                                                                                                                                              |
 | `empty_arrays`                  | an `ARRAY` whose upper bound is below its lower one, `ARRAY[1..0] OF INT`, has no element ([below](#arrays-without-elements)); without it the bounds are refused                                                                                                                                                                                                                                                                              |
@@ -658,6 +659,7 @@ When a feature is off the compile fails with an error at the construct's own lin
 | `w.K` with a constant `K` | `constant_bit_access` | `A bit selected by the constant 'K' needs the feature constant_bit_access; write the number of the bit` |
 | `SET PROTECTED ... END_SET` in a `PROPERTY` | `accessor_access_specifiers` | `Access specifier PROTECTED of SET needs the feature accessor_access_specifiers` |
 | `FUNCTION PUBLIC F` | `pou_access_specifiers` | `PUBLIC of a FUNCTION needs the feature pou_access_specifiers`; `INTERNAL` needs none |
+| `METHOD INTERNAL M` in an `INTERFACE` | `interface_access_specifiers` | `Access specifier INTERNAL of a METHOD in an INTERFACE needs the feature interface_access_specifiers` |
 | `F()`, `INTERNAL` to another library, in a library | `library_internal_access` | `Library 'LibB' uses INTERNAL FUNCTION 'F' of library 'LibA', which is open to 'LibA' only` |
 | `ANY_TO_UDINT(x)` | `any_to_conversions` | `ANY_TO_UDINT needs the feature any_to_conversions; write TO_UDINT` |
 | `ARRAY[1..0] OF INT` | `empty_arrays` | `The upper bound 0 of an ARRAY dimension is below its lower bound 1; an ARRAY without elements needs the feature empty_arrays` |
@@ -1248,6 +1250,13 @@ cannot be overridden, and an accessor an INTERFACE asks for is `PUBLIC`, as in T
 `INTERNAL` after `PROGRAM`, `FUNCTION`, `FUNCTION_BLOCK`, `INTERFACE` or `TYPE` is taken in every set (IEC 61131-3, 6.9.2). `PUBLIC`, `PRIVATE`
 and `PROTECTED` there need `pou_access_specifiers` (TwinCAT set) and have no effect.
 
+### Access specifiers in an interface
+
+`METHOD INTERNAL M : INT END_METHOD` in an `INTERFACE`: with the feature `interface_access_specifiers` (TwinCAT set) a `METHOD` there may be
+written `PUBLIC` or `INTERNAL`. IEC 61131-3 writes none, as all are PUBLIC (6.6.6.3). `PRIVATE` and `PROTECTED` are an error in every
+set (TwinCAT C0281), for a `PROPERTY` and its `GET` and `SET` too. An `INTERNAL` member of a library's INTERFACE is refused to others as
+one of a block is (C0293). The block's own `METHOD` or `PROPERTY` for the INTERFACE is PUBLIC, not `INTERNAL` either (C0321).
+
 ### INTERNAL declarations of a library
 
 What a library declares `INTERNAL` is open to that library only, in every set (IEC 61131-3, 6.9.2; TwinCAT C0077, C0292). A program that
@@ -1259,6 +1268,10 @@ Libraries that use each other's `INTERNAL` declarations still build, one by one 
 `library_internal_access` (TwinCAT set) each use is a warning, `Library 'LibB' uses INTERNAL FUNCTION 'F' of library 'LibA', which is
 open to 'LibA' only`. Without the feature, and with `--strict`, it is an error. The archive records `INTERNAL`, so a library compiled
 by an older version refuses nothing until it is compiled again.
+
+Where another library, the program or IEC 61131-3 has an open declaration of the same name, the bare name means that one: a program gets the
+standard `TON` though a library has an `INTERNAL` `TON` of its own, which that library's blocks go on using. The same holds for a value
+of an `INTERNAL` enumeration. A library that writes `NS.X` for the `INTERNAL` one means it with the bare `X` too.
 
 The same holds for an `INTERNAL` `METHOD`, `PROPERTY`, `GET` or `SET` of a library's block (TwinCAT C0292, C0293), also in a block derived
 from it, bare or through `THIS^` and `SUPER^`: `Cannot call INTERNAL method 'M' of 'FB': it is open to library 'LibA' only.` A derived
