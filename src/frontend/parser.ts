@@ -461,6 +461,10 @@ export class STParser extends CstParser {
     "interfaceMethodDeclaration",
     () => {
       this.CONSUME(tokens.METHOD);
+      this.OPTION8({
+        GATE: (): boolean => this.isPrototypeAccessAhead(),
+        DEF: (): CstNode => this.SUBRULE(this.pouAccessSpecifier),
+      });
       this.SUBRULE(this.identifierOrKeyword);
       // Optional return type; an inline ARRAY result as a FUNCTION's
       this.OPTION(() => {
@@ -2182,6 +2186,17 @@ export class STParser extends CstParser {
   }
 
   /** `INTERNAL` before a method or property name is a visibility modifier. */
+  private isPrototypeAccessAhead(): boolean {
+    const first = this.LA(1).tokenType;
+    return first === tokens.PUBLIC ||
+      first === tokens.PRIVATE ||
+      first === tokens.PROTECTED
+      ? this.isIdentifierOrKeywordToken(this.LA(2).tokenType) ||
+          this.isIdentifierToken(this.LA(2).tokenType)
+      : this.isInternalVisibilityAhead();
+  }
+
+  /** True when `INTERNAL` is an access specifier rather than the member's name. */
   private isInternalVisibilityAhead(): boolean {
     const previous = this.LA(0).tokenType;
     if (

@@ -343,6 +343,19 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
     },
   },
   {
+    feature: FEATURES.interface_access_specifiers,
+    match: (node) => {
+      const access = (node as MethodDeclaration).prototypeAccess;
+      // The others are refused in every set (oop-rules.ts)
+      return access?.specifier !== "PUBLIC" && access?.specifier !== "INTERNAL"
+        ? undefined
+        : {
+            construct: `Access specifier ${access.specifier} of a METHOD in an INTERFACE`,
+            span: access.span,
+          };
+    },
+  },
+  {
     feature: FEATURES.accessor_access_specifiers,
     match: (node) => {
       if (node.kind !== "PropertyDeclaration") return undefined;

@@ -349,6 +349,8 @@ export interface MethodDeclaration extends ASTNode {
   defaultAccess?: true;
   /** Declared INTERNAL: PUBLIC where declared, PROTECTED to the programs that load the library. */
   internal?: true;
+  /** The access specifier of a METHOD of an INTERFACE; needs feature interface_access_specifiers. */
+  prototypeAccess?: DeclaredAccess;
   isAbstract: boolean;
   isFinal: boolean;
   isOverride: boolean;

@@ -12,6 +12,13 @@
 import type { ASTNode, CompilationUnit, TestFile } from "../frontend/ast.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
+import {
+  addClashRename,
+  clashRenameRefusal,
+  clashRenameTakenBy,
+  type ClashRenames,
+} from "../library/clash-renames.js";
+import { isStandardFunctionName } from "../library/library-merged-declarations.js";
 import { librarySpelling } from "../library/override-library.js";
 import { withLibraryOverrides } from "../library/override-library.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
@@ -58,12 +65,13 @@ function add(to: Declarations, declared: Declared): void {
 }
 
 /** What `archives` declare, as analysis sees them. */
-function archiveDeclarations(archives: readonly StlibArchive[]): Declarations {
+const archiveDeclarations = (archives: readonly StlibArchive[]): Declarations =>
+  declarationsIn(withLibraryOverrides(withYieldedFunctions(archives)).archives);
+
+/** What each of `archives` declares, those a later step replaces too. */
+function declarationsIn(archives: readonly StlibArchive[]): Declarations {
   const result: Declarations = new Map();
-  const effective = withLibraryOverrides(
-    withYieldedFunctions(archives),
-  ).archives;
-  for (const archive of effective) {
+  for (const archive of archives) {
     const m = archive.manifest;
     if (m.name === STD_FUNCTIONS_LIBRARY) continue;
     const at = {
@@ -225,6 +233,101 @@ function namespacesOf(declarations: Declarations): Map<string, Set<string>> {
     }
   }
   return result;
+}
+
+/**
+ * The INTERNAL declarations of `archives` whose name another library declares
+ * openly, or a standard function or block has: renamed, they leave the bare
+ * name to that one. One `ast` writes as `NS.X` stays, as it is meant.
+ */
+export function hiddenInternalNames(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+): ClashRenames {
+  const renames: ClashRenames = new Map();
+  const declarations = declarationsIn(archives);
+  if (!hasInternal(declarations)) return renames;
+  const named = new Set<string>();
+  const qualified = new UseCollector(
+    {
+      bare: () => undefined,
+      qualified: (namespace, upper) => {
+        named.add(`${namespace}.${upper}`);
+        return undefined;
+      },
+    },
+    namespacesOf(declarations),
+    declaredNames(ast),
+  );
+  collectUses(qualified, ast, ast, archives);
+  for (const [upper, all] of declarations) {
+    const list = all.filter((d) => d.kind !== "enumeration value");
+    if (!isStandardFunctionName(upper) && list.every((d) => d.internal)) {
+      continue;
+    }
+    for (const { internal, archive, library, namespace } of list) {
+      if (
+        !internal ||
+        archive === undefined ||
+        named.has(`${namespace.toUpperCase()}.${upper}`) ||
+        clashRenameRefusal(archive, upper, archives, true) !== undefined ||
+        clashRenameTakenBy(archives, upper, library) !== undefined
+      ) {
+        continue;
+      }
+      addClashRename(renames, library, upper);
+    }
+  }
+  return renames;
+}
+
+/**
+ * `archives` with each INTERNAL enumeration that shares a value with an open
+ * one, with one of `ast` or with another open declaration, as qualified-only:
+ * the bare name is the other's.
+ * One of which `uses` tell that another value is used keeps them all.
+ */
+export function withInternalValuesHidden(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+  uses: readonly CompileError[],
+): StlibArchive[] {
+  const open = new Set<string>();
+  for (const { definition, qualifiedOnly } of ast.types) {
+    if (definition.kind !== "EnumDefinition" || qualifiedOnly === true) {
+      continue;
+    }
+    for (const m of definition.members) open.add(m.name.toUpperCase());
+  }
+  const types = archives.flatMap((a) => a.manifest.types);
+  for (const t of types) {
+    if (t.internal === true || t.qualifiedOnly === true) continue;
+    for (const m of t.members ?? []) open.add(m.name.toUpperCase());
+  }
+  for (const [upper, list] of declarationsIn(archives)) {
+    if (list.some((d) => !d.internal)) open.add(upper);
+  }
+  const hidden = types.filter(
+    (t) =>
+      t.internal === true &&
+      t.qualifiedOnly !== true &&
+      !uses.some((u) => u.message.includes(` of INTERNAL TYPE '${t.name}'`)) &&
+      t.members?.some((m) => open.has(m.name.toUpperCase())) === true,
+  );
+  if (hidden.length === 0) return [...archives];
+  return archives.map((a) =>
+    a.manifest.types.some((t) => hidden.includes(t))
+      ? {
+          ...a,
+          manifest: {
+            ...a.manifest,
+            types: a.manifest.types.map((t) =>
+              hidden.includes(t) ? { ...t, qualifiedOnly: true as const } : t,
+            ),
+          },
+        }
+      : a,
+  );
 }
 
 /**

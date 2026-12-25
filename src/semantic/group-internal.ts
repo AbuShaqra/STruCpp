@@ -21,7 +21,7 @@ import { isLifecycle } from "./oop-rules.js";
 const ownersOfFiles = new WeakMap<CompilationUnit, Map<string, string>>();
 
 /** The library of the group that declares what source file `file` holds. */
-function libraryOfFile(
+export function libraryOfFile(
   ast: CompilationUnit,
   file: string | undefined,
 ): string | undefined {

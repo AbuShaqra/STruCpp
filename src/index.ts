@@ -30,7 +30,9 @@ import {
 } from "./semantic/ambiguous-library-names.js";
 import type { InternalAccess } from "./semantic/group-internal.js";
 import {
+  hiddenInternalNames,
   internalLibraryNameUses,
+  withInternalValuesHidden,
   siblingInternalNameUses,
 } from "./semantic/internal-library-names.js";
 import { sourceNamesOverLibraryEnums } from "./semantic/type-utils.js";
@@ -2682,6 +2684,8 @@ function runPipeline(
   let namespaceLibraries: StlibArchive[] = [];
   /** Library declarations renamed past another library's of their name. */
   const clashRenames: ClashRenames = new Map();
+  /** INTERNAL ones renamed first, so that the bare name means an open one. */
+  let internalRenames: ClashRenames = new Map();
   /** Multi-library group ownership, once assigned after the AST merge. */
   let groupOwnership: LibraryGroupOwnership | undefined;
   /** Shared top-level names of a group compile, under library-scoped C++ names. */
@@ -3490,6 +3494,18 @@ function runPipeline(
       groupMetadata === undefined
         ? undefined
         : buildSiblingLibraryNamespaces(ast, groupMetadata);
+    // The bare name of an INTERNAL declaration means an open one of the name
+    if (groupMetadata === undefined) {
+      const hidden = hiddenInternalNames(ast, mergedOptions.libraries ?? []);
+      const renamed = renameClashingDeclarations(
+        mergedOptions.libraries ?? [],
+        hidden,
+      );
+      if (hidden.size > 0 && renamed.errors.length === 0) {
+        mergedOptions.libraries = renamed.archives;
+        internalRenames = hidden;
+      }
+    }
     // A bare name two libraries declare is the first's: warned, before the
     // lowerings make `NS.X` bare and hoist an array of arrays' element out of
     // its POU (each use is seen in its own POU, with its locals)
@@ -3548,6 +3564,13 @@ function runPipeline(
             mergedOptions.libraryName,
             locateSuperArgument,
           );
+    if (groupMetadata === undefined) {
+      mergedOptions.libraries = withInternalValuesHidden(
+        ast,
+        mergedOptions.libraries ?? [],
+        internalUses,
+      );
+    }
     // Libraries that share their INTERNAL items still build, with a warning
     if (
       (groupMetadata !== undefined ||
@@ -3739,6 +3762,9 @@ function runPipeline(
       );
       mergedOptions.libraries = renamed.archives;
       namespaceErrors.push(...renamed.errors.map(libraryError));
+    }
+    for (const [library, names] of internalRenames) {
+      for (const name of names) addClashRename(clashRenames, library, name);
     }
     // What a renamed declaration depends on may be hidden in turn: a few rounds
     for (let round = 0; round < 8; round++) {

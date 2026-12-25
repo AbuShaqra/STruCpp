@@ -897,7 +897,7 @@ export class ASTBuilder {
 
   /**
    * Build a MethodDeclaration from an interface method CST node.
-   * Interface methods are implicitly public and abstract.
+   * Interface methods are abstract, and public without an access specifier.
    */
   buildInterfaceMethodDeclaration(node: CstNode): MethodDeclaration {
     const children = node.children as CstChildren;
@@ -923,12 +923,18 @@ export class ASTBuilder {
       varBlocks.push(this.buildVarBlock(varBlockNode));
     }
 
+    const { access } = declaredAccessOf(children);
     return {
       kind: "MethodDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
       ...headerSemicolonOf(children, true),
-      visibility: "PUBLIC",
+      visibility:
+        access === undefined || access.specifier === "INTERNAL"
+          ? "PUBLIC"
+          : access.specifier,
+      ...(access?.specifier === "INTERNAL" ? { internal: true as const } : {}),
+      ...(access !== undefined ? { prototypeAccess: access } : {}),
       isAbstract: true,
       isFinal: false,
       isOverride: false,

@@ -337,6 +337,7 @@ import {
   inheritedMemberClashes,
   inheritedVariableClashes,
   interfaceAccessProblems,
+  interfaceDeclarationProblems,
   memberKindClashes,
   missingOverrideProblems,
   overrideAccessProblems,
@@ -2908,7 +2909,9 @@ export class SemanticAnalyzer {
             }
             if (
               own === undefined &&
-              this.inheritedInternal(ast, fb, fbMap, by) === "error"
+              (fb.properties.includes(by)
+                ? by.internal === true
+                : this.inheritedInternal(ast, fb, fbMap, by) === "error")
             ) {
               return { why: `its property '${by.name}' is INTERNAL`, by };
             }
@@ -6955,6 +6958,7 @@ export class SemanticAnalyzer {
       if (iface.library !== undefined) continue;
       this.reportOopProblems([
         ...prototypeProblems(iface),
+        ...interfaceDeclarationProblems(iface),
         ...repeatedInterfaceProblems(iface, ifaceDecls),
       ]);
     }
