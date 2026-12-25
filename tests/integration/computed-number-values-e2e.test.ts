@@ -381,7 +381,7 @@ int main() { strucpp::Program_MAIN p; p.run(); std::cout << p.R.get(); }`,
       {},
     );
     expect(warnings).toContain(
-      "MAX takes a computed value that may be negative as ULINT, where it counts as a large number; convert one of them",
+      "MAX takes a value that may be negative as ULINT, where it counts as a large number; convert one of them",
     );
   });
 
