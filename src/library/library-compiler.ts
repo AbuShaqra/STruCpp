@@ -111,6 +111,7 @@ import type {
 import { inoutPositionsOf } from "./block-parameter-order.js";
 import type {
   ASTNode,
+  DeclaredAccess,
   ArrayDefinition,
   BinaryExpression,
   CompilationUnit,
@@ -1226,8 +1227,11 @@ function parameterDirection(
 /** The visibility a program that loads the library sees, when not PUBLIC. */
 function manifestVisibility(member: MethodDeclaration | PropertyDeclaration): {
   visibility?: "PRIVATE" | "PROTECTED";
+  internal?: true;
 } {
-  if (member.internal === true) return { visibility: "PROTECTED" };
+  if (member.internal === true) {
+    return { visibility: "PROTECTED", internal: true };
+  }
   return member.visibility === "PUBLIC"
     ? {}
     : { visibility: member.visibility };
@@ -1236,7 +1240,10 @@ function manifestVisibility(member: MethodDeclaration | PropertyDeclaration): {
 /** The access of GET and SET for the manifest, where one has a specifier of its own. */
 function accessorVisibilities(
   prop: PropertyDeclaration,
-): Pick<LibraryPropertyEntry, "getVisibility" | "setVisibility"> {
+): Pick<
+  LibraryPropertyEntry,
+  "getVisibility" | "setVisibility" | "getInternal" | "setInternal"
+> {
   const exported = (accessor: Accessor): Visibility => {
     const access = accessorAccess(prop, accessor);
     return access.internal === true ? "PROTECTED" : access.visibility;
@@ -1247,6 +1254,12 @@ function accessorVisibilities(
       : {}),
     ...(prop.setterAccess !== undefined
       ? { setVisibility: exported("setter") }
+      : {}),
+    ...(prop.getterAccess?.specifier === "INTERNAL"
+      ? { getInternal: true as const }
+      : {}),
+    ...(prop.setterAccess?.specifier === "INTERNAL"
+      ? { setInternal: true as const }
       : {}),
   };
 }
@@ -1589,9 +1602,11 @@ function buildLibraryManifest(
   );
   // The globals' C++ names as the emitted code spells them
   const globalCppNames = globalCppNamesOf(input.emittedAst);
-  const withCppName = <T extends { name: string; cppName?: string }>(
+  const withCppName = <
+    T extends { name: string; cppName?: string; internal?: true },
+  >(
     entry: T,
-    node?: ASTNode & { name: string },
+    node?: ASTNode & { name: string; access?: DeclaredAccess },
   ): T => {
     if (node === undefined) {
       const cppName = input.renamed.get(entry.name.toUpperCase());
@@ -1601,6 +1616,7 @@ function buildLibraryManifest(
     const declared = libraryDeclaredNameOf(node) ?? node.name;
     const cppName = input.renamed.get(node.name.toUpperCase()) ?? node.name;
     entry.name = declared;
+    if (node.access?.specifier === "INTERNAL") entry.internal = true;
     if (cppName !== declared) entry.cppName = cppName;
     return entry;
   };

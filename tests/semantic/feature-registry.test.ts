@@ -136,6 +136,7 @@ const EXPECTED_FEATURE_IDS = [
   "pointer_time_conversions",
   "accessor_access_specifiers",
   "pou_access_specifiers",
+  "library_internal_access",
 ];
 
 const DEFAULT_FEATURE_IDS = [

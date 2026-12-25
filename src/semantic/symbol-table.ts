@@ -37,6 +37,7 @@ import type {
 import { walkAST } from "../ast-utils.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 import type { StlibArchive } from "../library/library-manifest.js";
+import type { InternalAccess } from "./group-internal.js";
 import {
   declarationNamed,
   declarationRenames,
@@ -4152,6 +4153,9 @@ export class SymbolTables {
 
   /** Default `VAR` members of source blocks are externally accessible (feature default_var_external_access). */
   public defaultVarExternalAccess = true;
+
+  /** Who compiles, for the INTERNAL members of libraries. */
+  internalAccess: InternalAccess = { librariesWarn: false };
 
   /** The resolved library archives, for a `--test` file's analysis. */
   resolvedLibraries: readonly StlibArchive[] = [];

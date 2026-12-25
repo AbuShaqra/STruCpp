@@ -13,7 +13,11 @@
 import { forTargetText } from "../frontend/for-target.js";
 import { bitRuns } from "../backend/bit-runs.js";
 import { escapingAddresses } from "./escaping-addresses.js";
-import { internalToOtherLibrary } from "./group-internal.js";
+import {
+  firstTold,
+  internalToOtherLibrary,
+  type InternalRefusal,
+} from "./group-internal.js";
 import { isInlineElementType } from "../frontend/lower-inline-array-elements.js";
 import { subrangeKey, withInlineTypeKeys } from "./inline-type-keys.js";
 import {
@@ -4002,7 +4006,8 @@ export class TypeChecker {
     type Level = {
       fb: FunctionBlockDeclaration;
       prop: PropertyDeclaration;
-      library: boolean;
+      /** The archive's library that declares the block. */
+      library: string | undefined;
     };
     // Each accessor comes from the nearest PROPERTY of the name that has it
     let nearest: Level | undefined;
@@ -4018,7 +4023,7 @@ export class TypeChecker {
         seenNames.add(current);
       }
       let fb: FunctionBlockDeclaration;
-      const library = librarySymbol !== undefined;
+      const library = librarySymbol?.libraryName;
       if (librarySymbol !== undefined) {
         fb = librarySymbol.declaration;
       } else {
@@ -4082,7 +4087,7 @@ export class TypeChecker {
     }: {
       fb: FunctionBlockDeclaration;
       prop: PropertyDeclaration;
-      library: boolean;
+      library: string | undefined;
     },
     accessor: Accessor,
     member: string,
@@ -4100,12 +4105,15 @@ export class TypeChecker {
       {
         kind: prop.kind,
         name: prop.name,
+        ...(own !== undefined ? { accessor: name } : {}),
         ...(access.internal === true ? { internal: true as const } : {}),
       },
       expr.sourceSpan.file,
+      this.symbolTables.internalAccess,
+      library,
     );
     if (visibility === "PUBLIC" && internal === undefined) return false;
-    if (this.testBody && !library) return false;
+    if (this.testBody && library === undefined) return false;
     const owner = fb.name.toUpperCase();
     const inside =
       !this.testBody &&
@@ -4119,8 +4127,17 @@ export class TypeChecker {
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:property:${member.toUpperCase()}`;
     if (this.unknownMemberReported.has(key)) return true;
     this.unknownMemberReported.add(key);
+    if (internal?.severity === "warning") {
+      this.addWarning(
+        internal.message,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return false;
+    }
     this.addError(
-      internal ??
+      internal?.message ??
         (this.testBody
           ? `Cannot access ${visibility} ${what} '${member}' of library FUNCTION_BLOCK '${fb.name}' from a test; a test reaches only the PUBLIC properties of a library block`
           : visibility === "PRIVATE"
@@ -20839,13 +20856,17 @@ export class TypeChecker {
     );
     if (!declaring) return;
     if (method.visibility === "PUBLIC") {
-      const refusal = internalToOtherLibrary(
-        this.ast,
-        declaring,
-        method,
-        span.file,
+      this.reportInternal(
+        internalToOtherLibrary(
+          this.ast,
+          declaring,
+          method,
+          span.file,
+          this.symbolTables.internalAccess,
+        ),
+        span,
+        error,
       );
-      if (refusal !== undefined) error(refusal, span);
       return;
     }
     if (this.currentFBName?.toUpperCase() === declaring.name.toUpperCase()) {
@@ -20865,6 +20886,23 @@ export class TypeChecker {
         : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'${unspecifiedAccess(method)}.`,
       span,
     );
+  }
+
+  /** Tell of a use of another library's INTERNAL method, a warning once per place. */
+  private reportInternal(
+    refusal: InternalRefusal | undefined,
+    span: SourceSpan,
+    error: (message: string, span: SourceSpan) => void,
+  ): void {
+    if (refusal === undefined) return;
+    if (refusal.severity === "error") {
+      error(refusal.message, span);
+      return;
+    }
+    if (!firstTold(this.symbolTables.internalAccess, refusal.message, span)) {
+      return;
+    }
+    this.addWarning(refusal.message, span.startLine, span.startCol, span.file);
   }
 
   /**
@@ -20893,7 +20931,21 @@ export class TypeChecker {
           .libraryMethods?.()
           ?.find((m) => m.name.toUpperCase() === methodUpper);
         if (method !== undefined) {
-          if (method.visibility === "PUBLIC") return;
+          if (method.visibility === "PUBLIC") {
+            this.reportInternal(
+              internalToOtherLibrary(
+                this.ast,
+                library,
+                method,
+                span.file,
+                this.symbolTables.internalAccess,
+                library.libraryName,
+              ),
+              span,
+              error,
+            );
+            return;
+          }
           const owner = library.name;
           const ownerUpper = owner.toUpperCase();
           const self = this.currentFBName?.toUpperCase();

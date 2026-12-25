@@ -99,7 +99,7 @@ export interface Redeclared {
 }
 
 /** Each block of a chain has its own FB_init, FB_reinit and FB_exit. */
-const isLifecycle = (member: { name: string }): boolean =>
+export const isLifecycle = (member: { name: string }): boolean =>
   /^FB_((RE)?INIT|EXIT)$/i.test(member.name);
 
 /** The METHODs of `fb` a base has too. A base's ACTION is no METHOD. */
@@ -149,6 +149,8 @@ export function overrideAccessProblems(
   fb: FunctionBlockDeclaration,
   bases: readonly FunctionBlockDeclaration[],
   iec3: boolean,
+  /** Members told of on their own: they replace another library's INTERNAL ones. */
+  told: ReadonlySet<MethodDeclaration | PropertyDeclaration> = new Set(),
 ): OopProblem[] {
   type Pair = {
     own: MethodDeclaration | PropertyDeclaration;
@@ -167,10 +169,10 @@ export function overrideAccessProblems(
     }
   }
   const accessors = fb.properties.flatMap((own) =>
-    accessorOverrideProblems(fb, own, bases),
+    told.has(own) ? [] : accessorOverrideProblems(fb, own, bases),
   );
   const members = pairs.flatMap(({ own, base, from }) => {
-    if (own.isOverride !== true) return [];
+    if (own.isOverride !== true || told.has(own)) return [];
     const what = `${kindOf(own)} '${own.name}' of FUNCTION_BLOCK '${fb.name}'`;
     if (base.visibility === "PRIVATE") {
       return [

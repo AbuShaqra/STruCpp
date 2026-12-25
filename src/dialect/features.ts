@@ -696,6 +696,11 @@ export const FEATURES = Object.freeze(
         "PUBLIC, PRIVATE and PROTECTED on a PROGRAM, FUNCTION, FUNCTION_BLOCK, INTERFACE or TYPE",
       constructs: ["PUBLIC, PRIVATE or PROTECTED of a declaration"],
     },
+    library_internal_access: {
+      docs: "a library that uses an `INTERNAL` declaration of another library builds, with a warning ([below](#internal-declarations-of-a-library)); a program's use is an error in every set",
+      summary: "a library using another library's INTERNAL declaration",
+      constructs: ["INTERNAL declaration of another library"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

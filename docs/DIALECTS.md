@@ -216,6 +216,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `pointer_time_conversions`      | `TO_TIME(p)`, `TO_LTIME(p)`, `TO_DT(p)` and the other conversions to a duration or a date convert the address a POINTER TO holds, with a warning; without it they are refused                                                                                                                                                                                                                                                                 |
 | `accessor_access_specifiers`    | an access specifier on one accessor of a `PROPERTY`, `SET PROTECTED`, which replaces the `PROPERTY`'s for it ([below](#access-specifiers-of-get-and-set))                                                                                                                                                                                                                                                                                     |
 | `pou_access_specifiers`         | `PUBLIC`, `PRIVATE` and `PROTECTED` after `PROGRAM`, `FUNCTION`, `FUNCTION_BLOCK`, `INTERFACE` and `TYPE`, read without effect; `INTERNAL` there is IEC 61131-3's own (6.9.2) and needs no feature                                                                                                                                                                                                                                            |
+| `library_internal_access`       | a library that uses an `INTERNAL` declaration of another library builds, with a warning ([below](#internal-declarations-of-a-library)); a program's use is an error in every set                                                                                                                                                                                                                                                              |
 
 ### Query operators
 
@@ -655,6 +656,7 @@ When a feature is off the compile fails with an error at the construct's own lin
 | `w.K` with a constant `K` | `constant_bit_access` | `A bit selected by the constant 'K' needs the feature constant_bit_access; write the number of the bit` |
 | `SET PROTECTED ... END_SET` in a `PROPERTY` | `accessor_access_specifiers` | `Access specifier PROTECTED of SET needs the feature accessor_access_specifiers` |
 | `FUNCTION PUBLIC F` | `pou_access_specifiers` | `PUBLIC of a FUNCTION needs the feature pou_access_specifiers`; `INTERNAL` needs none |
+| `F()`, `INTERNAL` to another library, in a library | `library_internal_access` | `Library 'LibB' uses INTERNAL FUNCTION 'F' of library 'LibA', which is open to 'LibA' only` |
 | `TO_DT(p)` of a `POINTER TO` | `pointer_time_conversions` | `'TO_DT' cannot convert an address, got POINTER TO BYTE: write '^' after the pointer to convert what it points to` |
 | `ARRAY[0..E1#B + 1]`, `V1 := E1#B + 1` (an operator on an enumeration in a constant) | `enum_integer_ops` | `'+' on the enumeration value 'E1#B' in a constant needs the feature enum_integer_ops`; an enumeration's own values may define its others, `White := Red OR Blue` |
 | `x := fb.M()`, `x := F()` of a METHOD or FUNCTION without a result | `void_call_results` | `METHOD 'M' returns no value: call it as a statement`; with the feature `x` gets its first `VAR_OUTPUT`, and one without any is refused with the same message, as is an ACTION |
@@ -1237,8 +1239,23 @@ cannot be overridden, and an accessor an INTERFACE asks for is `PUBLIC`, as in T
 ### Access specifiers of declarations
 
 `INTERNAL` after `PROGRAM`, `FUNCTION`, `FUNCTION_BLOCK`, `INTERFACE` or `TYPE` is taken in every set (IEC 61131-3, 6.9.2). `PUBLIC`, `PRIVATE`
-and `PROTECTED` there need `pou_access_specifiers` (TwinCAT set). None of them has an effect: a program that loads a library also reaches
-what the library declares `INTERNAL`.
+and `PROTECTED` there need `pou_access_specifiers` (TwinCAT set) and have no effect.
+
+### INTERNAL declarations of a library
+
+What a library declares `INTERNAL` is open to that library only, in every set (IEC 61131-3, 6.9.2; TwinCAT C0077, C0292). A program that
+names it, as a type, a base, an INTERFACE, a call or an enumeration value, bare or as `NS.X`, has an error: `INTERNAL FUNCTION 'F' of
+library 'LibA' cannot be used: it is open to 'LibA' only`. Only names written in the compiled source count: a block of the library whose
+base, inputs or outputs are `INTERNAL` types is used as any other.
+
+Libraries that use each other's `INTERNAL` declarations still build, one by one and as a group (`--compile-libs`): with
+`library_internal_access` (TwinCAT set) each use is a warning, `Library 'LibB' uses INTERNAL FUNCTION 'F' of library 'LibA', which is
+open to 'LibA' only`. Without the feature, and with `--strict`, it is an error. The archive records `INTERNAL`, so a library compiled
+by an older version refuses nothing until it is compiled again.
+
+The same holds for an `INTERNAL` `METHOD`, `PROPERTY`, `GET` or `SET` of a library's block (TwinCAT C0292, C0293), also in a block derived
+from it, bare or through `THIS^` and `SUPER^`: `Cannot call INTERNAL method 'M' of 'FB': it is open to library 'LibA' only.` A derived
+block outside the library cannot override it either. An archive of an older version has it as `PROTECTED`.
 
 ### Inputs left out of a call
 

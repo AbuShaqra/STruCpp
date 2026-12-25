@@ -118,7 +118,8 @@
     "constant_bit_access",
     "pointer_time_conversions",
     "accessor_access_specifiers",
-    "pou_access_specifiers"
+    "pou_access_specifiers",
+    "library_internal_access"
   ],
   "semantics": {}
 }

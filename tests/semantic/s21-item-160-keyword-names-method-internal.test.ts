@@ -158,7 +158,7 @@ END_PROGRAM`;
     ).toEqual([]);
   });
 
-  it("exports METHOD/PROPERTY INTERNAL as PROTECTED in a library archive", () => {
+  it("exports METHOD/PROPERTY INTERNAL in a library archive, PROTECTED to an older reader", () => {
     const lib = compileStlib(
       [
         {
@@ -186,6 +186,8 @@ END_FUNCTION_BLOCK`,
     expect(fb.properties?.find((p) => p.name === "PVAL")?.visibility).toBe(
       "PROTECTED",
     );
+    expect(fb.methods?.[0]?.internal).toBe(true);
+    expect(fb.properties?.[0]?.internal).toBe(true);
     const r = compile(
       `PROGRAM Main
 VAR fb : FB; w : INT; END_VAR
@@ -195,8 +197,8 @@ END_PROGRAM`,
       { headerFileName: "generated.hpp", libraries: [lib.archive!] },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot access PROTECTED property 'PVal' of 'FB' from 'PROGRAM'.",
-      "Cannot call PROTECTED method 'M' of 'FB' from 'PROGRAM'.",
+      "Cannot access INTERNAL property 'PVal' of 'FB': it is open to library 'internal-lib' only.",
+      "Cannot call INTERNAL method 'M' of 'FB': it is open to library 'internal-lib' only.",
     ]);
   });
 

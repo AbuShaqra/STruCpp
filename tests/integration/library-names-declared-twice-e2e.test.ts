@@ -641,9 +641,11 @@ describe("INTERNAL members of another library of the group", () => {
     ["derived", ST_26],
     ["super", ST_27],
   ];
-  it.each(INTERNAL_USES)("refuses %s", (_title, source) => {
-    const { errors } = compiledGroup({ LA: ST_18, LB: source });
-    expect(errors.map((e) => e.message)).toEqual([
+  it.each(INTERNAL_USES)("warns of %s", (_title, source) => {
+    const { errors, warnings } = compiledGroup({ LA: ST_18, LB: source });
+    expect(errors).toEqual([]);
+    const told = warnings.map((w) => w.message);
+    expect(told.filter((m) => m.includes("INTERNAL"))).toEqual([
       expect.stringMatching(
         /^Cannot (call INTERNAL method 'MI'|access INTERNAL property 'Pr') of 'FI' from library 'LB': it is open to library 'LA' only\.$/i,
       ),

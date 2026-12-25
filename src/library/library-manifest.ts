@@ -39,6 +39,8 @@ export interface LibraryEffects {
 export interface LibraryFunctionEntry {
   /** Function name */
   name: string;
+  /** Declared INTERNAL: open to its own library only. Absent in older archives. */
+  internal?: true;
   /** The C++ name, when it is not `name`: one that cannot keep its name beside the runtime (`NAME__L`). Absent in older archives. */
   cppName?: string;
   /** Effects beyond the parameters (see LibraryEffects). */
@@ -239,6 +241,8 @@ export interface LibraryMethodEntry {
   >;
   /** Declared visibility when not PUBLIC. */
   visibility?: "PRIVATE" | "PROTECTED";
+  /** Declared INTERNAL; `visibility` says PROTECTED for an older reader. Absent in older archives. */
+  internal?: true;
   /** This entry is a lowered ACTION; callers may bind the block's inputs/outputs by name. */
   fromAction?: true;
   /** Declared FINAL: no derived block may declare it again. Absent in older archives, whose C++ says so. */
@@ -271,10 +275,16 @@ export interface LibraryPropertyEntry {
   /** Declared visibility when not PUBLIC. Optional, no format bump: absent
    *  (an older archive, or a PUBLIC property) reads as PUBLIC. */
   visibility?: "PRIVATE" | "PROTECTED";
+  /** Declared INTERNAL, as in `LibraryMethodEntry`. */
+  internal?: true;
   /** GET's own access, when it is declared with one; it replaces `visibility`. */
   getVisibility?: "PUBLIC" | "PRIVATE" | "PROTECTED";
   /** SET's own access, as `getVisibility`. */
   setVisibility?: "PUBLIC" | "PRIVATE" | "PROTECTED";
+  /** `GET INTERNAL`, as `internal`. */
+  getInternal?: true;
+  /** `SET INTERNAL`, as `internal`. */
+  setInternal?: true;
   /** Declared FINAL. Absent in older archives. */
   isFinal?: true;
   /** Declared ABSTRACT. Absent in older archives. */
@@ -287,6 +297,8 @@ export interface LibraryPropertyEntry {
 export interface LibraryFBEntry {
   /** Function block name */
   name: string;
+  /** Declared INTERNAL: open to its own library only. Absent in older archives. */
+  internal?: true;
   /** Declared FINAL: no block may extend it. Absent in older archives. */
   isFinal?: true;
   /** Declared ABSTRACT: it has no instances. Absent in older archives. */
@@ -437,6 +449,8 @@ export interface LibraryFBEntry {
 export interface LibraryInterfaceEntry {
   /** Interface name */
   name: string;
+  /** Declared INTERNAL: open to its own library only. Absent in older archives. */
+  internal?: true;
   /** The C++ name, when it is not `name`: one that cannot keep its name beside the runtime (`NAME__L`). */
   cppName?: string;
   /** The library whose identical declaration this is; it has no C++ of its own here. */
@@ -459,6 +473,8 @@ export interface LibraryInterfaceEntry {
 export interface LibraryTypeEntry {
   /** Type name */
   name: string;
+  /** Declared INTERNAL: open to its own library only. Absent in older archives. */
+  internal?: true;
   /** The name it is declared under, where this compile gave it another. Never written to an archive. */
   declaredName?: string;
   /** For an alias of `REFERENCE TO ARRAY[..] OF T`: that type. Such an alias has no C++ of its own: a consumer writes the inline form for it. */

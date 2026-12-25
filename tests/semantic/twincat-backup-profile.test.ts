@@ -61,6 +61,7 @@ const EXPECTED_FEATURES = [
   "integer_into_pointer",
   "interface_zero",
   "library_inout_arguments",
+  "library_internal_access",
   "library_namespaces",
   "literal_references",
   "memory_builtins",
