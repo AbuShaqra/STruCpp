@@ -109,6 +109,8 @@ interface ListAccess {
   forNamespace?: true;
   /** The path starts at a variable of this list of a sibling's, named bare. */
   ownList?: string;
+  /** The path starts at a list of the sources that a local name hides. */
+  pastLocal?: true;
   /** The list's library, where the access was refused. */
   library?: string;
 }
@@ -935,7 +937,11 @@ export function lowerLibraryNamespaces(
     if (inSpace !== undefined && third !== undefined) {
       if (!options.enabled) return undefined;
       if (space?.source === true) {
-        return { path: path.slice(1), settled: true };
+        return {
+          path: path.slice(1),
+          settled: true,
+          ...(locals.has(member) ? { pastLocal: true as const } : {}),
+        };
       }
       return listVariable([space!], member, path.slice(1), span);
     }
@@ -1030,6 +1036,7 @@ export function lowerLibraryNamespaces(
     if (at.library !== undefined) v.libraryQualified = at.library;
     if (at.forNamespace === true) v.listForNamespace = true;
     if (at.ownList !== undefined) v.ownList = at.ownList;
+    if (at.pastLocal === true) v.globalDot = v.sourceSpan;
     const [name, ...rest] = at.path;
     v.name = name!;
     v.fieldAccess = [...rest, ...v.fieldAccess.slice(fields.length)];
@@ -1665,6 +1672,7 @@ export function lowerLibraryNamespaces(
             functionName: path.slice(-2).join("."),
             arguments: args,
             sourceSpan,
+            ...(listed?.pastLocal === true ? { globalDot: sourceSpan } : {}),
           });
           lowerNode(n, locals, bound);
           break;
@@ -1738,6 +1746,7 @@ export function lowerLibraryNamespaces(
             }
             if (listed.forNamespace === true) call.listForNamespace = true;
             if (listed.ownList !== undefined) call.ownList = listed.ownList;
+            if (listed.pastLocal === true) call.globalDot = call.sourceSpan;
             break;
           }
           const dot = call.functionName.indexOf(".");

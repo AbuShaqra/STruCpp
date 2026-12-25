@@ -770,6 +770,42 @@ function chunkDepIndex(
       }
     }
   }
+  // `ALIAS.v` and `ALIAS#v`: the C++ names the alias
+  const aliasBases = new Map<string, string>();
+  for (const t of ast.types) {
+    const def = t.definition;
+    if (
+      def.kind !== "TypeReference" ||
+      (def.referenceKind ?? "none") !== "none" ||
+      def.arrayDimensions !== undefined
+    ) {
+      continue;
+    }
+    aliasBases.set(t.name.toUpperCase(), def.name.toUpperCase());
+  }
+  const ownAliases = [...aliasBases.keys()];
+  for (const t of dependencies.flatMap((d) => d.manifest.types)) {
+    if (t.kind !== "alias" || typeof t.baseType !== "string") continue;
+    for (const name of [t.name, t.cppName ?? t.name]) {
+      const upper = name.toUpperCase();
+      if (!aliasBases.has(upper)) {
+        aliasBases.set(upper, t.baseType.toUpperCase());
+      }
+    }
+  }
+  for (const alias of aliasBases.keys()) {
+    let name: string | undefined = alias;
+    const seen = new Set<string>();
+    while (name !== undefined && !enumMembersOf.has(name) && !seen.has(name)) {
+      seen.add(name);
+      name = aliasBases.get(name);
+    }
+    const members = name === undefined ? undefined : enumMembersOf.get(name);
+    if (members !== undefined) enumMembersOf.set(alias, members);
+  }
+  for (const alias of ownAliases) {
+    if (enumMembersOf.has(alias)) own.add(alias);
+  }
   const enumMembers: EnumIndex = {
     ownerOf: enumOwnerOf,
     membersOf: enumMembersOf,
