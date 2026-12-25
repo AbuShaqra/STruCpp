@@ -613,6 +613,17 @@ export function ownGlobalCppNames(
     ...globals.map((g) => g.toUpperCase()),
     ...declaredNames,
   ]);
+  // A local `shr_` would hide the global `shr` emitted as `SHR_`
+  if (globals.some((g) => RUNTIME_NAMESPACE_NAMES.has(g.toUpperCase()))) {
+    walkAST(ast, (n) => {
+      if (n.kind !== "VarBlock") return;
+      const block = n as VarBlock;
+      if (block.blockType === "VAR_GLOBAL") return;
+      for (const d of block.declarations) {
+        for (const name of d.names) taken.add(name.toUpperCase());
+      }
+    });
+  }
   for (const g of globals) {
     const upper = g.toUpperCase();
     if (names.has(upper)) continue;

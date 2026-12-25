@@ -22,6 +22,7 @@ import type {
   VarDeclaration,
   VariableExpression,
   FunctionCallExpression,
+  MethodCallExpression,
   ForStatement,
   InterfaceDeclaration,
   ActionDeclaration,
@@ -688,9 +689,16 @@ export function applySharedDeclarationNames(
   }
   /** Upper-cased library and list -> the names its variables have before renaming. */
   const listVariables = new Map<string, Map<string, Set<string>>>();
+  /** Upper-cased library -> its globals: `NS.x.y` is a member of its global x, not of a list x. */
+  const globalsOf = new Map<string, Set<string>>();
   for (const block of ast.globalVarBlocks) {
     const list = block.globalListName?.toUpperCase();
     const library = libraryOf(block)?.toUpperCase();
+    if (library !== undefined && block.qualifiedOnly !== true) {
+      const known = globalsOf.get(library) ?? new Set<string>();
+      for (const n of varNames([block])) known.add(n);
+      globalsOf.set(library, known);
+    }
     if (list === undefined || library === undefined) continue;
     const lists = listVariables.get(library) ?? new Map<string, Set<string>>();
     const variables = lists.get(list) ?? new Set<string>();
@@ -745,6 +753,9 @@ export function applySharedDeclarationNames(
     };
     const own = ctx.library?.toUpperCase() ?? "";
     const spaceOf = [...namespaceOf].find(([, ns]) => ns === first)?.[0];
+    // Of the library's own global x, `NS.x.y` stays for the namespace lowering
+    const isGlobal =
+      spaceOf !== undefined && globalsOf.get(spaceOf)?.has(second) === true;
     if (
       options.namespaces === true &&
       spaceOf !== undefined &&
@@ -752,7 +763,7 @@ export function applySharedDeclarationNames(
       (own === spaceOf || listVariables.get(own)?.has(first) !== true)
     ) {
       // A list named like its library: `LA.g` is lowered as the library's g
-      if (third === undefined) return undefined;
+      if (third === undefined || isGlobal) return undefined;
       if (second === first) return path.slice(1);
       return listVariables.get(spaceOf)?.has(second) === true
         ? resolved(spaceOf, second, 2)
@@ -779,8 +790,23 @@ export function applySharedDeclarationNames(
         1,
       );
     }
-    if (options.namespaces !== true || third === undefined) return undefined;
+    if (options.namespaces !== true || third === undefined || isGlobal) {
+      return undefined;
+    }
     return spaceOf === undefined ? undefined : resolved(spaceOf, second, 2);
+  };
+  /** `NS.LIST.x` lost its namespace: past a local or global of the list's name it still means the list. */
+  const keepList = (
+    node: VariableExpression | FunctionCallExpression,
+    written: readonly string[],
+    path: readonly string[],
+    shadow: ReadonlySet<string>,
+  ): void => {
+    const list = written[1]?.toUpperCase();
+    if (path.length >= written.length || list === undefined) return;
+    if (!shadow.has(list) && !notLists.has(list)) return;
+    node.globalDot = node.sourceSpan;
+    node.namesList = true;
   };
   const stNamespaces = new Map(
     metadata.libraries.map((l) => [
@@ -1114,16 +1140,54 @@ export function applySharedDeclarationNames(
         }
         return;
       }
+      case "MethodCallExpression": {
+        // `NS.LIST.fb(...)` reads as a METHOD of `NS.LIST`
+        const { object, methodName, sourceSpan } = node as MethodCallExpression;
+        if (
+          object.kind !== "VariableExpression" ||
+          (object.globalDot === undefined &&
+            shadow.has(object.name.toUpperCase()))
+        ) {
+          break;
+        }
+        const fields = leadingFields(object);
+        if (
+          fields.length !== 1 ||
+          (object.accessChain?.length ?? 1) !== 1 ||
+          object.subscripts.length > 0 ||
+          object.isDereference
+        ) {
+          break;
+        }
+        const written = [object.name, ...fields, methodName];
+        const path = listPath(written, ctx, sourceSpan);
+        if (path?.length !== 2) break;
+        const { arguments: args, omittedArguments } =
+          node as MethodCallExpression;
+        const call: FunctionCallExpression = {
+          kind: "FunctionCallExpression",
+          functionName: path.join("."),
+          arguments: args,
+          sourceSpan,
+          ...(omittedArguments !== undefined ? { omittedArguments } : {}),
+        };
+        keepList(call, written, path, shadow);
+        const target = node as unknown as Record<string, unknown>;
+        for (const key of Object.keys(target)) delete target[key];
+        Object.assign(target, call);
+        break;
+      }
       case "FunctionCallExpression": {
         const call = node as FunctionCallExpression;
         const parts = call.functionName.split(".");
         const head = parts[0]!.toUpperCase();
         if (call.ownList !== undefined) {
           call.ownList = mappedListName(map, call.ownList);
-        } else if (!shadow.has(head)) {
+        } else if (call.globalDot !== undefined || !shadow.has(head)) {
           const path = listPath(parts, ctx, call.sourceSpan);
           const instance = map.get(head);
           if (path !== undefined) {
+            keepList(call, parts, path, shadow);
             call.functionName = path.join(".");
           } else if (
             instance?.globals !== undefined &&
@@ -1159,14 +1223,17 @@ export function applySharedDeclarationNames(
       case "VariableExpression": {
         const v = node as VariableExpression;
         const upper = v.name.toUpperCase();
+        const isHidden = v.globalDot === undefined && shadow.has(upper);
         if (v.ownList !== undefined) {
           v.ownList = mappedListName(map, v.ownList);
           break;
         }
-        if (v.typedLiteral !== true && !shadow.has(upper)) {
+        if (v.typedLiteral !== true && !isHidden) {
           const fields = leadingFields(v);
-          const path = listPath([v.name, ...fields], ctx, v.sourceSpan);
+          const written = [v.name, ...fields];
+          const path = listPath(written, ctx, v.sourceSpan);
           if (path !== undefined) {
+            keepList(v, written, path, shadow);
             setLeadingFields(v, fields.length, path);
             break;
           }
@@ -1174,7 +1241,7 @@ export function applySharedDeclarationNames(
         const entry = map.get(upper);
         if (v.typedLiteral === true && entry?.types !== undefined) {
           v.name = entry.types.emittedName;
-        } else if (!shadow.has(upper)) {
+        } else if (!isHidden) {
           if (entry !== undefined) {
             const fieldName =
               v.fieldAccess[0] ??

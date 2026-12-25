@@ -19986,13 +19986,13 @@ export class TypeChecker {
 
   /** A STRUCT variable alone, in a call written `NS.s.fb(...)`. */
   private isStructObject(object: VariableExpression, scope: Scope): boolean {
-    if (object.libraryQualified === undefined || this.hasMemberAccess(object)) {
-      return false;
-    }
+    if (this.hasMemberAccess(object)) return false;
     const owner = this.memberChainOwner(object, scope);
+    if (owner === undefined) return false;
+    const name = this.aliasTarget(owner.name);
     return (
-      owner !== undefined &&
-      this.resolveNamedType(this.aliasTarget(owner.name)).typeKind === "struct"
+      this.isStructType(name) ||
+      this.resolveNamedType(name).typeKind === "struct"
     );
   }
 

@@ -675,6 +675,8 @@ export function settleValuesBesideInternal(
       }
     }
   }
+  /** The uses of each library: settled once every VAR_EXTERNAL has its new name, a base's too. */
+  const settleUses: (() => void)[] = [];
   for (const { name, view } of compiled) {
     const meant = new Map<string, string>();
     const globalOf = globalsMeant(name, globals, owners);
@@ -765,73 +767,78 @@ export function settleValuesBesideInternal(
       }
       if (named.size > 0) externals.set(pou.name.toUpperCase(), named);
     }
-    const blocks = new Map(
-      others.functionBlocks.map((fb) => [fb.name.toUpperCase(), fb]),
-    );
-    for (const pou of externals.size === 0 ? [] : pous) {
-      // A derived block has its base's too
-      const named = new Map(externals.get(pou.name.toUpperCase()));
-      let base =
-        pou.kind === "FunctionBlockDeclaration" ? pou.extends : undefined;
-      const seen = new Set<string>();
-      while (base !== undefined && !seen.has(base.toUpperCase())) {
-        const upper = base.toUpperCase();
-        seen.add(upper);
-        for (const [n, global] of externals.get(upper) ?? []) {
-          if (!named.has(n)) named.set(n, global);
-        }
-        base = blocks.get(upper)?.extends;
-      }
-      if (named.size === 0) continue;
-      // The uses, no longer hidden by the declaration
-      collectUses(
-        new UseCollector(
-          { bare: () => undefined },
-          namespaceNames(archives),
-          withoutGlobals,
-          undefined,
-          undefined,
-          undefined,
-          (node, head) => {
-            const global = named.get(head.toUpperCase());
-            if (global !== undefined) markGlobal(node, head, global);
-          },
-        ),
-        {
-          ...others,
-          types: [],
-          globalVarBlocks: [],
-          programs: pou.kind === "ProgramDeclaration" ? [pou] : [],
-          functions: pou.kind === "FunctionDeclaration" ? [pou] : [],
-          functionBlocks: pou.kind === "FunctionBlockDeclaration" ? [pou] : [],
-        },
-        ast,
-        archives,
+    settleUses.push(() => {
+      const blocks = new Map(
+        others.functionBlocks.map((fb) => [fb.name.toUpperCase(), fb]),
       );
-    }
-    const collector = new UseCollector(
-      { bare: () => undefined },
-      namespaceNames(archives),
-      // A global of its own is what `globalOf` tells of
-      withoutGlobals,
-      undefined,
-      undefined,
-      (v) => {
-        if (v.ownList !== undefined) return;
-        const upper = v.name.toUpperCase();
-        if (globalOf.has(upper) || ownGlobals.has(upper)) return;
-        const enumeration = meant.get(upper);
-        if (enumeration !== undefined) v.defaultEnumType = enumeration;
-        else if (globals.has(upper) && owners.has(upper)) v.besideGlobal = true;
-      },
-      (node, head) => {
-        const upper = head.toUpperCase();
-        const global = globalOf.get(upper) ?? loadedOf.get(upper);
-        if (global !== undefined) markGlobal(node, head, global);
-      },
-    );
-    collectUses(collector, others, ast, archives);
+      for (const pou of externals.size === 0 ? [] : pous) {
+        // A derived block has its base's too
+        const named = new Map(externals.get(pou.name.toUpperCase()));
+        let base =
+          pou.kind === "FunctionBlockDeclaration" ? pou.extends : undefined;
+        const seen = new Set<string>();
+        while (base !== undefined && !seen.has(base.toUpperCase())) {
+          const upper = base.toUpperCase();
+          seen.add(upper);
+          for (const [n, global] of externals.get(upper) ?? []) {
+            if (!named.has(n)) named.set(n, global);
+          }
+          base = blocks.get(upper)?.extends;
+        }
+        if (named.size === 0) continue;
+        // The uses, no longer hidden by the declaration
+        collectUses(
+          new UseCollector(
+            { bare: () => undefined },
+            namespaceNames(archives),
+            withoutGlobals,
+            undefined,
+            undefined,
+            undefined,
+            (node, head) => {
+              const global = named.get(head.toUpperCase());
+              if (global !== undefined) markGlobal(node, head, global);
+            },
+          ),
+          {
+            ...others,
+            types: [],
+            globalVarBlocks: [],
+            programs: pou.kind === "ProgramDeclaration" ? [pou] : [],
+            functions: pou.kind === "FunctionDeclaration" ? [pou] : [],
+            functionBlocks:
+              pou.kind === "FunctionBlockDeclaration" ? [pou] : [],
+          },
+          ast,
+          archives,
+        );
+      }
+      const collector = new UseCollector(
+        { bare: () => undefined },
+        namespaceNames(archives),
+        // A global of its own is what `globalOf` tells of
+        withoutGlobals,
+        undefined,
+        undefined,
+        (v) => {
+          if (v.ownList !== undefined) return;
+          const upper = v.name.toUpperCase();
+          if (globalOf.has(upper) || ownGlobals.has(upper)) return;
+          const enumeration = meant.get(upper);
+          if (enumeration !== undefined) v.defaultEnumType = enumeration;
+          else if (globals.has(upper) && owners.has(upper))
+            v.besideGlobal = true;
+        },
+        (node, head) => {
+          const upper = head.toUpperCase();
+          const global = globalOf.get(upper) ?? loadedOf.get(upper);
+          if (global !== undefined) markGlobal(node, head, global);
+        },
+      );
+      collectUses(collector, others, ast, archives);
+    });
   }
+  for (const settle of settleUses) settle();
   spellConstantValues(ast);
 }
 
