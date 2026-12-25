@@ -1,0 +1,167 @@
+1A	claude/fix-1a-calls	trig_01T2nWUUsxgaiFtEA8xZcf6J	2026-12-24T10:42Z	done, in a merge job
+1B	claude/fix-1b-reference-locks	trig_01P2Wy62rMvyiqkt1jbLp2jy	2026-12-24T10:42Z	merged-into-fix/cloud-packages
+1C	claude/fix-1c-defaults	trig_01RXqezM6FBXB2QngEtuxMbb	2026-12-24T10:42Z	merged-into-fix/cloud-packages
+1D	claude/fix-1d-bounds	trig_017Ztw9SKcoP4CXR3zpn36Q6	2026-12-24T10:42Z	merged-into-fix/cloud-packages
+1E	claude/fix-1e-names	trig_01NC4f9LJQ1EajrdJRQGvxor	2026-12-24T10:42Z	merged-into-fix/cloud-packages
+1F	claude/fix-1f-test-files	trig_01FqemNfsaEicbSEbgD4s51G	2026-12-24T10:44Z	merged-into-fix/cloud-packages
+1G	claude/fix-1g-init-exit	trig_01Xpw7RqyizfpmYMPk4uKZqF	2026-12-24T10:42Z	merged-into-fix/cloud-packages
+2A+2B	claude/fix-2-missing-checks	trig_01DdQLbVAu8ME75Sg8462AHB	2026-12-24T10:44Z	done, in a merge job
+3A	claude/fix-3a-size-limits	cse_01F74xWZbWrtgYQkSAREjYuj	2026-12-24T10:46Z	merged-into-fix/cloud-packages
+3B	claude/fix-3b-arrays-pointers	cse_01F74xWaNHf2DUE7GEnZrZHx	2026-12-24T10:47Z	merged-into-fix/cloud-packages
+3C	claude/fix-3c-library-names	cse_01F74xWZGhnUYDhvm9pDXYyu	2026-12-24T10:47Z	merged-into-fix/cloud-packages
+3D	claude/fix-3d-refusals	cse_01F74xWYZX2c1EP7mbDJRAyB	2026-12-24T10:47Z	merged-into-fix/cloud-packages
+4A	claude/fix-4a-enums-labels	cse_01F74xWc9t6ebm1mFCE8y6wR	2026-12-24T10:47Z	merged-into-fix/cloud-packages
+4B	claude/fix-4b-addresses-for	cse_01F74xWbtC2BgXo8FofPMkjV	2026-12-24T10:47Z	merged-into-fix/cloud-packages
+4C	claude/fix-4c-pragmas-dialect	cse_01F74xWZBKL2quenxuSHKPe3	2026-12-24T10:47Z	merged-into-fix/cloud-packages
+5A	claude/fix-5a-messages	cse_01F74xWcZ9pKv3VVmzmXsn9Z	2026-12-24T10:47Z	merged-into-fix/cloud-packages
+5B	claude/fix-5b-runtime-checks	cse_01F74xWcNfYGaeeGvcugUxSp	2026-12-24T10:47Z	done, in a merge job
+hunt 01	claude/hunt-01-numbers	cse_01F74xWcX1atSQg5hJiYKG9d	2026-12-24T10:48Z	done
+hunt 02	claude/hunt-02-strings	cse_01F74xWcLGRrFo7eqy5os2gz	2026-12-24T10:48Z	done, findings in packages 9A-12B
+hunt 03	claude/hunt-03-oop	cse_01F74xWZ9UDFiUHNriFBL5ne	2026-12-24T10:48Z	done, findings in packages 6A-8B
+hunt 04	claude/hunt-04-composites	cse_01F74xWYwYM9PiLEH8TB8gmv	2026-12-24T10:48Z	done, findings in packages 9A-12B
+hunt 05	claude/hunt-05-libraries	cse_01F74xWckwV8A62qWDeASXpo	2026-12-24T10:48Z	done
+hunt 06	claude/hunt-06-pointers	cse_01F74xWbKYz4EFJnwSEhv8cc	2026-12-24T10:50Z	done, findings in packages 9A-12B
+hunt 07	claude/hunt-07-configuration	cse_01F74xWZTD3abXAcPQFvAohL	2026-12-24T10:50Z	done, findings in packages 6A-8B
+hunt 08	claude/hunt-08-statements	cse_01F74xWbe4iAwF4BQxMUS52U	2026-12-24T10:50Z	done
+hunt 09	claude/hunt-09-front-end	cse_01F74xWbXQ7x5TTcNmnaKan5	2026-12-24T16:27Z	done, package 23
+hunt 10	claude/hunt-10-test-framework	cse_01F74xWbSzTL7zfZQCZpQQzm	2026-12-24T10:50Z	done
+hunt 11	claude/hunt-11-enumerations	cse_01F74xWbtwvUmfVXCKLabFcm	2026-12-24T10:50Z	done, findings in packages 6A-8B
+hunt 12	claude/hunt-12-dialects	cse_01F74xWcb2vZoPDUiZ7ptsxX	2026-12-24T10:50Z	done
+hunt 13	claude/hunt-13-standard-library	cse_01F74xWbxZhtRQLkrhq26EAJ	2026-12-24T10:50Z	done, findings in packages 9A-12B
+review 1H	claude/review-1h-number-rules	cse_01F74xWb4xPjLbjDU5hKQLyj	2026-12-24T10:55Z	done
+1I	claude/fix-1i-word-counters	cse_01F74xWaFKxTAxJfR7vxkt4d	2026-12-24T10:59Z	merged-into-fix/cloud-packages
+doc handoff	claude/doc-prune-handoff	cse_01F74xWco4VKyTsHaXPc5pMZ	2026-12-24T16:27Z	merged
+6A	claude/fix-6a-oop-values	cse_01F74xWc34LELoj6kGwYwp1L	2026-12-24T11:18Z	merged-into-fix/cloud-packages
+6B	claude/fix-6b-oop-checks	cse_01F74xWZDMcTBt2LvKmTyNxc	2026-12-24T11:18Z	merged
+6C	claude/fix-6c-oop-checks-2	cse_01F74xWanqH4YCxNaPfyixFm	2026-12-24T11:18Z	merged-into-fix/cloud-packages
+6D	claude/fix-6d-oop-rules	cse_01F74xWbYUcQUE3FZ4yNv1w7	2026-12-24T11:18Z	done, in a merge job
+6E	claude/fix-6e-assignment-attempt	cse_01F74xWZLT1WUUpMXRnAWztx	2026-12-24T11:18Z	merged-into-fix/cloud-packages
+7A	claude/fix-7a-configuration-values	cse_01F74xWbrETbc3XNQaKqy66g	2026-12-24T11:18Z	done, in a merge job
+7B	claude/fix-7b-configuration-checks	cse_01F74xWcs5b19KbJ294Evox4	2026-12-24T11:18Z	merged-into-fix/cloud-packages
+7C	claude/fix-7c-configuration-rules	cse_01F74xWZeFaDJufEnJBzD6bj	2026-12-24T11:18Z	merged-into-fix/cloud-packages
+8A	claude/fix-8a-enum-values	cse_01F74xWYh5TRfBpAc4chHuut	2026-12-24T11:18Z	merged-into-fix/cloud-packages
+8B	claude/fix-8b-enum-declarations	cse_01F74xWbncuqe8g2zzXqeoNb	2026-12-24T11:18Z	merged-into-fix/cloud-packages
+9A	claude/fix-9a-string-values	cse_01F74xWYvDjQGVQjMiYSGLqm	2026-12-24T11:47Z	merged-into-fix/cloud-packages
+10A	claude/fix-10a-array-values	cse_01F74xWb8pp28f9am5SaGGQv	2026-12-24T11:47Z	done, in a merge job
+10B	claude/fix-10b-array-checks	cse_01F74xWaKkNRgRCC8dcycvZU	2026-12-24T11:47Z	merged-into-fix/cloud-packages
+10C	claude/fix-10c-array-refusals	cse_01F74xWZ2hAaHHAjVgHsjLuc	2026-12-24T11:47Z	done, in a merge job
+12A	claude/fix-12a-pointer-safety	cse_01F74xWZFxNoXZQeGg4JKn5H	2026-12-24T11:47Z	done, in a merge job
+12B	claude/fix-12b-pointer-checks	cse_01F74xWbRNyeE54MnoSid32R	2026-12-24T11:47Z	done, in a merge job
+9B	claude/fix-9b-string-checks	cse_01F74xWZ8AaBvA6gMfuJbbaM	2026-12-24T11:48Z	done, in a merge job
+11A	claude/fix-11a-function-values	cse_01F74xWdBHTmKzatLnDW2YGt	2026-12-24T11:48Z	merged-into-fix/cloud-packages
+11B	claude/fix-11b-function-checks	cse_01F74xWZNFAHzCtA86EPiNYh	2026-12-24T11:48Z	merged-into-fix/cloud-packages
+13A	claude/fix-13a-number-values	cse_01F74xWZt8FmU2DsS4dPAkye	2026-12-24T12:27Z	merged
+13B	claude/fix-13b-number-checks	cse_01F74xWc2y7iNbgpgz1gBzAZ	2026-12-24T12:27Z	merged
+14A	claude/fix-14a-statement-values	cse_01F74xWbhGCVEtMUUTFPPQ63	2026-12-24T12:27Z	merged
+14B	claude/fix-14b-statement-checks	cse_01F74xWaXvMAmLSXqBvB1GpU	2026-12-24T12:27Z	done, in a merge job
+15A	claude/fix-15a-test-values	cse_01F74xWcSA8UDs5NnxDL8ji8	2026-12-24T12:27Z	merged
+15B	claude/fix-15b-test-checks	cse_01F74xWbpr6v8ev26Hh9xdPp	2026-12-24T12:27Z	done, in a merge job
+16A	claude/fix-16a-dialect-values	cse_01F74xWbp3VW6faPWRegPRt7	2026-12-24T12:27Z	merged
+16B	claude/fix-16b-dialect-checks	cse_01F74xWbE5pPnKTijYGyiBnh	2026-12-24T12:27Z	done, in a merge job
+16C	claude/fix-16c-vendor-switches	cse_01F74xWaUtXhHRyQvb7BooPm	2026-12-24T12:27Z	merged-into-fix/cloud-packages
+merge 2+1A+12A	claude/merge-2-1a-12a	cse_01F74xWcZd6saBM13pQVtVvf	2026-12-24T13:06Z	done, taken in locally
+merge 5B+7A	claude/merge-5b-7a	cse_01F74xWcV2HEUiJGbdKgn2jJ	2026-12-24T12:32Z	done, taken in locally
+merge 10A+10C	claude/merge-10a-10c	cse_01F74xWc16FfCDna66PwhXRL	2026-12-24T13:25Z	done, taken in locally
+merge 6D	claude/merge-6d	cse_01F74xWdD4s5cvNuKciUi5Xc	2026-12-24T13:25Z	done, taken in locally
+17A	claude/fix-17a-library-values	cse_01F74xWZkaKi5xAsdFzchNUG	2026-12-24T13:27Z	done, being merged
+17B	claude/fix-17b-library-checks	cse_01F74xWYd8KiE8JnN6cWeZa5	2026-12-24T13:27Z	merged
+17C	claude/fix-17c-smaller-points	cse_01F74xWcazhV62NQgB9RsL5K	2026-12-24T13:27Z	merged
+18A	claude/fix-18a-new-checks	cse_01F74xWcBGgEg919s1DLfkwd	2026-12-24T13:27Z	merged
+18B	claude/fix-18b-functions-and-il	cse_01F74xWbsZZw5Jryw19rdup7	2026-12-24T13:27Z	merged
+merge 9B+12B	claude/merge-9b-12b	cse_01F74xWacNk1FfpGHfZMWyPG	2026-12-24T13:55Z	done, taken in locally
+merge 14B	claude/merge-14b	cse_01F74xWZac485Xgu9fCs7ZpV	2026-12-24T14:05Z	done, taken in locally
+merge 16B	claude/merge-16b	cse_01F74xWbsUcNXgKbxZuKiCtY	2026-12-24T14:16Z	done, taken in locally
+19A	claude/fix-19a-package-findings	cse_01F74xWZoQzHvb3xF4epCoRB	2026-12-24T14:17Z	merged
+merge 15B	claude/merge-15b	cse_01F74xWc75gBvLNv6CzUSfvH	2026-12-24T14:33Z	done, taken in locally
+19B	claude/fix-19b-package-findings	cse_01F74xWcv8danYFNZV7UQcAt	2026-12-24T14:33Z	merged
+20A	claude/fix-20a-fb-exit	cse_01F74xWbkoXbevurKSsaHtgL	2026-12-24T14:49Z	merged
+20B	claude/fix-20b-il-conversion	cse_01F74xWb19CqGdnhg5gMCJDb	2026-12-24T15:20Z	merged
+20C	claude/fix-20c-tasks-and-cli	cse_01F74xWaank4PqDhp6Ptqhhy	2026-12-24T15:20Z	merged
+20E	claude/fix-20e-generated-values	cse_01F74xWcL9VA7VxYhGk3N7cv	2026-12-24T15:20Z	merged
+20F	claude/fix-20f-valid-refused	cse_01F74xWZu8Wx3WZYTPStQMqM	2026-12-24T15:33Z	merged
+20G	claude/fix-20g-gpp-failures	cse_01F74xWcvZRYyKRooFTACZpA	2026-12-24T15:33Z	merged
+merge 19B	claude/merge-19b	cse_01F74xWbqZ2EGoPkqhjxzepb	2026-12-24T16:03Z	merged
+20D	claude/fix-20d-values	cse_01F74xWcSaS5AQKZNF6phgfi	2026-12-24T16:12Z	merged
+merge 18A	claude/merge-18a	cse_01F74xWbcLHWFCeiy82horLb	2026-12-24T16:12Z	merged
+merge 20B	claude/merge-20b	cse_01F74xWaASH5VKgfeMQQ9VfV	2026-12-24T16:12Z	merged
+21A	claude/fix-21a-gpp-and-binding	cse_01F74xWcbVxBSNHrgiU7Ueao	2026-12-24T16:40Z	merged
+21B	claude/fix-21b-checks-and-speed	cse_01F74xWb9D8xpEGN9VvNo7fX	2026-12-24T16:40Z	merged
+review r1	claude/review-r1-values	cse_01F74xWYYpNJCVPUxFAqabfp	2026-12-24T16:43Z	read
+review r2	claude/review-r2-oop-libraries	cse_01F74xWbqTKpQwRCSBdLCuKp	2026-12-24T16:43Z	read
+review r3	claude/review-r3-composites-calls	cse_01F74xWcg3JfPLYgX6UjF8kz	2026-12-24T16:43Z	read
+22A	claude/fix-22a-leftovers	cse_01F74xWZH6qKdHoKd64hvAbP	2026-12-24T16:43Z	merged
+22B	claude/fix-22b-handoff-points	cse_01F74xWcjwxmskjMhubNXSoX	2026-12-24T16:44Z	merged
+merge 20G	claude/merge-20g	cse_01F74xWYXnc1Vvwyvjz8rq3T	2026-12-24T17:08Z	merged
+23A	claude/fix-23a-front-end	cse_01F74xWaUhP6H4GoMrrEe1F7	2026-12-24T17:08Z	merged
+23B	claude/fix-23b-il	cse_01F74xWbfKd9mnr5oL5kmPqw	2026-12-24T17:08Z	merged
+23C	claude/fix-23c-speed-and-messages	cse_01F74xWYvdYTHx7fWsPhwXSP	2026-12-24T17:08Z	merged
+doc records	claude/doc-handoff-records	cse_01F74xWbDPQ5EuLyd2fXC38u	2026-12-24T16:49Z	merged
+doc outdated	claude/doc-outdated	cse_01F74xWYuT6XE7Se1Rb7iFZZ	2026-12-24T16:49Z	merged
+24A	claude/fix-24a-constants	cse_01F74xWaZZaVFqHUzk1Hz9VJ	2026-12-24T17:37Z	merged-into-wip/merge-clean
+24B	claude/fix-24b-blocks-and-lists	cse_01F74xWYZCvmXdEt3vLjdRaB	2026-12-24T17:37Z	merged-into-wip/merge-clean
+25A	claude/fix-25a-composites	cse_01F74xWb9WVQguDjpFzREtQo	2026-12-24T18:02Z	merged-into-wip/merge-clean
+25B	claude/fix-25b-leftovers	cse_01F74xWYnnk5F7Zc5BDJc9c4	2026-12-24T18:02Z	merged-into-wip/merge-clean
+hunt 14	claude/hunt-14-run-time	cse_01F74xWZo3A1xDdkgsSqpp5G	2026-12-24T18:07Z	done
+hunt 15	claude/hunt-15-random	cse_01F74xWbbPjWzQns8iY8eLD4	2026-12-24T18:07Z	done, packages 31A, 31B
+hunt 16	claude/hunt-16-interfaces	cse_01F74xWYpYfGxj5YP4VkWgYn	2026-12-24T18:07Z	done, findings in packages 28A-28C
+review r4	claude/review-r4-merged	cse_01F74xWZzduz79CiYCrS7r5W	2026-12-24T18:24Z	read, package 32A
+26A	claude/fix-26a-twincat-forms	cse_01F74xWbdobW4Usf3FQLyUfX	2026-12-24T18:30Z	merged-into-wip/merge-clean
+hunt 17	claude/hunt-17-tests-and-cli	cse_01F74xWZyYC4LGYra1EzS7gW	2026-12-24T18:30Z	done, packages 30A, 30B
+hunt 18	claude/hunt-18-standard-blocks	cse_01F74xWZ7KUSRn7mwD1JroDQ	2026-12-24T18:30Z	done, packages 29A-C
+27A	claude/fix-27a-repl	cse_01F74xWYgS1e3h1qrL7Ds4og	2026-12-24T18:30Z	merged-into-wip/merge-clean
+27B	claude/fix-27b-retain	cse_01F74xWZ7SAnoei8GQDJxiLg	2026-12-24T18:30Z	merged-into-wip/merge-clean
+27C	claude/fix-27c-globals-and-tasks	cse_01F74xWbrZ3rSC3FSUjFfzxv	2026-12-24T18:30Z	merged-into-wip/merge-clean
+28A	claude/fix-28a-outside-constants	cse_01F74xWcm5vZmHaBCywJdzKq	2026-12-24T18:37Z	merged-into-wip/merge-clean
+28B	claude/fix-28b-positions-and-api	cse_01F74xWarxqEKHGYMF15BaxS	2026-12-24T18:37Z	merged-into-wip/merge-clean
+28C	claude/fix-28c-codesys-import	cse_01F74xWcSx1bGfBz3uSpScQN	2026-12-24T18:37Z	merged-into-wip/merge-clean
+hunt 19	claude/hunt-19-start-values	cse_01F74xWZf3T7D6TriKP49D1H	2026-12-24T18:42Z	done, packages 31C, 31D
+29A	claude/fix-29a-strings	cse_01F74xWZ6WMTQ1kbS219QejP	2026-12-24T18:48Z	merged-into-wip/merge-clean
+29B	claude/fix-29b-timers-and-il	cse_01F74xWbBPqmt9XQtUohcewV	2026-12-24T18:48Z	merged-into-wip/merge-clean
+29C	claude/fix-29c-bcd-and-endian	cse_01F74xWcxBAxqogCJz5VmGAF	2026-12-24T18:48Z	merged-into-wip/merge-clean
+29D	claude/fix-29d-iec-forms	cse_01F74xWZWqLoz8AZZDhiK4fY	2026-12-24T18:56Z	merged-into-wip/merge-clean
+30A	claude/fix-30a-command-line	cse_01F74xWamipGni7XdmH7zbHq	2026-12-24T18:57Z	merged-into-wip/merge-clean
+30B	claude/fix-30b-test-files	cse_01F74xWZ1oqduhHD352zUVH7	2026-12-24T18:57Z	merged
+hunt 20	claude/hunt-20-large-programs	cse_01F74xWd9pu4mbbGVhs3DCjk	2026-12-24T18:57Z	read
+31A	claude/fix-31a-number-values	cse_01F74xWbCP8kTEewPV4skSyk	2026-12-24T19:14Z	merged
+31B	claude/fix-31b-function-operands	cse_01F74xWcCzNMjGnxHFG4zhwg	2026-12-24T19:14Z	merged-into-wip/merge-clean
+31C	claude/fix-31c-subranges	cse_01F74xWbxGbeHYk2NwpsS4oj	2026-12-24T19:40Z	merged
+31D	claude/fix-31d-stores-and-defaults	cse_01F74xWasLQhSssKB6cadZ5T	2026-12-24T19:14Z	merged-into-wip/merge-clean
+31E	claude/fix-31e-repl-and-docs	cse_01F74xWbeBAVW8GzjA4C6skY	2026-12-24T19:14Z	merged-into-wip/merge-clean
+32A	claude/fix-32a-review-r4	cse_01F74xWbH5fDxZg2bo9vDH6y	2026-12-24T19:24Z	merged-into-wip/merge-clean
+33A	claude/fix-33a-report-findings	cse_01F74xWcjhL9HJTNzG74S8zf	2026-12-24T19:34Z	merged-into-wip/merge-clean
+hunt 21	claude/hunt-21-random-references	cse_01F74xWbCoBEvJeabv8Rykva	2026-12-24T19:34Z	read
+34A	claude/fix-34a-il-positions	cse_01F74xWckUTiCjoTrFuQNgbH	2026-12-24T19:44Z	merged-into-wip/merge-clean
+35A	claude/fix-35a-report-findings	cse_01F74xWapqqCTEyaFiazRyGy	2026-12-24T20:08Z	merged
+review r5	claude/review-r5-followups	cse_01F74xWc9cyTbVDJpgVwHMZb	2026-12-24T20:08Z	read
+hunt 22	claude/hunt-22-library-groups	cse_01F74xWcuAbGiKkTGmm2iwTY	2026-12-24T20:08Z	read
+36A	claude/fix-36a-review-r5	cse_01F74xWbsf2dXsacqsokwxBH	2026-12-24T20:30Z	merged
+37A	claude/fix-37a-reference-values	cse_01F74xWYkM9yjBE4spFXTeyn	2026-12-24T20:30Z	merged
+37B	claude/fix-37b-pointers-and-properties	cse_01F74xWZLTzrshvLpWmAebX1	2026-12-24T20:30Z	merged
+38A	claude/fix-38a-report-findings	cse_01F74xWabsjDKR9Ga1Rw2jcW	2026-12-24T20:41Z	merged
+39A	claude/fix-39a-archive-names	cse_01F74xWZni57AQe8YXZRiHnk	2026-12-24T20:41Z	merged
+39B	claude/fix-39b-archive-changes	cse_01F74xWb6erABi3jjFgobjcX	2026-12-24T20:41Z	merged
+40A	claude/fix-40a-names-and-ranges	cse_01F74xWcEvhKB5JYAh7F2Cvm	2026-12-24T20:53Z	merged
+40B	claude/fix-40b-own-results	cse_01F74xWcKRZmBMHj9tHTAr1j	2026-12-24T20:53Z	merged
+40C	claude/fix-40c-report-findings	cse_01F74xWaZTd1rDw4uXa6UmJm	2026-12-24T20:53Z	merged
+hunt 23	claude/hunt-23-built-trees	cse_01F74xWb39kMZP7bz9jgCtqc	2026-12-24T20:53Z	read
+hunt 24	claude/hunt-24-instruction-list	cse_01F74xWZ9K2gSKHTSz3T4aAL	2026-12-24T20:53Z	read
+41A	claude/fix-41a-built-trees	cse_01F74xWYgFrCWTcrgk5ujNPG	2026-12-24T21:18Z	merged
+41B	claude/fix-41b-instruction-list	cse_01F74xWc8z2TTrYtXznD65bZ	2026-12-24T21:18Z	merged
+41C	claude/fix-41c-report-findings	cse_01F74xWcd4DSiWrs4YieTPpp	2026-12-24T21:18Z	merged
+41D	claude/fix-41d-mock-outputs	cse_01F74xWc9G9FfK1FPt77tJeM	2026-12-24T21:18Z	merged
+hunt 25	claude/hunt-25-start-up-time	cse_01F74xWaA4TLAjgoRZudNFpu	2026-12-24T21:35Z	read
+42A	claude/fix-42a-instruction-list	cse_01F74xWaXjgdZEkyn1QDfNfx	2026-12-24T21:41Z	merged
+42B	claude/fix-42b-evaluation-order	cse_01F74xWbQUQYx4RgvmCdvdGn	2026-12-24T21:41Z	merged
+42C	claude/fix-42c-switches-and-points	cse_01F74xWZWJqNhbGkfriYXrgd	2026-12-24T21:41Z	merged
+review r6	claude/review-r6-merged	cse_01F74xWc8LpHsRt7thUEwW9t	2026-12-24T21:41Z	read
+hunt 26	claude/hunt-26-call-results	cse_01F74xWZp5QvYrJNbfMHBQro	2026-12-24T21:41Z	read
+43A	claude/fix-43a-own-property-calls	cse_01F74xWbeVmNXxMHJ8dNM8CQ	2026-12-24T21:43Z	merged
+44A	claude/fix-44a-start-up-time	cse_01F74xWbPJDGEMx9YzjxibKs	2026-12-24T21:46Z	merged
+44B	claude/fix-44b-program-members	cse_01F74xWbk6MxftPUZN7a1gYm	2026-12-24T21:46Z	merged
+45A	claude/fix-45a-review-r6	cse_01F74xWc4ZsE6UPzkVQ9ZdYL	2026-12-24T21:58Z	merged
+46A	claude/fix-46a-built-trees	cse_01F74xWcnXUsy1Ltodi3AQ3r	2026-12-24T22:03Z	merged
+47A	claude/fix-47a-call-results	cse_01F74xWZCQp9gFhB2fViDSHi	2026-12-24T22:19Z	merged
+47B	claude/fix-47b-library-leftovers	cse_01F74xWZpVUiF4LShN89gWst	2026-12-24T22:19Z	merged
+review r7	claude/review-r7-merged	cse_01F74xWZZ13zfTmnhUpzq4GD	2026-12-24T22:19Z	read
+hunt 27	claude/hunt-27-deep-inheritance	cse_01F74xWcf2npWLVSNkz4BsqC	2026-12-24T22:19Z	read
+review r8	claude/review-r8-merged	cse_01F74xWaqBB73VHc9eiTe53y	2026-12-24T23:49Z	read
