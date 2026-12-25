@@ -189,7 +189,8 @@ into a wider one of the same signedness, an unsigned integer into a wider signed
 LINT; UINT into DINT or LINT; UDINT into LINT), SINT, INT, USINT and UINT into REAL, an integer up to 32 bits into
 LREAL, REAL into LREAL, a bit string into a wider one (BOOL into BYTE included), and TIME, DT, DATE and TOD into
 their long forms. Without `--strict` some conversions the figures leave explicit are also accepted (a bit string
-and an integer of a sufficient width, DINT into REAL), and a narrowing is a warning; `--strict` refuses every
+and an integer of a sufficient width, DINT into REAL), and a narrowing is a warning. A BOOL stored in an integer or REAL (`i := b`) is an error under
+`iec-3` and a warning elsewhere, as in an operator (`i + b`). `--strict` refuses every
 conversion the figures do not list, a bit string to or from an integer or REAL included.
 
 **ANY_REAL functions of an integer.** SQRT, LN, LOG, EXP, SIN, COS, TAN, ASIN, ACOS and ATAN (Table 29,

@@ -33592,6 +33592,7 @@ export class TypeChecker {
     if (this.isSameStructuredType(targetType, valueType)) return;
 
     if (this.strict && this.checkStrictConversion(targetType, value)) return;
+    if (this.reportBoolAsNumber(targetType, valueType, value)) return;
 
     if (
       targetType.typeKind === "elementary" &&
@@ -53819,6 +53820,7 @@ export class TypeChecker {
           BIT_STRING_BITS[k] === undefined),
     );
     if (bool < 0 || number < 0) return;
+    this.boolOperandReported.add(inputs[bool]!);
     const { startLine, startCol, file } = inputs[bool]!.sourceSpan;
     const message = `The inputs of '${nameUpper}' are of one type, and a BOOL is no ${kinds[number]!}; convert it with BOOL_TO_${kinds[number]!}`;
     if (this.strict) {
@@ -55164,6 +55166,56 @@ export class TypeChecker {
     if (error) this.addError(message, startLine, startCol, file);
     else this.addWarning(message, startLine, startCol, file);
     return error;
+  }
+
+  /** Whether `value` is an operation on a BOOL that has its own message (`b - c`, ABS(b), MUX(1, b, 3)). */
+  private refusedForBool(value: Expression): boolean {
+    const inner = unparenthesized(value);
+    if (inner.kind === "BinaryExpression") {
+      return STRICT_ARITHMETIC_OPS.has(inner.operator);
+    }
+    return (
+      inner.kind === "FunctionCallExpression" &&
+      inner.instance === undefined &&
+      !this.findUserFunction(inner.functionName.toUpperCase()) &&
+      (/^(ABS|NEG|ADD|SUB|MUL|DIV|MOD|MAX|MIN|LIMIT)$/i.test(
+        inner.functionName,
+      ) ||
+        inner.arguments.some((a) => this.boolOperandReported.has(a.value)))
+    );
+  }
+
+  /**
+   * `i := b`, `f(q => i)`: BOOL converts implicitly to bit strings only (Ed. 3
+   * Figures 11 and 12), to no integer or REAL. True for an error.
+   */
+  private reportBoolAsNumber(
+    target: IECType,
+    source: IECType,
+    value: Expression,
+  ): boolean {
+    if (target.typeKind !== "elementary" || source.typeKind !== "elementary") {
+      return false;
+    }
+    const base = (type: IECType): string =>
+      canonicalElementaryName(
+        this.subrangeBase(this.aliasBase((type as ElementaryType).name)),
+      ).toUpperCase();
+    const number = base(target);
+    return (
+      base(source) === "BOOL" &&
+      !this.refusedForBool(value) &&
+      (number === "REAL" ||
+        number === "LREAL" ||
+        SIGNED_BITS[number] !== undefined ||
+        (UNSIGNED_BITS[number] !== undefined &&
+          !BIT_STRING_NAMES.has(number))) &&
+      this.reportBoolBesideNumber(
+        value,
+        `Implicit conversion from BOOL to ${number}`,
+        number,
+      )
+    );
   }
 
   /**
