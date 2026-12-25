@@ -25,6 +25,7 @@ import {
   addClashRename,
   clashRenameRefusal,
   clashRenameTakenBy,
+  clashRenamedName,
   declaredBeside,
   type ClashRenames,
 } from "../library/clash-renames.js";
@@ -51,6 +52,7 @@ import {
   UseCollector,
   type NamePosition,
   type NameRule,
+  type PathNode,
 } from "./library-name-uses.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 
@@ -240,7 +242,7 @@ function internalRule(
         KINDS[position].includes(d.kind);
       if (declarations.get(upper)?.some(isOwn) === true) return undefined;
       const list = candidates(upper, position).filter(
-        (d) => isValue(d) || !isHidden(d, upper),
+        (d) => isValue(d) || !d.internal || !isHidden(d, upper),
       );
       // The type a value is for chooses among enumerations: an open one may be meant
       if (list.some((d) => isValue(d) && !d.internal)) return undefined;
@@ -356,6 +358,122 @@ export function hiddenInternalNames(
 }
 
 /**
+ * The globals of `archives` whose name a value of an enumeration of the
+ * library compiled, or of one of `group`, has: renamed, they leave the bare
+ * name to the value. The other libraries of the group follow the rename.
+ */
+export function globalsBehindOwnValues(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+  group?: GroupLibraries,
+): ClashRenames {
+  const renames: ClashRenames = new Map();
+  const units = (
+    group?.siblings.map((s) =>
+      ownedBy(ast, s.name.toUpperCase(), group.ownerOf),
+    ) ?? [ast]
+  ).map((unit) => {
+    /** Each value's name → whether an open enumeration has it. */
+    const values = new Map<string, boolean>();
+    for (const t of unit.types) {
+      if (
+        t.definition.kind !== "EnumDefinition" ||
+        t.qualifiedOnly === true ||
+        t.inline?.owner !== undefined
+      ) {
+        continue;
+      }
+      for (const m of t.definition.members) {
+        const upper = m.name.toUpperCase();
+        values.set(
+          upper,
+          values.get(upper) === true || t.access?.specifier !== "INTERNAL",
+        );
+      }
+    }
+    return { unit, values };
+  });
+  const declares = (unit: CompilationUnit, upper: string): boolean =>
+    unit.globalVarBlocks.some(
+      (b) =>
+        !isQualifiedList(b) &&
+        b.declarations
+          .flatMap(namesInList)
+          .some((n) => n.toUpperCase() === upper),
+    );
+  const isExternal = (unit: CompilationUnit, upper: string): boolean =>
+    [...unit.programs, ...unit.functions, ...unit.functionBlocks].some((pou) =>
+      pou.varBlocks.some(
+        (b) =>
+          b.blockType === "VAR_EXTERNAL" &&
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+      ),
+    );
+  /** The names each unit writes that nothing in it declares, collected once needed. */
+  const written = new Map<CompilationUnit, Set<string>>();
+  const mentions = (unit: CompilationUnit, upper: string): boolean => {
+    let heads = written.get(unit);
+    if (heads === undefined) {
+      const found = new Set<string>();
+      collectUses(
+        new UseCollector(
+          { bare: () => undefined },
+          namespaceNames(archives),
+          declaredNames(unit),
+          undefined,
+          undefined,
+          undefined,
+          (_, head) => found.add(head.toUpperCase()),
+        ),
+        unit,
+        ast,
+        archives,
+      );
+      written.set(unit, (heads = found));
+    }
+    return heads.has(upper);
+  };
+  for (const [upper, all] of declarationsIn(archives)) {
+    const globals = all.filter((d) => d.kind === "global" && !d.internal);
+    const having = units.filter(({ values }) => values.has(upper));
+    if (
+      globals.length === 0 ||
+      having.length === 0 ||
+      units.some(({ unit }) => declares(unit, upper)) ||
+      // Which of several a VAR_EXTERNAL names is not told
+      (globals.length > 1 && units.some(({ unit }) => isExternal(unit, upper)))
+    ) {
+      continue;
+    }
+    // Elsewhere in the group the name means the global, if nothing else open has it
+    const isShared =
+      globals.length > 1 ||
+      having.some(({ values }) => values.get(upper) === true) ||
+      all.some((d) => d.kind === "enumeration value" && !d.internal);
+    if (
+      isShared &&
+      units.some(
+        ({ unit, values }) => !values.has(upper) && mentions(unit, upper),
+      )
+    ) {
+      continue;
+    }
+    for (const { archive, library } of globals) {
+      if (
+        archive !== undefined &&
+        clashRenameRefusal(archive, upper, archives, true) === undefined &&
+        clashRenameTakenBy(archives, upper, library) === undefined
+      ) {
+        addClashRename(renames, library, upper);
+      }
+    }
+  }
+  return renames;
+}
+
+/**
  * The INTERNAL declarations of the libraries of `group` whose name another of
  * them or one of `archives` declares openly, or a standard function has, by
  * upper-cased library: a bare name elsewhere means the open one.
@@ -464,6 +582,8 @@ export function settleValuesBesideInternal(
   copies: readonly LibraryReexport[] = [],
   /** The emitted name of a declaration of the group. */
   emittedName: (library: string, name: string) => string = (_, name) => name,
+  /** The renamed declarations of `archives`. */
+  renames: ClashRenames = new Map(),
 ): void {
   const isCopied = (enumeration: string, from: string): string[] =>
     copies
@@ -523,6 +643,15 @@ export function settleValuesBesideInternal(
       }
     }
   }
+  /** The open globals renamed (globalsBehindOwnValues): declared name → name. */
+  const loadedAs = new Map<string, string>();
+  for (const { manifest } of archives) {
+    for (const upper of renames.get(manifest.name) ?? []) {
+      const name = clashRenamedName(upper, manifest.name);
+      const g = manifest.globals?.find((d) => d.name.toUpperCase() === name);
+      if (g !== undefined) loadedAs.set(upper, name);
+    }
+  }
   for (const { manifest } of archives) {
     for (const t of manifest.types) {
       if (t.qualifiedOnly === true) continue;
@@ -545,7 +674,20 @@ export function settleValuesBesideInternal(
         meant.set(upper, owner.enumeration);
       }
     }
-    if (meant.size === 0 && globalOf.size === 0) continue;
+    /** The globals of other libraries that the library names bare, by their names now. */
+    const loadedOf = new Map(
+      [...loadedAs].filter(
+        ([upper]) => !owners.get(upper)?.some((o) => o.library === name),
+      ),
+    );
+    if (
+      meant.size === 0 &&
+      globalOf.size === 0 &&
+      loadedAs.size === 0 &&
+      globals.size === 0
+    ) {
+      continue;
+    }
     // An enumeration's own declaration names no value of another
     const others: CompilationUnit = {
       ...view,
@@ -559,6 +701,99 @@ export function settleValuesBesideInternal(
         ),
     );
     const withoutGlobals = declaredNames({ ...others, globalVarBlocks: [] });
+    const markGlobal = (
+      node: PathNode,
+      head: string,
+      /** A name now, or a variable of a list of the group. */
+      global: GlobalOwner | string,
+    ): void => {
+      if (typeof global !== "string" && node.kind !== "ForStatement") {
+        // As a name of the list's own declarations
+        node.ownList ??= global.list;
+      } else if (node.kind === "ForStatement") {
+        node.controlVariable =
+          typeof global === "string" ? global : global.name;
+        if (typeof global !== "string") node.globalList = global.list;
+      } else if (typeof global === "string") {
+        if (node.kind === "VariableExpression") node.name = global;
+        else node.functionName = global + node.functionName.slice(head.length);
+      }
+    };
+    /** By POU: the globals its VAR_EXTERNALs name where a bare name is not theirs. */
+    const externals = new Map<string, Map<string, GlobalOwner | string>>();
+    const pous = [
+      ...others.programs,
+      ...others.functions,
+      ...others.functionBlocks,
+    ];
+    for (const pou of pous) {
+      const named = new Map<string, GlobalOwner | string>();
+      for (const block of pou.varBlocks) {
+        if (block.blockType !== "VAR_EXTERNAL") continue;
+        for (const d of block.declarations) {
+          d.names = d.names.map((n) => {
+            const upper = n.toUpperCase();
+            const meantHere = globalOf.get(upper)?.name ?? loadedOf.get(upper);
+            if (meantHere !== undefined) return meantHere;
+            const list = globals.get(upper) ?? [];
+            const global =
+              list.length === 1
+                ? list[0]!
+                : list.length === 0
+                  ? loadedAs.get(upper)
+                  : undefined;
+            if (global === undefined) return n;
+            named.set(upper, global);
+            return typeof global === "string" ? global : global.name;
+          });
+        }
+      }
+      if (named.size > 0) externals.set(pou.name.toUpperCase(), named);
+    }
+    const blocks = new Map(
+      others.functionBlocks.map((fb) => [fb.name.toUpperCase(), fb]),
+    );
+    for (const pou of externals.size === 0 ? [] : pous) {
+      // A derived block has its base's too
+      const named = new Map(externals.get(pou.name.toUpperCase()));
+      let base =
+        pou.kind === "FunctionBlockDeclaration" ? pou.extends : undefined;
+      const seen = new Set<string>();
+      while (base !== undefined && !seen.has(base.toUpperCase())) {
+        const upper = base.toUpperCase();
+        seen.add(upper);
+        for (const [n, global] of externals.get(upper) ?? []) {
+          if (!named.has(n)) named.set(n, global);
+        }
+        base = blocks.get(upper)?.extends;
+      }
+      if (named.size === 0) continue;
+      // The uses, no longer hidden by the declaration
+      collectUses(
+        new UseCollector(
+          { bare: () => undefined },
+          namespaceNames(archives),
+          withoutGlobals,
+          undefined,
+          undefined,
+          undefined,
+          (node, head) => {
+            const global = named.get(head.toUpperCase());
+            if (global !== undefined) markGlobal(node, head, global);
+          },
+        ),
+        {
+          ...others,
+          types: [],
+          globalVarBlocks: [],
+          programs: pou.kind === "ProgramDeclaration" ? [pou] : [],
+          functions: pou.kind === "FunctionDeclaration" ? [pou] : [],
+          functionBlocks: pou.kind === "FunctionBlockDeclaration" ? [pou] : [],
+        },
+        ast,
+        archives,
+      );
+    }
     const collector = new UseCollector(
       { bare: () => undefined },
       namespaceNames(archives),
@@ -567,21 +802,17 @@ export function settleValuesBesideInternal(
       undefined,
       undefined,
       (v) => {
+        if (v.ownList !== undefined) return;
         const upper = v.name.toUpperCase();
         if (globalOf.has(upper) || ownGlobals.has(upper)) return;
         const enumeration = meant.get(upper);
         if (enumeration !== undefined) v.defaultEnumType = enumeration;
+        else if (globals.has(upper) && owners.has(upper)) v.besideGlobal = true;
       },
       (node, head) => {
-        const global = globalOf.get(head.toUpperCase());
-        if (global === undefined) return;
-        if (node.kind === "ForStatement") {
-          node.controlVariable = global.name;
-          node.globalList = global.list;
-          return;
-        }
-        // As a name of the list's own declarations
-        node.ownList = global.list;
+        const upper = head.toUpperCase();
+        const global = globalOf.get(upper) ?? loadedOf.get(upper);
+        if (global !== undefined) markGlobal(node, head, global);
       },
     );
     collectUses(collector, others, ast, archives);

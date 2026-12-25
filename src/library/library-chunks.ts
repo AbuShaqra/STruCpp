@@ -460,6 +460,15 @@ function collectReferencedNames(
       case "CallResultAccessExpression":
         addNamedBit(n as CallResultAccessExpression);
         break;
+      case "VarBlock": {
+        const block = n as VarBlock;
+        if (block.blockType !== "VAR_EXTERNAL") break;
+        // Named by it, a value of an enumeration does not hide the global
+        for (const name of block.declarations.flatMap((d) => d.names)) {
+          out.variables.add(name.toUpperCase());
+        }
+        break;
+      }
       case "ForStatement": {
         const upper = (n as ForStatement).controlVariable.toUpperCase();
         if (!locals.reads.has(upper)) out.variables.add(upper);

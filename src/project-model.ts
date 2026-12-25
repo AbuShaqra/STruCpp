@@ -2012,6 +2012,8 @@ export class ProjectModelBuilder {
           ([, original]) => original.toUpperCase() === upper,
         )?.[1];
         const matchedOriginal = originalValue !== undefined;
+        // A plain variable whose name an enumeration's value has too
+        if (matchedName && block.enumWithName !== undefined) continue;
         if (!matchedName && !matchedOriginal) continue;
         if (block.globalListName === undefined) continue;
         return {

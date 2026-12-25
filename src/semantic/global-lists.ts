@@ -590,8 +590,16 @@ function markOwnNames(
  * apart. The enumeration's own default stays its value. Returns whether there
  * was one.
  */
-export function separateEnumNames(ast: CompilationUnit): boolean {
-  const values = new Map<string, TypeDeclaration>();
+export function separateEnumNames(
+  ast: CompilationUnit,
+  /** Whether the two are told apart; else both keep the name. */
+  isApart: (
+    list: VarBlock,
+    type: TypeDeclaration,
+    upper: string,
+  ) => boolean = () => true,
+): boolean {
+  const values = new Map<string, TypeDeclaration[]>();
   for (const type of ast.types) {
     if (
       type.definition.kind !== "EnumDefinition" ||
@@ -601,13 +609,18 @@ export function separateEnumNames(ast: CompilationUnit): boolean {
       continue;
     }
     for (const member of type.definition.members) {
-      values.set(member.name.toUpperCase(), type);
+      const upper = member.name.toUpperCase();
+      values.set(upper, [...(values.get(upper) ?? []), type]);
     }
   }
   const found = new Set<string>();
-  const enumOf = (name: string): string | undefined =>
-    values.get(name.toUpperCase())?.name;
   ast.globalVarBlocks = ast.globalVarBlocks.flatMap((block) => {
+    const enumOf = (name: string): string | undefined => {
+      const types = values.get(name.toUpperCase()) ?? [];
+      return types.every((t) => isApart(block, t, name.toUpperCase()))
+        ? types[types.length - 1]?.name
+        : undefined;
+    };
     const list = block.globalListName;
     if (
       block.blockType !== "VAR_GLOBAL" ||
@@ -915,13 +928,9 @@ export class GlobalListResolver {
   ): void {
     const owners = this.lists.ambiguous.get(name.toUpperCase());
     if (!owners || scope.resolvesOtherwise(name)) return;
-    // Settled as a value: the variable is another library's
-    if (
-      node !== undefined &&
-      (node as Partial<VariableExpression>).defaultEnumType !== undefined
-    ) {
-      return;
-    }
+    // Settled as a value, or the type checker settles it: the variable is another library's
+    const v = node as Partial<VariableExpression> | undefined;
+    if (v?.defaultEnumType !== undefined || v?.besideGlobal === true) return;
     if (node !== undefined) this.refused.add(node);
     this.report({
       message: `'${name}' is ${this.places(name, owners)}; qualify it as ${this.choices(name, owners).join(" or ")}`,

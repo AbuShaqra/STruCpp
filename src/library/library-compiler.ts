@@ -2315,23 +2315,30 @@ function manifestNames(manifest: LibraryManifest): Set<string> {
  * global of the library has it; a consumer reaches it by that name.
  */
 function plainListVariableNames(ast: CompilationUnit): Map<string, string> {
-  const renamed = new Map<string, string>();
+  const renamed = new Map<string, { own: string; key: string }>();
   const count = new Map<string, number>();
   for (const block of ast.globalVarBlocks) {
     // One beside an enumeration's value is marked qualified-only for that alone
     if (block.qualifiedOnly === true && block.enumWithName === undefined) {
       continue;
     }
+    // The libraries of a group each have names of their own
+    const at = (own: string): string => `${block.libraryOwner ?? ""}:${own}`;
     for (const decl of block.declarations) {
       for (const name of decl.names) {
         const upper = name.toUpperCase();
         const own = decl.listRenames?.[upper]?.toUpperCase();
-        if (own !== undefined) renamed.set(upper, own);
-        count.set(own ?? upper, (count.get(own ?? upper) ?? 0) + 1);
+        if (own !== undefined) renamed.set(upper, { own, key: at(own) });
+        const key = at(own ?? upper);
+        count.set(key, (count.get(key) ?? 0) + 1);
       }
     }
   }
-  return new Map([...renamed].filter(([, own]) => count.get(own) === 1));
+  return new Map(
+    [...renamed]
+      .filter(([, { key }]) => count.get(key) === 1)
+      .map(([upper, { own }]) => [upper, own]),
+  );
 }
 
 /**

@@ -59,7 +59,10 @@ export interface SourceNames {
 }
 
 /** A node that starts a path at a name written in it. */
-type PathNode = VariableExpression | FunctionCallExpression | ForStatement;
+export type PathNode =
+  | VariableExpression
+  | FunctionCallExpression
+  | ForStatement;
 
 /**
  * Collects each use of a library's name a rule has a message for, once per name per scope.

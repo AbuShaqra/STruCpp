@@ -199,6 +199,8 @@ export function sourceNameLocator(
 /** One declared name and where it is declared. */
 export interface DeclaredName {
   name: string;
+  /** The name as declared, of a list's variable that has an internal one. */
+  declared?: string;
   span: SourceSpan;
 }
 
@@ -214,11 +216,13 @@ export function varBlockNames(
 
 function varDeclNames(decl: VarDeclaration, out: DeclaredName[]): void {
   decl.names.forEach((name, i) => {
+    const declared = decl.listRenames?.[name.toUpperCase()];
+    const renamed = declared === undefined ? {} : { declared };
     const own = decl.nameSpans?.[i];
     out.push(
       own !== undefined
-        ? { name, span: { ...own, file: decl.sourceSpan.file } }
-        : { name, span: decl.sourceSpan },
+        ? { name, ...renamed, span: { ...own, file: decl.sourceSpan.file } }
+        : { name, ...renamed, span: decl.sourceSpan },
     );
   });
   const inline = decl.type.inlineDefinition;
@@ -301,7 +305,7 @@ function identifierErrors(
   const errors: CompileError[] = [];
   const seen = new Set<string>();
   for (const d of names) {
-    const problem = iec3IdentifierProblem(d.name);
+    const problem = iec3IdentifierProblem(d.declared ?? d.name);
     if (problem === undefined) continue;
     const at = locate?.(d.name, d.span) ?? {
       line: d.span.startLine,

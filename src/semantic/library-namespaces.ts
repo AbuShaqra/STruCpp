@@ -96,6 +96,8 @@ interface NamespaceList {
   spelled: string;
   /** Upper-cased declared name of each variable -> the name the library exports it under. */
   variables: Map<string, string>;
+  /** Upper-cased names of those that share theirs with an enumeration's value (separateEnumNames). */
+  besideValues?: Set<string>;
 }
 
 /** Names starting with a list of a library's, lowered. */
@@ -105,6 +107,8 @@ interface ListAccess {
   settled: boolean;
   /** A namespace was written: the list only reaches its global past a local name. */
   forNamespace?: true;
+  /** The path starts at a variable of this list of a sibling's, named bare. */
+  ownList?: string;
   /** The list's library, where the access was refused. */
   library?: string;
 }
@@ -226,6 +230,9 @@ function addListVariables(
     for (const name of decl.names) {
       const declared = decl.listRenames?.[name.toUpperCase()] ?? name;
       list.variables.set(declared.toUpperCase(), name);
+      if (block.enumWithName !== undefined) {
+        (list.besideValues ??= new Set()).add(declared.toUpperCase());
+      }
     }
   }
   lists.set(upper, list);
@@ -493,7 +500,14 @@ export function lowerLibraryNamespaces(
         spelled: g.list,
         variables: new Map<string, string>(),
       };
-      list.variables.set((g.listVariable ?? g.name).toUpperCase(), g.name);
+      // One renamed beforehand is still written, and resolved, by its declared name
+      const declared = [...(options.renamedBefore?.get(m.name) ?? [])].find(
+        (n) => clashRenamedName(n, m.name) === g.name.toUpperCase(),
+      );
+      list.variables.set(
+        (g.listVariable ?? declared ?? g.name).toUpperCase(),
+        declared ?? g.name,
+      );
       info.lists.set(g.list.toUpperCase(), list);
     }
     info.types = new Set(
@@ -857,6 +871,34 @@ export function lowerLibraryNamespaces(
       }
       return { path: [...path], settled: true };
     }
+    // `LB.g` of a sibling whose g has the name of another library's enumeration value
+    if (
+      space?.source === true &&
+      !space.names.has(member) &&
+      ![...space.enumMembers].some(
+        ([type, members]) =>
+          members.has(member) && !space.qualifiedOnlyEnums.has(type),
+      )
+    ) {
+      const beside = [...(space.lists?.values() ?? [])].filter(
+        (l) => l.besideValues?.has(member) === true,
+      );
+      if (beside.length === 1) {
+        if (!options.enabled) {
+          report(
+            options.featureMessage(
+              `Qualifying '${second}' by the namespace of library ${space.library}`,
+            ),
+            span,
+          );
+        }
+        return {
+          path: path.slice(1),
+          settled: true,
+          ownList: beside[0]!.spelled,
+        };
+      }
+    }
     if (space?.names.has(member) === true) {
       // `LA.g` of the own library, or another of the group, beside a local g:
       // the list reaches it, unless another library has one of its name
@@ -987,6 +1029,7 @@ export function lowerLibraryNamespaces(
     // Refused: no undeclared name is reported for it too
     if (at.library !== undefined) v.libraryQualified = at.library;
     if (at.forNamespace === true) v.listForNamespace = true;
+    if (at.ownList !== undefined) v.ownList = at.ownList;
     const [name, ...rest] = at.path;
     v.name = name!;
     v.fieldAccess = [...rest, ...v.fieldAccess.slice(fields.length)];
@@ -1694,6 +1737,7 @@ export function lowerLibraryNamespaces(
               call.namespaceLibrary = listed.library;
             }
             if (listed.forNamespace === true) call.listForNamespace = true;
+            if (listed.ownList !== undefined) call.ownList = listed.ownList;
             break;
           }
           const dot = call.functionName.indexOf(".");
@@ -1788,16 +1832,14 @@ export function lowerLibraryNamespaces(
           if (!bound) nameEnumeration(v, locals);
           const first = v.fieldAccess[0];
           const upper = first.toUpperCase();
-          if (
-            bound &&
-            declaringNamespace(v.name.toUpperCase(), upper)?.names.has(
-              upper,
-            ) !== true
-          ) {
-            break;
-          }
-          const reported = errors.length;
           const qualifierInfo = declaringNamespace(v.name.toUpperCase(), upper);
+          /** Its name since `renamedBefore`. */
+          const present =
+            qualifierInfo === undefined
+              ? upper
+              : renamedIn(qualifierInfo, first).toUpperCase();
+          if (bound && qualifierInfo?.names.has(present) !== true) break;
+          const reported = errors.length;
           const memberField =
             v.fieldAccess[1] ??
             (v.accessChain?.[1]?.kind === "field"
@@ -1832,10 +1874,11 @@ export function lowerLibraryNamespaces(
           const targetInfo = namespaces.get(v.name.toUpperCase());
           v.name = bare;
           const library =
-            renamedDeclarations.get(bare)?.library ?? owner.get(upper);
+            renamedDeclarations.get(bare)?.library ??
+            (present !== upper ? qualifierInfo?.library : owner.get(upper));
           if (targetInfo?.source !== true && library !== undefined) {
             v.libraryQualified = library;
-            if (targetInfo?.globals?.has(upper) === true)
+            if (targetInfo?.globals?.has(present) === true)
               v.libraryGlobal = true;
           }
           v.fieldAccess = v.fieldAccess.slice(1);
