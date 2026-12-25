@@ -6461,7 +6461,9 @@ export class TypeChecker {
     const type =
       called === undefined
         ? declared
-        : this.accessedArrayType(declared, called);
+        : // Through `^` of an alias of a reference too
+          (this.accessedArrayType(declared, called) ??
+          this.accessedDeclaredType(called, scope));
     const what = type === undefined ? undefined : this.uncallableText(type);
     if (what === undefined) return false;
     this.refusedUncallable.add(expr);
@@ -18796,6 +18798,7 @@ export class TypeChecker {
           returnType =
             this.signedSelectionType(inputs) ??
             this.selectedInputsType(inputs, scope) ??
+            this.computedSelectionType(expr) ??
             returnType;
         } else if (desc && nameUpper === "LIMIT") {
           returnType =
@@ -18877,7 +18880,8 @@ export class TypeChecker {
           const inputs = selectedInputs(stripEnEno(expr.arguments));
           const selected =
             this.signedSelectionType(inputs) ??
-            this.selectedInputsType(inputs, scope);
+            this.selectedInputsType(inputs, scope) ??
+            this.computedSelectionType(expr);
           if (selected) {
             expr.resolvedType = selected;
             return selected;
@@ -50230,6 +50234,15 @@ export class TypeChecker {
         a.value.selectAs !== undefined && !this.computedSelections.has(a.value),
     )?.value.selectAs;
     return type === undefined ? undefined : this.elementaryTypes[type];
+  }
+
+  /** The signed type {@link markComputedSelection} gave a SEL or MUX of mixed signs. */
+  private computedSelectionType(
+    call: FunctionCallExpression,
+  ): IECType | undefined {
+    return call.signedAs === undefined
+      ? undefined
+      : this.elementaryTypes[call.signedAs];
   }
 
   /** The type a loop's variable and its end are compared in, where C++ takes another. */

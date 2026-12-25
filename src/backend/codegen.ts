@@ -6325,7 +6325,7 @@ export class CodeGenerator {
     const ast = this.ast;
     if (!ast) return;
     const hides = fb.methods.some((m) => m.hiddenName !== undefined);
-    if (!hides && (!fb.implements || fb.isAbstract)) return;
+    if (!hides && !fb.implements) return;
     const ancestors = this.blockAncestors(fb);
     if (ancestors.length === 0) return;
     // Interfaces reached from IMPLEMENTS lists, with their EXTENDS bases
@@ -6352,7 +6352,25 @@ export class CodeGenerator {
     for (const ifaceName of reach([...(fb.implements ?? []), ...inherited])) {
       const iface = declarationNamed(ast.interfaces, ifaceName);
       if (!iface) continue;
-      for (const m of iface.methods) {
+      // Its class declares those of several bases once more
+      const accessors = [
+        ...iface.properties,
+        ...(
+          [
+            ["getter", "setter"],
+            ["setter", "getter"],
+          ] as const
+        ).flatMap(([has, other]) =>
+          this.ambiguousInherited(iface, (i) =>
+            i.properties.filter((p) => p[has] !== undefined),
+          ).map((p) => ({ ...p, [other]: undefined })),
+        ),
+      ];
+      for (const m of [
+        ...iface.methods,
+        ...this.ambiguousInherited(iface, (i) => i.methods),
+      ]) {
+        const owner = this.interfaceDeclaring(m) ?? iface.name;
         const key = m.name.toUpperCase();
         // A METHOD an inherited PROPERTY hides has a C++ name of its own
         const hiddenIn = [
@@ -6367,7 +6385,7 @@ export class CodeGenerator {
           lines.push(
             this.forwardingMethod(
               m,
-              iface.name,
+              owner,
               `${a.cppName}::${this.methodCppName(a.name, method.name)}`,
             ),
           );
@@ -6385,7 +6403,7 @@ export class CodeGenerator {
             lines.push(
               this.forwardingMethod(
                 m,
-                iface.name,
+                owner,
                 `${a.cppName}::${this.methodCppName(a.name, base.name)}`,
               ),
             );
@@ -6394,7 +6412,7 @@ export class CodeGenerator {
         }
       }
       if (inherited.has(ifaceName)) continue;
-      for (const p of iface.properties) {
+      for (const p of accessors) {
         const key = `.${p.name.toUpperCase()}`;
         if (adapted.has(p)) continue;
         if (fb.properties.some((x) => `.${x.name.toUpperCase()}` === key)) {
@@ -7654,7 +7672,11 @@ export class CodeGenerator {
       }
       this.withReferenceScope(
         propertyReferenceScope(classScope, prop.name, "GET"),
-        () => this.generateStatements(prop.getter ?? []),
+        () => {
+          this.inConstGetter = true;
+          this.generateStatements(prop.getter ?? []);
+          this.inConstGetter = false;
+        },
       );
       this.emit(`    return ${prop.name}_result;`);
       this.currentFunctionName = undefined;
@@ -15308,20 +15330,38 @@ export class CodeGenerator {
   /** The C++ type of `type` inside a body, whose variables may hide its names. */
   private typeInBody(type: TypeShape): string {
     const saved = this.hiddenTypeNames;
-    const names = new Set([...saved, ...this.currentScopeVarTypes.keys()]);
-    const own = this.currentFBName ?? this.currentProgramName;
-    for (const block of this.memberBlocks(own)) {
-      for (const d of block.declarations) {
-        for (const n of d.names) names.add(n.toUpperCase());
-      }
-    }
-    this.hiddenTypeNames = names;
+    this.hiddenTypeNames = this.namesInBody();
     try {
       return this.mapTypeRefToCpp(type);
     } finally {
       this.hiddenTypeNames = saved;
     }
   }
+
+  /** The upper-case names of members and locals that hide a type in the body being written. */
+  private namesInBody(): Set<string> {
+    const names = new Set([
+      ...this.hiddenTypeNames,
+      ...this.currentScopeVarTypes.keys(),
+    ]);
+    const own = this.currentFBName ?? this.currentProgramName;
+    for (const block of this.memberBlocks(own)) {
+      for (const d of block.declarations) {
+        for (const n of d.names) names.add(n.toUpperCase());
+      }
+    }
+    return names;
+  }
+
+  /** The class of FUNCTION_BLOCK or INTERFACE `name` in a body, where a member or local of its name may hide it. */
+  private blockInBody(name: string): string {
+    return this.namesInBody().has(name.toUpperCase())
+      ? `::strucpp::${name}`
+      : name;
+  }
+
+  /** The body of a GET is being written, a const function in C++. */
+  private inConstGetter = false;
 
   /** Whether binding argument `a` by reference evaluates an index or dereference that reads state. */
   private readsToBind(a: Argument): boolean {
@@ -19268,7 +19308,7 @@ export class CodeGenerator {
               this.currentFBName,
             )
           : this.renderAccessTail(
-              `static_cast<${this.currentFBExtends}&>(*this)`,
+              `static_cast<${this.inConstGetter ? "const " : ""}${this.blockInBody(this.currentFBExtends!)}&>(*this)`,
               expr,
               nameUpper,
               this.currentFBExtends,
@@ -24069,7 +24109,7 @@ export class CodeGenerator {
       (args) => {
         const list = args.join(", ");
         return hiddenOwner !== undefined
-          ? `static_cast<${hiddenOwner}&>(${callReceiver()}).${resolvedName}(${list})`
+          ? `static_cast<${this.blockInBody(hiddenOwner)}&>(${callReceiver()}).${resolvedName}(${list})`
           : `${callReceiver()}.${resolvedName}(${list})`;
       },
     );
@@ -24093,7 +24133,7 @@ export class CodeGenerator {
       receiver: () => this.methodCallReceiver(expr, ownerType),
       call: (name, target) =>
         hiddenOwner !== undefined
-          ? `static_cast<${hiddenOwner}&>(${target}).${name}()`
+          ? `static_cast<${this.blockInBody(hiddenOwner)}&>(${target}).${name}()`
           : `${target}.${name}()`,
     };
   }
@@ -25915,7 +25955,7 @@ export class CodeGenerator {
     );
     const hidden = this.hiddenMethodOwner(ownerType, methodName);
     return hidden !== undefined
-      ? `static_cast<${hidden}&>(${receiver}).${cppName}(${args.join(", ")})`
+      ? `static_cast<${this.blockInBody(hidden)}&>(${receiver}).${cppName}(${args.join(", ")})`
       : `${receiver}.${cppName}(${args.join(", ")})`;
   }
 
@@ -26214,7 +26254,7 @@ export class CodeGenerator {
             ),
           (args) =>
             hiddenOwner !== undefined
-              ? `static_cast<${hiddenOwner}*>(this)->${resolvedMethod}(${args.join(", ")})`
+              ? `static_cast<${this.blockInBody(hiddenOwner)}*>(this)->${resolvedMethod}(${args.join(", ")})`
               : `this->${resolvedMethod}(${args.join(", ")})`,
         );
       } else if (prefix.toUpperCase() === "SUPER" && this.currentFBExtends) {
@@ -26309,7 +26349,7 @@ export class CodeGenerator {
             ),
           (args) =>
             hiddenOwner !== undefined
-              ? `static_cast<${hiddenOwner}&>(${callReceiver()}).${resolvedMethod}(${args.join(", ")})`
+              ? `static_cast<${this.blockInBody(hiddenOwner)}&>(${callReceiver()}).${resolvedMethod}(${args.join(", ")})`
               : `${callReceiver()}.${resolvedMethod}(${args.join(", ")})`,
         );
       }
@@ -26355,7 +26395,7 @@ export class CodeGenerator {
           ),
         (bound) =>
           hiddenOwner !== undefined
-            ? `static_cast<${hiddenOwner}*>(this)->${called}(${bound.join(", ")})`
+            ? `static_cast<${this.blockInBody(hiddenOwner)}*>(this)->${called}(${bound.join(", ")})`
             : `${called}(${bound.join(", ")})`,
       );
     }
@@ -31372,8 +31412,8 @@ export class CodeGenerator {
     own: string,
   ): ReadonlyArray<[string, string]> {
     const found: Array<[string, string]> = [];
-    // METHODs of the classes walked so far, which hide a base member of their name
-    const methodsBelow = new Set<string>();
+    // The classes walked so far and their METHODs, which hide a base member of their name
+    const methodsBelow = new Set<string>([own]);
     const ownFb = blockNamed(ast, own);
     for (const m of ownFb?.methods ?? [])
       methodsBelow.add(m.name.toUpperCase());
@@ -31397,7 +31437,8 @@ export class CodeGenerator {
             b.blockType !== "VAR" &&
             b.blockType !== "VAR_INPUT" &&
             b.blockType !== "VAR_OUTPUT" &&
-            b.blockType !== "VAR_IN_OUT"
+            b.blockType !== "VAR_IN_OUT" &&
+            b.blockType !== "VAR_TEMP"
           ) {
             continue;
           }
@@ -31438,11 +31479,12 @@ export class CodeGenerator {
         const upper = n.toUpperCase();
         // A METHOD of a derived class of the same name hides it: qualified
         if (methodsBelow.has(upper) && cpp.toUpperCase() === upper) {
-          found.push([upper, `${className}::${cpp}`]);
+          found.push([upper, `${className}::${upper}`]);
         } else if (cpp !== n) {
           found.push([upper, cpp]);
         }
       }
+      methodsBelow.add(className.toUpperCase());
       for (const m of fb?.methods ??
         block?.libraryMethods?.() ??
         this.libraryMethods.get(base) ??
@@ -31560,11 +31602,11 @@ export class CodeGenerator {
     fbTypeName: string | undefined,
   ): string {
     if (fbTypeName === undefined) return paramName;
-    return this.fieldCppName(
+    return `${this.hiddenMemberQualifier(fbTypeName, paramName)}${this.fieldCppName(
       paramName,
       this.resolveMemberType(fbTypeName, paramName),
       fbTypeName,
-    );
+    )}`;
   }
 
   /**
@@ -31858,8 +31900,8 @@ export class CodeGenerator {
    */
   /**
    * `Base::` when member `field` of an instance of `ownerType` is declared by a
-   * base, user or library, and a METHOD of a class below it has its name: the
-   * METHOD hides it in C++. Empty otherwise, and for a member its base renamed.
+   * base, user or library, and a class below it or a METHOD of one has its
+   * name, which hides it in C++. Empty otherwise, and for a member its base renamed.
    */
   private hiddenMemberQualifier(
     accessedType: string | undefined,
@@ -31877,7 +31919,9 @@ export class CodeGenerator {
         reached = true;
         break;
       }
-      if (this.entryDeclaresMethod(entry, upper)) hidden = true;
+      hidden ||=
+        entry.name.toUpperCase() === upper ||
+        this.entryDeclaresMethod(entry, upper);
     }
     if (!hidden || !reached) return "";
     if (this.isRenamedMember(declaring, field, ownerType)) return "";
@@ -32948,11 +32992,11 @@ export class CodeGenerator {
         ownerTypeName: string | undefined,
       ): string =>
         this.bitMemberPath(ownerTypeName, fieldName) ??
-        this.fieldCppName(
+        `${this.hiddenMemberQualifier(ownerTypeName, fieldName)}${this.fieldCppName(
           fieldName,
           this.resolveMemberType(ownerTypeName, fieldName),
           ownerTypeName,
-        ),
+        )}`,
       propertyName: (
         fieldName: string,
         ownerTypeName: string | undefined,

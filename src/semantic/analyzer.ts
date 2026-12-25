@@ -13143,7 +13143,10 @@ export class SemanticAnalyzer {
     if (this.symbolTables.getFBScope(ctx.fbName)?.lookupLocal(upper)) {
       return undefined;
     }
-    if (declarationNamed(own.declaration.properties, upper) !== undefined) {
+    if (
+      declarationNamed(own.declaration.properties, upper) !== undefined ||
+      declarationNamed(own.declaration.methods, upper) !== undefined
+    ) {
       return undefined;
     }
     const visited = new Set<FunctionBlockSymbol>([own]);
@@ -13169,6 +13172,12 @@ export class SemanticAnalyzer {
         return prop.visibility === "PRIVATE"
           ? { kind: "property", owner: sym.name }
           : undefined;
+      }
+      const method =
+        declarationNamed(sym.declaration.methods, upper) ??
+        declarationNamed(sym.libraryMethods?.(), upper);
+      if (method !== undefined && method.visibility !== "PRIVATE") {
+        return undefined;
       }
       sym = this.symbolTables.lookupFunctionBlockBase(sym);
     }

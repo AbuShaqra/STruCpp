@@ -4036,6 +4036,7 @@ function runPipeline(
         ast,
         libraryFbFor,
         !hasFeature(dialect.features, FEATURES.no_first_falling_edge),
+        warnings,
       ),
       // After the actions are methods, before any pass reads a member's name
       ...lowerStandardParameterNames(

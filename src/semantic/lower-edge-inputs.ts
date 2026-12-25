@@ -177,12 +177,13 @@ const declares = (blocks: readonly VarBlock[], upper: string): boolean =>
     b.declarations.some((d) => d.names.some((n) => n.toUpperCase() === upper)),
   );
 
-/** Make `body` read the edge of each input in `edges`; writing one is an error. */
+/** Make `body` read the edge of each input in `edges`; writing one is an error. The first read of each, by name. */
 function readEdges(
   body: readonly Statement[],
   edges: ReadonlySet<string>,
   errors: CompileError[],
-): void {
+): Map<string, SourceSpan> {
+  const read = new Map<string, SourceSpan>();
   const written = new Set<Expression>();
   /** The input `node` names, `x` or `THIS.x`. */
   const inputOf = (node: VariableExpression): string | undefined => {
@@ -210,6 +211,7 @@ function readEdges(
         );
         return;
       }
+      if (!read.has(upper)) read.set(upper, variable.sourceSpan);
       if (variable.name.toUpperCase() !== "THIS") {
         variable.name = EDGE_PREFIX + upper;
         return;
@@ -227,6 +229,7 @@ function readEdges(
       }
     });
   }
+  return read;
 }
 
 /** The start of `span`: a point, so no diagnostic of the body is placed there. */
@@ -362,6 +365,7 @@ export function lowerEdgeInputs(
   unit: CompilationUnit,
   libraryBlock: LibraryBlockLookup,
   firstFallingEdge = false,
+  warnings: CompileError[] = [],
 ): CompileError[] {
   const owners = [...unit.functionBlocks, ...unit.programs];
   const errors = misplacedEdges([unit], new Set(owners.flatMap(inputsOf)));
@@ -374,11 +378,11 @@ export function lowerEdgeInputs(
         : new Map<string, EdgeKind | undefined>();
     const edges = new Set([...edgeInputsOf(owner).keys(), ...inherited.keys()]);
     if (edges.size === 0) continue;
-    readEdges(owner.body, edges, errors);
+    const read = readEdges(owner.body, edges, errors);
     const readIn = (
       body: readonly Statement[],
       blocks: readonly VarBlock[],
-    ): void =>
+    ): unknown =>
       readEdges(
         body,
         new Set([...edges].filter((e) => !declares(blocks, e))),
@@ -403,10 +407,22 @@ export function lowerEdgeInputs(
     if (
       owner.kind === "FunctionBlockDeclaration" &&
       known.size > 0 &&
-      known.size === inherited.size &&
-      !runsBaseElsewhere(owner)
+      known.size === inherited.size
     ) {
-      computeInherited(owner, known);
+      if (!runsBaseElsewhere(owner)) {
+        computeInherited(owner, known);
+      } else {
+        for (const [name, span] of read) {
+          if (!known.has(name)) continue;
+          warnings.push({
+            ...errorAt(
+              `The edge of '${name}' is computed only where the base's body runs, and a METHOD, ACTION or PROPERTY of '${owner.name}' runs it: here it may be that of an earlier call`,
+              span,
+            ),
+            severity: "warning",
+          });
+        }
+      }
     }
     if (own.length === 0) continue;
     owner.varBlocks.push({

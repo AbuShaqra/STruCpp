@@ -1266,6 +1266,8 @@ export function generateDebugTable(
           new Set([...hiddenBy, ...ownMemberNames(fbSym)]),
           new Set([
             ...hiddenByMethods,
+            // The class's own name hides a member too
+            fbSym.name.toUpperCase(),
             ...(fbSym.libraryName === undefined
               ? fbSym.declaration.methods.map((m) => m.name.toUpperCase())
               : []),
