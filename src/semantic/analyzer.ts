@@ -302,6 +302,7 @@ import {
   restoreDeclaredPlatformTypes,
 } from "./platform-types.js";
 import { testFileAmbiguousNameWarnings } from "./ambiguous-library-names.js";
+import { lowerTestAnyConversions } from "./any-conversions.js";
 import { testFileInternalNameUses } from "./internal-library-names.js";
 import { implicitParameterHint } from "./implicit-parameters.js";
 import {
@@ -494,7 +495,7 @@ function resolveLocatedShape(
   if (shape.elementIsReference === true) return pointer;
 
   const slotCount = arrayDimSize(dim);
-  if (slotCount === undefined || slotCount <= 0) {
+  if (slotCount === undefined) {
     return { reason: `its declared bounds are empty` };
   }
 
@@ -14508,6 +14509,19 @@ export class SemanticAnalyzer {
       rewriteRefExpressions(testCase.varBlocks, testGlobalCall);
       rewriteRefExpressions(testCase.body, testGlobalCall);
     }
+    const anyRefused = !hasFeature(this.features, FEATURES.any_to_conversions);
+    (anyRefused ? this.errors : this.warnings).push(
+      ...lowerTestAnyConversions(testFile, {
+        isFunction: (upper) =>
+          sourceSymbolTables.lookupFunction(upper) !== undefined,
+        ...(anyRefused
+          ? {
+              refusal: (construct: string): string =>
+                this.featureMessage(FEATURES.any_to_conversions, construct),
+            }
+          : {}),
+      }),
+    );
     if (!hasFeature(this.features, FEATURES.bit_conversions_by_value)) {
       markTestFileBitConversions(testFile);
     }

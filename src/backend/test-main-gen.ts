@@ -954,7 +954,7 @@ class TestFunctionGenerator {
     // If there's a SETUP, create the struct instance and call setup()
     if (setupStructName) {
       lines.push(
-        `${this.indent}const std::unique_ptr<${setupStructName}> __s(new ${setupStructName}());`,
+        `${this.indent}const strucpp::iec_test_owner<${setupStructName}> __s(new ${setupStructName}());`,
         `${this.indent}${setupStructName}& s = *__s;`,
       );
       // A failed assertion or a run-time fault in SETUP fails the test; TEARDOWN still runs.
@@ -1140,7 +1140,7 @@ class TestFunctionGenerator {
             ? "()"
             : start;
         lines.push(
-          `${indent}const std::unique_ptr<${cppType}> __own_${cppName}(new ${cppType}${made});`,
+          `${indent}const strucpp::iec_test_owner<${cppType}> __own_${cppName}(new ${cppType}${made});`,
           `${indent}${cppType}& ${cppName} = *__own_${cppName};`,
         );
       }

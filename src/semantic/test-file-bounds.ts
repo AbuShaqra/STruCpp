@@ -245,6 +245,15 @@ export function resolveTestFileArrayBounds(
     {
       libraries,
       hiddenConstantIsError: options.iec3 === true || options.strict === true,
+      ...(options.features !== undefined &&
+      hasFeature(options.features, FEATURES.empty_arrays)
+        ? {}
+        : {
+            emptyArrayRefusal: featureRefusalMessage(
+              FEATURES.empty_arrays,
+              "an ARRAY without elements",
+            ),
+          }),
       namedGlobalLists: options.namedGlobalLists ?? true,
       libraryConstantNames: new Set(
         libraries.flatMap((a) =>

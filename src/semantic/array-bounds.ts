@@ -3860,6 +3860,8 @@ export interface BoundOptions {
   >;
   /** Upper-cased library enumeration member names → recorded values (null when unavailable). */
   libraryEnumValues?: ReadonlyMap<string, LibraryEnumValue | null>;
+  /** What the error on an ARRAY without elements adds, without the feature empty_arrays. */
+  emptyArrayRefusal?: string | undefined;
   /** Whether list-qualified global-list access is enabled (named_global_lists). */
   namedGlobalLists?: boolean;
   /** The loaded libraries, whose types constants and their elements may have. */
@@ -4115,21 +4117,22 @@ export function resolveArrayBounds(
     value,
     rawValue: String(value),
   });
-  /** A dimension whose upper bound is below its lower one names no element. */
+  /** A dimension whose upper bound is one below its lower one has no element (empty_arrays); further below is an error. */
   const checkRange = (
-    endExpr: Expression,
+    { startLine, startCol, file }: Expression["sourceSpan"],
     start: number,
     end: number,
   ): void => {
-    if (end >= start) return;
+    const refusal = options.emptyArrayRefusal;
+    if (end >= start || (refusal === undefined && end === start - 1)) return;
     errors.push({
-      message: `The upper bound ${end} of an ARRAY dimension is below its lower bound ${start}`,
-      line: endExpr.sourceSpan.startLine,
-      column: endExpr.sourceSpan.startCol,
+      message:
+        `The upper bound ${end} of an ARRAY dimension is below its lower bound ${start}` +
+        (end < start - 1 ? "" : `; ${refusal}`),
+      line: startLine,
+      column: startCol,
       severity: "error",
-      ...(endExpr.sourceSpan.file !== undefined
-        ? { file: endExpr.sourceSpan.file }
-        : {}),
+      ...(file !== undefined ? { file } : {}),
     });
   };
   const inline = (type: TypeReference): void => {
@@ -5293,7 +5296,7 @@ export function resolveArrayBounds(
         if (start !== undefined) dim.start = literal(dim.start, start);
         if (end !== undefined) dim.end = literal(dim.end, end);
         if (start !== undefined && end !== undefined) {
-          checkRange(dim.end, start, end);
+          checkRange(dim.end.sourceSpan, start, end);
         }
       }
     }
@@ -5336,21 +5339,12 @@ export function resolveArrayBounds(
   // Interfaces and anything else: global constants only.
   resolver.setOwner(undefined);
   visit(unit, []);
-  // Every inline ARRAY's resolved bounds name at least one element
+  // Every inline ARRAY's resolved bounds
   walkAST(unit, (node) => {
     if (node.kind !== "TypeReference") return;
     const type = node as TypeReference;
     for (const dim of type.arrayDimensions ?? []) {
-      if (dim.end >= dim.start) continue;
-      errors.push({
-        message: `The upper bound ${dim.end} of an ARRAY dimension is below its lower bound ${dim.start}`,
-        line: type.sourceSpan.startLine,
-        column: type.sourceSpan.startCol,
-        severity: "error",
-        ...(type.sourceSpan.file !== undefined
-          ? { file: type.sourceSpan.file }
-          : {}),
-      });
+      checkRange(type.sourceSpan, dim.start, dim.end);
     }
   });
   mergeInlineElementTypes(unit);
