@@ -3124,7 +3124,10 @@ what to do instead. Delete an entry once the trap itself is gone.
 
 ## How work is done here
 
-**Cloud workers: check them at every session start** (user, 2026-12-24). Several cloud sessions fix, hunt and review in
+**Cloud workers: none are running and no timer is needed** (the user had it stopped on 2026-12-25). Start the timer
+(`CronCreate`, every 30 minutes) only when new workers are started. How it worked, for that case:
+
+While workers run, check them at every session start (user, 2026-12-24). Several cloud sessions fix, hunt and review in
 parallel, each on its own `claude/*` branch. The branch `cloud-work` holds their list (`WORKERS.tsv`), their jobs and
 rules (`WORK.md`) and the check:
 `git fetch -q origin cloud-work && git show origin/cloud-work:check-workers.sh | bash`
