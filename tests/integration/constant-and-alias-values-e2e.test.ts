@@ -141,7 +141,9 @@ describe("a FUNCTION called without a required input", () => {
   it("is an error in every initial value, as in a body", () => {
     for (const [place, source] of Object.entries(initials)) {
       for (const options of [{}, IEC3, STRICT]) {
-        for (const call of ["F1()", "F1(b := 1)"]) {
+        // iec-3 takes an incomplete list with names
+        const calls = options === IEC3 ? ["F1()"] : ["F1()", "F1(b := 1)"];
+        for (const call of calls) {
           expect(check(F1 + source(call), options).messages, place).toContain(
             MISSING,
           );

@@ -668,6 +668,16 @@ export const FEATURES = Object.freeze(
       summary: "no LTIME preset PT of the timers TP, TON and TOF",
       constructs: ["LTIME preset of TP, TON or TOF"],
     },
+    required_function_inputs: {
+      docs: "every input without an initial value is given in the call of a `FUNCTION`: `F(a := 1)` without `b`, which IEC 61131-3 allows (6.6.1.4: `b` has its initial value), is refused, as TwinCAT does ([below](#inputs-left-out-of-a-call))",
+      summary: "no input left out in the call of a FUNCTION",
+      constructs: ["call of a FUNCTION without one of its inputs"],
+    },
+    constant_bit_access: {
+      docs: "a bit selected by the name of a constant: `w.K` with `K : INT := 3` is `w.3`; IEC 61131-3 takes an integer literal only (Table 17)",
+      summary: "a bit selected by a constant's name (w.K)",
+      constructs: ["bit selected by a constant"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 
