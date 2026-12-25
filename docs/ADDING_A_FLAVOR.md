@@ -198,6 +198,5 @@ See [DIALECT_CAPABILITY_PLAN.md](DIALECT_CAPABILITY_PLAN.md) for future profile-
 | Runtime support                                | `src/runtime/include/`                                                                |
 | Docs                                           | `docs/DIALECTS.md`, `docs/DIALECT_FEATURES.md`, `docs/IEC_COMPLIANCE.md`              |
 
-References for flavour work include `docs/DIALECTS.md`, the Siemens SCL
-reference PDFs under `~/lemvane-inbox/siemens/` (local only), and the
-multi-vendor architecture specification in the local inbox.
+References for flavour work include `docs/DIALECTS.md` and the vendor's own
+language reference.
