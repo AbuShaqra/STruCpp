@@ -1469,6 +1469,8 @@ export class SemanticAnalyzer {
       if (fb.extends === undefined) continue;
       /** Upper-cased inherited name → the block declaring it (nearest first). */
       const inherited = new Map<string, string>();
+      /** Those a base does not keep PRIVATE. */
+      const passedOn = new Map<string, string>();
       const visited = new Set<FunctionBlockSymbol>();
       const own = this.symbolTables.lookupFunctionBlock(fb.name);
       if (own !== undefined) visited.add(own);
@@ -1488,14 +1490,27 @@ export class SemanticAnalyzer {
                 .filter((b) => b.blockType !== "VAR_EXTERNAL")
                 .flatMap((b) => b.declarations.flatMap((d) => d.names));
         for (const n of names) {
-          if (!inherited.has(n.toUpperCase())) {
-            inherited.set(n.toUpperCase(), sym.declaration.name);
+          const upper = n.toUpperCase();
+          if (!inherited.has(upper)) {
+            inherited.set(upper, sym.declaration.name);
+          }
+          const isPrivate =
+            ownLibraryVariable(sym, upper)?.access === "PRIVATE" ||
+            sym.declaration.varBlocks.some(
+              (b) =>
+                b.access?.[0] === "PRIVATE" &&
+                b.declarations.some((d) =>
+                  d.names.some((x) => x.toUpperCase() === upper),
+                ),
+            );
+          if (!isPrivate && !passedOn.has(upper)) {
+            passedOn.set(upper, sym.declaration.name);
           }
         }
         sym = this.symbolTables.lookupFunctionBlockBase(sym);
       }
       if (inherited.size === 0) continue;
-      this.reportOopProblems(inheritedVariableClashes(fb, inherited));
+      this.reportOopProblems(inheritedVariableClashes(fb, passedOn));
       for (const vb of fb.varBlocks) {
         if (vb.blockType === "VAR_EXTERNAL") continue;
         for (const decl of vb.declarations) {
@@ -3137,10 +3152,18 @@ export class SemanticAnalyzer {
       if (!prog) continue;
       const P = prog.name;
       if (!on) {
-        if (reach.kind === "call") {
+        // A METHOD or ACTION of the PROGRAM has a message of its own
+        if (
+          reach.kind === "call" ||
+          (reach.kind === "method" &&
+            declarationNamed(prog.methods, reach.method.toUpperCase()) ===
+              undefined)
+        ) {
           this.requireFeature(
             FEATURES.program_methods,
-            `a call of PROGRAM ${P} from another POU`,
+            reach.kind === "call"
+              ? `a call of PROGRAM ${P} from another POU`
+              : `a call of '${reach.method}' of PROGRAM ${P} from another POU`,
             reach.span,
           );
         }
@@ -3172,6 +3195,18 @@ export class SemanticAnalyzer {
       } else if (reach.kind === "method") {
         const upper = reach.method.toUpperCase();
         const method = declarationNamed(prog.methods, upper);
+        const called = method ? undefined : member(prog, reach.method);
+        if (
+          called !== undefined &&
+          ["VAR", "VAR_INPUT", "VAR_OUTPUT"].includes(called.block.blockType) &&
+          (called.decl.type.referenceKind ?? "none") === "none" &&
+          called.decl.type.arrayDimensions === undefined &&
+          this.symbolTables.lookupFunctionBlock(called.decl.type.name) !==
+            undefined
+        ) {
+          // `MAIN.f(v := 1)`: a call of the instance f
+          continue;
+        }
         if (!method) {
           error(
             `PROGRAM ${P} has no method or action '${reach.method}'`,
