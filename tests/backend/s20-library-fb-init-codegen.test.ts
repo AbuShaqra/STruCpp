@@ -48,7 +48,7 @@ END_PROGRAM`,
       "E.__fb_init_members(6, 1);",
       "E.FB_B0::FB_INIT(false, false, 6);",
       "E.FB_E::FB_INIT(false, false, 1);",
-      "::strucpp::for_each_element(ARR, [&](FB_P& __e) {",
+      "::strucpp::for_each_element(ARR, [&](auto& __e) {",
       "__e.FB_P::FB_INIT(false, false);",
     ]) {
       expect(cpp).toContain(line);

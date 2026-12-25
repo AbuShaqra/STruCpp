@@ -17,10 +17,12 @@
 import type {
   ASTNode,
   AssignmentStatement,
+  Argument,
   CompilationUnit,
   ElementaryType,
   Expression,
-  IECType,
+  FunctionCallExpression,
+  IfStatement,
   Statement,
   TypeReference,
   VarBlock,
@@ -30,9 +32,10 @@ import type {
 import type { SourceSpan } from "../types.js";
 import { walkAST, withoutParentheses } from "../ast-utils.js";
 import { blockNamed } from "../frontend/declaration-index.js";
-import { ACCUMULATOR_PREFIX } from "../il/il-to-st.js";
+import { ACCUMULATOR_PREFIX, ARGUMENT_PREFIX } from "../il/il-to-st.js";
 import { INTEGER_TYPES, commonIntegerType } from "./calculation-type.js";
 import type { IntegerType } from "./calculation-type.js";
+import { changeBeforeRead, type CodeOwner } from "./il-value-changes.js";
 import type { Scope, SymbolTables } from "./symbol-table.js";
 import type { HeldType, TypeChecker } from "./type-checker.js";
 import {
@@ -62,11 +65,16 @@ interface Held {
   wide: boolean;
   /** Only literals so far, which any type that takes them may hold. */
   literal: boolean;
-  /** Its values have no type in common. */
-  mixed?: true;
+  /** The lowest and the highest of its untyped integer constants. */
+  constants?: readonly [bigint, bigint];
+  /**
+   * Its values have no type in common ("unlike"), or only one wider than
+   * their own, which `type` is then, or REAL held as LREAL ("wider").
+   */
+  mixed?: "unlike" | "wider";
 }
 
-interface Body {
+interface Body extends CodeOwner {
   varBlocks: VarBlock[];
   body: Statement[];
 }
@@ -77,6 +85,54 @@ function temporaryName(e: Expression): string | undefined {
     e.name.startsWith(ACCUMULATOR_PREFIX)
     ? e.name.toUpperCase()
     : undefined;
+}
+
+/**
+ * Write an IL call's argument back where `byValue` does not say that the
+ * parameter takes a copy of it: a VAR_IN_OUT is bound to the variable itself.
+ */
+function restoreArguments(
+  pou: Body,
+  byValue: (call: FunctionCallExpression, arg: Argument) => boolean,
+): void {
+  const bound = new Set<string>();
+  eachNode(pou.body, (node) => {
+    if (node.kind !== "FunctionCallExpression") return;
+    const call = node as FunctionCallExpression;
+    for (const arg of call.arguments) {
+      const name = temporaryName(arg.value);
+      if (name?.startsWith(ARGUMENT_PREFIX) === true && !byValue(call, arg)) {
+        bound.add(name);
+      }
+    }
+  });
+  if (bound.size === 0) return;
+  const values = new Map<string, Expression>();
+  eachNode(pou.body, (node) => {
+    if (node.kind !== "AssignmentStatement") return;
+    const { target, value } = node as AssignmentStatement;
+    const name = temporaryName(target);
+    if (name !== undefined && bound.has(name)) values.set(name, value);
+  });
+  for (const [name, value] of values) writeInPlace(pou, name, value);
+}
+
+/** Write each IL argument for a parameter named as one of `names` (upper-cased) back into its call. */
+export function restoreArgumentsNamed(
+  ast: CompilationUnit,
+  names: ReadonlySet<string>,
+): void {
+  if (names.size === 0) return;
+  for (const pou of [
+    ...ast.programs,
+    ...ast.functions,
+    ...ast.functionBlocks,
+  ]) {
+    restoreArguments(
+      pou,
+      (_, arg) => arg.name === undefined || !names.has(arg.name.toUpperCase()),
+    );
+  }
 }
 
 /** Give each accumulator temporary of the unit's IL bodies its type. */
@@ -117,6 +173,9 @@ class AccumulatorTyper {
   }
 
   run(pou: Body, scope: Scope, fbName: string | undefined): void {
+    restoreArguments(pou, (call, arg) =>
+      this.checker.takesValueOf(structuredClone(call), arg.name, scope, fbName),
+    );
     const temporaries = new Map<string, Temporary>();
     for (const decl of pou.varBlocks.flatMap((b) => b.declarations)) {
       const name = decl.names[0] ?? "";
@@ -124,13 +183,16 @@ class AccumulatorTyper {
       temporaries.set(name.toUpperCase(), { name, decl, values: [] });
     }
     /** What each temporary is stored in as it is. */
-    const targets = new Map<string, Expression>();
-    this.eachNode(pou.body, (node) => {
+    const targets = new Map<string, Expression[]>();
+    eachNode(pou.body, (node) => {
       if (node.kind !== "AssignmentStatement") return;
       const { target, value } = node as AssignmentStatement;
       temporaries.get(temporaryName(target) ?? "")?.values.push(value);
       const read = temporaryName(withoutParentheses(value));
-      if (read !== undefined && !targets.has(read)) targets.set(read, target);
+      if (read === undefined) return;
+      const stores = targets.get(read);
+      if (stores === undefined) targets.set(read, [target]);
+      else stores.push(target);
     });
 
     for (let round = 0, changed = true; changed && round < MAX_ROUNDS; ) {
@@ -150,21 +212,24 @@ class AccumulatorTyper {
     }
 
     for (const t of temporaries.values()) {
-      if (
+      if (t.held?.mixed === "wider") {
+        this.takeOnlyTargetType(pou, t, targets, scope, fbName);
+      } else if (
         t.held?.literal === true ||
-        t.held?.mixed === true ||
+        t.held?.mixed === "unlike" ||
         (t.held === undefined && t.values.length !== 1)
       ) {
         this.takeTargetType(t, targets, scope, fbName);
       }
       if (t.held !== undefined && this.canHold(t.held.type)) continue;
       const [value, second] = t.values;
-      if (t.held === undefined && !this.isRead(pou, t.name)) {
+      if (t.held === undefined && !isRead(pou, t.name)) {
         // Left as it is, for the checks that say what is wrong with it
         continue;
       }
       if (value !== undefined && second === undefined) {
-        this.writeInPlace(pou, t.name, value);
+        this.refuseChanged(pou, t.name, value, scope, fbName);
+        writeInPlace(pou, t.name, value);
         t.held = {
           type: { name: "LINT", referenceKind: "none" },
           wide: false,
@@ -177,14 +242,6 @@ class AccumulatorTyper {
           value.sourceSpan,
         );
       }
-    }
-  }
-
-  private eachNode(body: Statement[], visit: (node: ASTNode) => void): void {
-    for (const stmt of body) {
-      walkAST(stmt, (node) => {
-        visit(node);
-      });
     }
   }
 
@@ -233,6 +290,7 @@ class AccumulatorTyper {
         type: { name: integerName(holding), referenceKind: "none" },
         wide: false,
         literal: true,
+        constants: [constant, constant],
       };
     }
     const found: HeldType | undefined = this.checker.heldType(
@@ -242,10 +300,27 @@ class AccumulatorTyper {
     );
     if (found === undefined) return undefined;
     return {
-      type: found.type,
+      type: this.withoutAlias(found.type),
       wide: found.calculated && calculates(value, temporaries),
       literal: bare.kind === "LiteralExpression" && !bare.typePrefix,
     };
+  }
+
+  /** An elementary type without its alias or subrange: the store after the label checks the range. */
+  private withoutAlias(type: AccessType): AccessType {
+    if (type.referenceKind !== "none" || type.arrayDimensions !== undefined) {
+      return type;
+    }
+    const text = this.checker.stringCapacity(type);
+    if (text !== undefined) {
+      return type.name.toUpperCase() === text.kind
+        ? type
+        : { ...elementary(text.kind), maxLength: text.max };
+    }
+    const base = canonicalElementaryName(this.checker.valueBase(type.name));
+    if (base === canonicalElementaryName(type.name)) return type;
+    const held = elementary(base);
+    return base === "BOOL" || kindOf(held) !== undefined ? held : type;
   }
 
   /** Declare `t` as what it holds. */
@@ -271,23 +346,62 @@ class AccumulatorTyper {
       } as ElementaryType);
   }
 
-  /** Literals alone, values of unlike types, or nothing known: as the variable the temporary is stored in. */
-  private takeTargetType(
+  /** The type of the variables `t` is stored in, when nothing else reads it and they have one: each value is then converted as by a store of its own. */
+  private takeOnlyTargetType(
+    pou: Body,
     t: Temporary,
-    targets: ReadonlyMap<string, Expression>,
+    targets: ReadonlyMap<string, Expression[]>,
     scope: Scope,
     fbName: string | undefined,
   ): void {
-    let target = targets.get(t.name.toUpperCase());
+    const found: AccessType[] = [];
+    const seen = new Set<string>();
+    const waiting = [t.name.toUpperCase()];
+    for (let name = waiting.pop(); name !== undefined; name = waiting.pop()) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const stores = targets.get(name) ?? [];
+      if (readsOf(pou, name) !== stores.length) return;
+      for (const target of stores) {
+        const next = temporaryName(target);
+        if (next !== undefined) {
+          waiting.push(next);
+          continue;
+        }
+        const held = this.checker.heldType(
+          structuredClone(target),
+          scope,
+          fbName,
+        );
+        if (held === undefined) return;
+        found.push(this.withoutAlias(held.type));
+      }
+    }
+    const [type] = found;
+    if (type === undefined || kindOf(type) === undefined) return;
+    const name = canonicalElementaryName(type.name);
+    if (found.some((f) => canonicalElementaryName(f.name) !== name)) return;
+    t.held = { type, wide: false, literal: false };
+    this.declare(t, scope);
+  }
+
+  /** Literals alone, values of unlike types, or nothing known: as the variable the temporary is stored in. */
+  private takeTargetType(
+    t: Temporary,
+    targets: ReadonlyMap<string, Expression[]>,
+    scope: Scope,
+    fbName: string | undefined,
+  ): void {
+    let target = targets.get(t.name.toUpperCase())?.[0];
     for (let depth = 0; target !== undefined && depth < MAX_ROUNDS; depth++) {
       const next = temporaryName(target);
       if (next === undefined) break;
-      target = targets.get(next);
+      target = targets.get(next)?.[0];
     }
     if (target === undefined) return;
     const found = this.checker.heldType(structuredClone(target), scope, fbName);
     if (found === undefined || !this.canHold(found.type)) return;
-    if (t.held !== undefined && t.held.mixed !== true) {
+    if (t.held !== undefined && t.held.mixed === undefined) {
       const from = kindOf(t.held.type);
       const to = kindOf(found.type);
       // `LD 0` is stored in a REAL, `LD 1.5` in no INT
@@ -298,53 +412,103 @@ class AccumulatorTyper {
     this.declare(t, scope);
   }
 
-  private isRead(pou: Body, name: string): boolean {
+  /** An error where `value`, read in the place of the temporary `name`, may not be the one loaded any more. */
+  private refuseChanged(
+    pou: Body,
+    name: string,
+    value: Expression,
+    scope: Scope,
+    fbName: string | undefined,
+  ): void {
     const upper = name.toUpperCase();
-    let found = 0;
-    this.eachNode(pou.body, (node) => {
-      if (temporaryName(node as Expression) === upper) found++;
+    let load: Statement | undefined;
+    eachNode(pou.body, (node) => {
       if (
         node.kind === "AssignmentStatement" &&
         temporaryName((node as AssignmentStatement).target) === upper
       ) {
-        found--;
+        load = node as AssignmentStatement;
       }
     });
-    return found > 0;
+    if (load === undefined) return;
+    const { ast, tables, checker } = this;
+    const change = changeBeforeRead(
+      pou.body,
+      load,
+      value,
+      (e) => temporaryName(e) === upper,
+      { pou, ast, tables, checker, scope, fbName },
+    );
+    if (change === undefined) return;
+    this.report(
+      `The accumulator cannot carry this value past line ${change.sourceSpan.startLine}, which may change it: no variable holds a copy of it`,
+      value.sourceSpan,
+    );
   }
+}
 
-  /** Read `value` itself where the temporary `name` was read; of a value never read only the indices. */
-  private writeInPlace(pou: Body, name: string, value: Expression): void {
-    const upper = name.toUpperCase();
-    const isRead = this.isRead(pou, name);
-    const indices = isRead ? [] : indicesOf(value);
-    const keep = (stmts: Statement[]): Statement[] =>
-      stmts.flatMap((s) =>
-        s.kind !== "AssignmentStatement" || temporaryName(s.target) !== upper
-          ? [s]
-          : indices.map((index) => ({ ...structuredClone(s), value: index })),
-      );
-    pou.body = keep(pou.body);
-    this.eachNode(pou.body, (node) => {
-      if (node.kind === "CaseStatement") {
-        const { cases } = node as ASTNode & {
-          cases: Array<{ statements: Statement[] }>;
-        };
-        for (const c of cases) c.statements = keep(c.statements);
-      }
+function eachNode(body: Statement[], visit: (node: ASTNode) => void): void {
+  for (const stmt of body) {
+    walkAST(stmt, (node) => {
+      visit(node);
     });
-    if (!isRead) return;
-    const reads: VariableExpression[] = [];
-    this.eachNode(pou.body, (node) => {
-      if (temporaryName(node as Expression) === upper) {
-        reads.push(node as VariableExpression);
-      }
-    });
-    for (const read of reads) {
-      const node = read as unknown as Record<string, unknown>;
-      for (const key of Object.keys(node)) delete node[key];
-      Object.assign(node, structuredClone(value));
+  }
+}
+
+function isRead(pou: Body, name: string): boolean {
+  return readsOf(pou, name) > 0;
+}
+
+function readsOf(pou: Body, name: string): number {
+  const upper = name.toUpperCase();
+  let found = 0;
+  eachNode(pou.body, (node) => {
+    if (temporaryName(node as Expression) === upper) found++;
+    if (
+      node.kind === "AssignmentStatement" &&
+      temporaryName((node as AssignmentStatement).target) === upper
+    ) {
+      found--;
     }
+  });
+  return found;
+}
+
+/** Read `value` itself where the temporary `name` was read; of a value never read only the indices. */
+function writeInPlace(pou: Body, name: string, value: Expression): void {
+  const upper = name.toUpperCase();
+  const read = isRead(pou, name);
+  const indices = read ? [] : indicesOf(value);
+  const keep = (stmts: Statement[]): Statement[] =>
+    stmts.flatMap((s) =>
+      s.kind !== "AssignmentStatement" || temporaryName(s.target) !== upper
+        ? [s]
+        : indices.map((index) => ({ ...structuredClone(s), value: index })),
+    );
+  pou.body = keep(pou.body);
+  eachNode(pou.body, (node) => {
+    if (node.kind === "IfStatement") {
+      const branch = node as IfStatement;
+      branch.thenStatements = keep(branch.thenStatements);
+    }
+    if (node.kind === "CaseStatement") {
+      const { cases } = node as ASTNode & {
+        cases: Array<{ statements: Statement[] }>;
+      };
+      for (const c of cases) c.statements = keep(c.statements);
+    }
+  });
+  if (!read) return;
+  const reads: VariableExpression[] = [];
+  eachNode(pou.body, (node) => {
+    if (temporaryName(node as Expression) === upper) {
+      reads.push(node as VariableExpression);
+    }
+  });
+  for (const read of reads) {
+    const node = read as unknown as Record<string, unknown>;
+    for (const key of Object.keys(node)) delete node[key];
+    Object.assign(node, structuredClone(value));
   }
 }
 
@@ -440,53 +604,168 @@ function same(a: Held, b: Held): boolean {
     a.wide === b.wide &&
     a.literal === b.literal &&
     a.mixed === b.mixed &&
+    a.constants?.[0] === b.constants?.[0] &&
+    a.constants?.[1] === b.constants?.[1] &&
     a.type.name.toUpperCase() === b.type.name.toUpperCase() &&
     a.type.maxLength === b.type.maxLength
   );
 }
 
+const elementary = (name: string): AccessType => ({
+  name,
+  referenceKind: "none",
+});
+
 /** The type that holds the values of both; `a` where they have none in common. */
 function join(a: Held, b: Held): Held {
-  if (a.mixed === true || b.mixed === true) return { ...a, mixed: true };
+  if (a.mixed === "unlike" || b.mixed === "unlike") {
+    return { ...a, mixed: "unlike" };
+  }
+  const joined = joinTypes(a, b);
+  const constants = [a, b].flatMap((h) => h.constants ?? []);
+  delete joined.constants;
+  if (constants.length > 0) {
+    joined.constants = [
+      constants.reduce((x, y) => (y < x ? y : x)),
+      constants.reduce((x, y) => (y > x ? y : x)),
+    ];
+  }
+  if (joined.mixed === undefined && (a.mixed ?? b.mixed) !== undefined) {
+    joined.mixed = "wider";
+  }
+  return joined;
+}
+
+function joinTypes(a: Held, b: Held): Held {
   const wide = a.wide || b.wide;
-  // A literal takes the other value's type
-  if (a.literal !== b.literal) {
-    const [typed, literal] = a.literal ? [b, a] : [a, b];
-    const kind = kindOf(typed.type);
-    const other = kindOf(literal.type);
-    if (kind === undefined || kind === 2 || other === undefined) {
-      return { ...typed, wide };
-    }
-    // `LD 300` beside a SINT: held in 32 bits, as the calculation
-    if (other === 1 && literal.type.name === "INT") {
-      return { ...typed, wide: true };
-    }
-  }
   const literal = a.literal && b.literal;
-  if (a.type.name.toUpperCase() === b.type.name.toUpperCase()) {
-    const { maxLength: x } = a.type;
-    const { maxLength: y } = b.type;
-    if (x === y) return { type: a.type, wide, literal };
-    const type = { ...a.type };
-    // Of two STRING lengths the longer one, the longest when one is not known
-    if (typeof x === "number" && typeof y === "number") {
-      type.maxLength = Math.max(x, y);
-    } else delete type.maxLength;
-    return { type, wide, literal };
+  if (a.literal !== b.literal) {
+    const [typed, constant] = a.literal ? [b, a] : [a, b];
+    const joined = withLiteral(typed, constant);
+    if (joined !== undefined) return { ...joined, wide: joined.wide || wide };
   }
-  if (kindOf(a.type) !== undefined && kindOf(b.type) !== undefined) {
-    const of = (t: AccessType): IECType | undefined =>
-      ELEMENTARY_TYPES[canonicalElementaryName(t.name)];
-    const [x, y] = [of(a.type), of(b.type)];
-    const common =
-      x !== undefined && y !== undefined ? getCommonType(x, y) : undefined;
+  if (a.type.name.toUpperCase() === b.type.name.toUpperCase()) {
+    return { type: longerOf(a.type, b.type), wide, literal };
+  }
+  const [x, y] = [kindOf(a.type), kindOf(b.type)];
+  if (x === 1 && y === 1) {
+    const common = holdingBoth(a.type, b.type);
+    return {
+      type: common.type,
+      wide,
+      literal,
+      ...(common.widened && !literal ? { mixed: "wider" as const } : {}),
+    };
+  }
+  if (x !== undefined && y !== undefined) {
+    const [x, y] = [a.type, b.type].map(
+      (t) => ELEMENTARY_TYPES[canonicalElementaryName(t.name)],
+    );
+    const common = x && y ? getCommonType(x, y) : undefined;
     if (common?.typeKind === "elementary") {
-      return {
-        type: { name: (common as ElementaryType).name, referenceKind: "none" },
-        wide,
-        literal,
-      };
+      const { name } = common as ElementaryType;
+      // A REAL has 24 bits for the digits of an integer
+      const long = [a, b].some((h) => (integerOf(h.type)?.bits ?? 0) >= 32);
+      return name === "REAL" && long
+        ? { type: elementary(name), wide: true, literal, mixed: "wider" }
+        : { type: elementary(name), wide, literal };
     }
   }
-  return { ...a, wide, mixed: true };
+  return { ...a, wide, mixed: "unlike" };
+}
+
+const BIT_STRINGS = ["BYTE", "WORD", "DWORD", "LWORD"];
+
+const isBitString = (type: AccessType): boolean =>
+  BIT_STRINGS.includes(canonicalElementaryName(type.name));
+
+const integerOf = (type: AccessType): IntegerType | undefined =>
+  INTEGER_TYPES[canonicalElementaryName(type.name)];
+
+/** The largest integer below which a REAL holds every one. */
+const REAL_DIGITS = 1n << 24n;
+
+/** `typed` beside the untyped `literal`, which takes its type where that holds it; undefined for two numbers of other kinds. */
+function withLiteral(typed: Held, literal: Held): Held | undefined {
+  const kind = kindOf(typed.type);
+  const [low, high] = literal.constants ?? [];
+  if (canonicalElementaryName(typed.type.name) === "BOOL") {
+    return low === undefined || high === undefined || (low >= 0n && high <= 1n)
+      ? typed
+      : { ...literal, literal: false, mixed: "unlike" };
+  }
+  if (kind === undefined) {
+    return typed.type.name.toUpperCase() === literal.type.name.toUpperCase()
+      ? { ...typed, type: longerOf(typed.type, literal.type) }
+      : typed;
+  }
+  if (kindOf(literal.type) === undefined) return typed;
+  if (low === undefined || high === undefined) {
+    return kind === 2 ? typed : undefined;
+  }
+  if (kind === 2) {
+    const long = low < -REAL_DIGITS || high > REAL_DIGITS;
+    return long && canonicalElementaryName(typed.type.name) === "REAL"
+      ? { ...typed, wide: true, mixed: "wider" }
+      : typed;
+  }
+  const own = integerOf(typed.type)!;
+  const common = commonIntegerType([own, low, high])!;
+  if (common.bits === own.bits && common.signed === own.signed) return typed;
+  // No integer type holds an ULINT and a negative number
+  const fits = !common.signed || own.signed || own.bits < 64;
+  const bits = isBitString(typed.type);
+  const name =
+    !fits || (bits && common.signed)
+      ? typed.type.name
+      : bits
+        ? BIT_STRINGS[Math.log2(common.bits / 8)]!
+        : integerName(common);
+  return { ...typed, type: elementary(name), mixed: "wider" };
+}
+
+/** The length of a STRING declared without one. */
+const DEFAULT_LENGTH = 254;
+
+/** Of two STRING lengths the longer one, the default when one is not known. */
+function longerOf(a: AccessType, b: AccessType): AccessType {
+  const { maxLength: x = DEFAULT_LENGTH } = a;
+  const { maxLength: y = DEFAULT_LENGTH } = b;
+  if (x === y) return a;
+  const type = { ...a };
+  const longer =
+    typeof x === "number" && typeof y === "number"
+      ? Math.max(x, y)
+      : DEFAULT_LENGTH;
+  if (longer === DEFAULT_LENGTH) delete type.maxLength;
+  else type.maxLength = longer;
+  return type;
+}
+
+/**
+ * The type of two integers: the wider one, or where the unsigned one is not
+ * narrower a signed one that holds both (`widened`; LINT beside 64 bits).
+ */
+function holdingBoth(
+  a: AccessType,
+  b: AccessType,
+): { type: AccessType; widened: boolean } {
+  const [x, y] = [integerOf(a)!, integerOf(b)!];
+  if (x.signed === y.signed) {
+    const bits = Math.max(x.bits, y.bits);
+    // A bit string beside a number is held as a number
+    const type = [a, b].every(isBitString)
+      ? x.bits === bits
+        ? a
+        : b
+      : elementary(integerName({ bits, signed: x.signed }));
+    return { type, widened: false };
+  }
+  const [signed, unsigned] = x.signed ? [x, y] : [y, x];
+  const widened = unsigned.bits >= signed.bits;
+  const bits = widened ? Math.min(unsigned.bits * 2, 64) : signed.bits;
+  return {
+    type: elementary(integerName({ bits, signed: true })),
+    widened,
+  };
 }

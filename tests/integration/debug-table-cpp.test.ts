@@ -748,9 +748,9 @@ int main() {
 
   // Flip the layout hash and re-crc, so ONLY the layout differs.
   memcpy(bad, blob, n); bad[4] ^= 0x01;
-  { uint32_t c = retain::crc32(bad, 10);
-    c = retain::crc32(bad + retain::HEADER_SIZE, retain::get_u16(bad + 8), c);
-    retain::put_u32(bad + 10, c ^ 0xFFFFFFFFu); }
+  { uint32_t c = retain::crc32(bad, retain::CRC_OFFSET);
+    c = retain::crc32(bad + retain::HEADER_SIZE, retain::get_u32(bad + 8), c);
+    retain::put_u32(bad + retain::CRC_OFFSET, c ^ 0xFFFFFFFFu); }
   chk("stale layout refused", retain::unpack(bad, n, wr, sz) == retain::LoadResult::StaleLayout);
 
   memcpy(bad, blob, n); bad[0] ^= 0xFF;

@@ -154,7 +154,7 @@ describe("a FUNCTION called without a required input", () => {
 
   it("names a wrong argument only once", () => {
     expect(check(F1 + initials.initial!("F1(zz := 1)")).messages).toEqual([
-      "Function 'F1' has no parameter named 'ZZ'",
+      "Function 'F1' has no parameter named 'zz'",
     ]);
   });
 
@@ -279,7 +279,7 @@ describe("a TEST's FUNCTION call without a required input", () => {
         .sort(),
     ).toEqual([
       "2: 'F1' is missing required input: A",
-      "3: Function 'F1' has no parameter named 'ZZ'",
+      "3: Function 'F1' has no parameter named 'zz'",
     ]);
   });
 });

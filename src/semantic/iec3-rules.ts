@@ -48,7 +48,8 @@ import {
   controlReferences,
   plainName,
 } from "./for-control-references.js";
-import { stretchAt } from "../frontend/source-scanner.js";
+import { loneCrAsLf, stretchAt } from "../frontend/source-scanner.js";
+import { byCode } from "../literal-utils.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import type { IToken } from "chevrotain";
 
@@ -140,7 +141,7 @@ export function sourceNameLocator(
   const inSkipped = (file: string, text: string, at: number): boolean => {
     let ranges = skipped.get(file);
     if (ranges === undefined) {
-      ranges = nonCodeRanges(text);
+      ranges = nonCodeRanges(loneCrAsLf(text));
       skipped.set(file, ranges);
     }
     let lo = 0;
@@ -159,8 +160,9 @@ export function sourceNameLocator(
     let starts = lineStarts.get(file);
     if (starts === undefined) {
       starts = [0];
-      for (let i = 0; i < text.length; i++) {
-        if (text[i] === "\n") starts.push(i + 1);
+      const lines = loneCrAsLf(text);
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i] === "\n") starts.push(i + 1);
       }
       lineStarts.set(file, starts);
     }
@@ -327,7 +329,7 @@ export function iec3IdentifierErrors(
 ): CompileError[] {
   const names = unitDeclaredNames(unit).sort(
     (a, b) =>
-      a.span.file.localeCompare(b.span.file) ||
+      byCode(a.span.file, b.span.file) ||
       a.span.startLine - b.span.startLine ||
       a.span.startCol - b.span.startCol,
   );

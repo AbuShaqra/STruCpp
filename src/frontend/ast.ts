@@ -27,6 +27,13 @@ export interface ASTNode {
   /** Parent node (set during tree construction) */
   parent?: ASTNode;
 
+  /**
+   * Set where the compiler wrote a form out: "node" has no text of its own but
+   * holds parts that do, "copy" repeats a part or stands for no text at all.
+   * Editor queries leave both out.
+   */
+  made?: "node" | "copy";
+
   /** Owning library of a top-level declaration in a multi-library group compile. */
   libraryOwner?: string;
 
@@ -43,7 +50,7 @@ export interface StatementLabel extends SourceSpan {
  * Base interface for typed AST nodes (after semantic analysis).
  */
 export interface TypedNode extends ASTNode {
-  /** An index with a call, written once but used by several expressions of this number: computed once. */
+  /** An index or a call written once but used by several expressions of this number: computed once. */
   computedOnce?: number;
   /** Set by the type checker on a POINTER TO read through a call or PROPERTY in a + / - chain. */
   pointerTerm?: true;
@@ -53,8 +60,15 @@ export interface TypedNode extends ASTNode {
   realStoredAs?: string;
   /** Set by the type checker on a TIME, DATE, TOD or DT stored in an alias of its long form, which C++ holds without a wrapper. */
   storedInLongForm?: true;
+  /** Set by the type checker on an argument C++ would cut to the base of the parameter's subrange: checked where it is passed. */
+  passedToSubrange?: {
+    type: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
+    name: string;
+  };
   /** Resolved type after type checking */
   resolvedType?: IECType;
+  /** Set by the type checker on `p^` of a CHAR compared with `<` or MIN, which has no resolvedType. */
+  dereferencedChar?: true;
   /** Set by the analyzer on an initial value that is a constant inside its variable's subrange. */
   withinSubrange?: true;
   /**
@@ -78,8 +92,8 @@ export interface TypedNode extends ASTNode {
    */
   enumBaseCast?: string;
   /**
-   * Set by the type checker on a REAL element of a list for an integer or bit
-   * string: the elementary type it is cast to in C++.
+   * Set by the type checker on a REAL element of a list for a BOOL, or a
+   * constant its element type does not hold: the type it is cast to in C++.
    */
   narrowedTo?: string;
   /** The enumeration's C++ type name, for the cast through it. */
@@ -95,6 +109,11 @@ export interface TypedNode extends ASTNode {
   enumWide?: "operand" | "target";
   /** Set on an integer given to MAX, MIN or LIMIT (feature same_width_comparison): the type compared in. */
   selectAs?: "DINT" | "LINT" | "UDINT" | "ULINT";
+  /**
+   * Set on arithmetic of narrow unsigned integers that may be below 0 (`us - 5`),
+   * and on a selection of it: the signed type its value has in C++.
+   */
+  signedAs?: "DINT" | "LINT";
   /** Set on `-` of an unsigned integer (feature signed_negation): the signed type of its value. */
   signedNegation?: "DINT" | "LINT";
   /** Set on NOT of a signed integer (feature unsigned_not): the unsigned type of its value. */
@@ -116,6 +135,8 @@ export interface TypedNode extends ASTNode {
   structCaptureTo?: string;
   /** Set on an output capture target of another type than the output, one of them an enumeration: the casts of the captured value. */
   enumCapture?: { base?: string; from?: string; target?: string };
+  /** Set by the type checker on a `=>` target of an integer alias that takes a REAL output: the integer type. */
+  realCapture?: string;
   /** Set on a VAR_IN_OUT argument of another enumeration of the same base type: both types and the base. */
   inOutEnum?: { base: string; param?: string; arg?: string };
 }
@@ -211,6 +232,10 @@ export interface CompilationUnit extends ASTNode {
   memberNameCollisions?: Record<string, string[]>;
   /** Set by the analyzer: per upper-cased block, the METHODs whose written name a renamed member takes (member-mangling.ts). */
   methodNameCollisions?: Record<string, string[]>;
+  /** Set by the analyzer: per upper-cased block or INTERFACE, the METHODs of another library that hide a type it uses (member-mangling.ts). */
+  methodsHidingTypes?: Record<string, string[]>;
+  /** In a library compile: upper-case C++ name of a TYPE, block or INTERFACE → its declared name, where they differ. */
+  declaredTypeNames?: ReadonlyMap<string, string>;
   /** Labels written before a bare `;` statement, which produced no statement node. */
   orphanStatementLabels?: SourceSpan[];
   /** The feature plain_en_eno: a declared EN or ENO has no effect on a call. */
@@ -292,6 +317,10 @@ export interface FunctionBlockDeclaration extends ASTNode {
   dynamicCreation?: true;
   /** The upper-case METHOD and PROPERTY names of the library blocks it extends (set by the analyzer). */
   libraryBaseMembers?: { methods: string[]; properties: string[] };
+  /** Upper-case names a bare call means a FUNCTION by, though a base has a PRIVATE METHOD of the name (markFunctionsPastPrivate). */
+  functionsPastPrivate?: ReadonlySet<string>;
+  /** Set by the analyzer: globals it names though a base has a PRIVATE member of the name, each by an `alias` its class declares. */
+  globalAliases?: Array<{ name: string; alias: string }>;
 }
 
 /**
@@ -336,6 +365,8 @@ export interface MethodDeclaration extends ASTNode {
   nameSpan?: SourceSpan;
   /** A library's METHOD: the C++ name its manifest records, when not `name`. */
   cppName?: string;
+  /** A METHOD an inherited PROPERTY hides: its declared name, by which an INTERFACE reaches it. */
+  hiddenName?: string;
 }
 
 /**
@@ -655,6 +686,8 @@ export interface EnumDefinition extends ASTNode {
   defaultValue?: string;
   /** Base type written after the value list, `(A, B) DINT`; needs the feature postfix_enum_base. */
   postfixBase?: true;
+  /** No base is written and an error on a value leaves open which one the values need. */
+  unknownBase?: true;
   /** Span of a trailing comma in the member list; needs feature trailing_enum_commas. */
   trailingComma?: SourceSpan;
 }
@@ -895,12 +928,20 @@ export interface AssignmentStatement extends ASTNode {
   readsTarget?: true;
   /** Desugared `FOR i := a TO endVar := value DO` end-variable initialization. */
   permissiveForEnd?: true;
+  /** The store of the start of a FOR written out (for-target.ts). */
+  forStart?: true;
   /** `SUPER^(x := v)`: the store gives the base's input, a VAR_INPUT CONSTANT too. */
   givesInput?: true;
   /** Set on TwinCAT `target S= value;` or `target R= value;`; needs feature set_reset_assignments. */
   setReset?: "S" | "R";
   /** `target ?= value;` (Ed. 3 6.6.6.7): NULL when the instance does not fit. */
   attempt?: true;
+  /**
+   * Set by the analyzer in a test file: the store is into a VAR_OUTPUT of an
+   * instance the test MOCKs: the count of the target's steps that lead to it,
+   * and whether it is a REFERENCE TO, whose own binding the store leaves.
+   */
+  mockedOutput?: { steps: number; reference: boolean };
   /** Set by the type checker on an attempt: the interface, or the block of the REF_TO, it casts to. */
   attemptType?: { name: string; referenceKind: "none" | "ref_to" };
 }
@@ -939,6 +980,10 @@ export interface IfStatement extends ASTNode {
   elseStatements: Statement[];
   /** Set when written `RETURN (cond);`: the RETURN statement; needs the feature conditional_return. */
   conditionalReturn?: SourceSpan;
+  /** Set for the IL instruction `S x` or `R x`, written `IF acc THEN x := TRUE; END_IF;` (semantic/il-set-reset.ts). */
+  ilOperator?: "S" | "R";
+  /** Set on the last statement of a FOR written out as a WHILE: its step, which CONTINUE goes to. */
+  forAdvance?: true;
 }
 
 /**
@@ -985,6 +1030,8 @@ export interface CaseLabel extends ASTNode {
   endTest?: BinaryExpression;
   /** Set by the type checker on a constant past every value of the selector: no `case` is built for it. */
   neverMatches?: true;
+  /** Set by the type checker (feature same_width_comparison): a constant of the selector's width is its bit pattern. */
+  sameWidth?: true;
 }
 
 /**
@@ -1014,6 +1061,15 @@ export interface WhileStatement extends ASTNode {
   unterminated?: UnterminatedEnd;
   condition: Expression;
   body: Statement[];
+  /** Set for a FOR written out (for-target.ts): its header, for the checks only; not walked. */
+  forLoop?: {
+    target: VariableExpression;
+    start: Expression;
+    end: Expression;
+    step?: Expression;
+    /** Set when no statement stands between DO and END_FOR. */
+    withoutBody?: true;
+  };
 }
 
 /**
@@ -1053,6 +1109,8 @@ export interface ReturnStatement extends ASTNode {
 export interface FunctionCallStatement extends ASTNode {
   kind: "FunctionCallStatement";
   call: FunctionCallExpression | MethodCallExpression;
+  /** Set for the IL instructions CAL, CALC and CALCN, which call no FUNCTION. */
+  ilCall?: true;
 }
 
 /**
@@ -1158,12 +1216,22 @@ export interface BinaryExpression extends TypedNode {
    * operand is signed, DINT when a signed one joins such an operand.
    */
   narrowUnsignedAs?: "UDINT" | "DINT";
+  /**
+   * Set by the type checker (feature unsigned_arithmetic) on a value with an
+   * unsigned difference in it: its integer type. Stored in a subrange at least
+   * as wide it is converted to the subrange's base type before the check.
+   */
+  unsignedDifference?: string;
   /** Set with `computeAs` UDINT (feature unsigned_arithmetic) on AND/OR/XOR of operands of at most 16 unsigned bits. */
   narrowBitwise?: true;
   /** Set by the type checker on an integer `**` stored as an integer: the integer type its exact power is computed in, not `pow`. */
   integerPower?: string;
   /** Set by the type checker on an integer `**` stored in a REAL or LREAL: a real power (`pow`), not folded as an integer. */
   realPower?: true;
+  /** Set on `a ** b` built from `EXPT(IN2 := b, IN1 := a)`: b runs before a. */
+  rightFirst?: true;
+  /** Set on both operators of `(step >= 0 AND_THEN x <= end) OR_ELSE x >= end` in a FOR written out: the sign picks one comparison. */
+  forDirection?: true;
 }
 
 /**
@@ -1214,6 +1282,8 @@ export interface FunctionCallExpression extends TypedNode {
   globalList?: string;
   /** Names a qualified-only variable of the global variable list declaring this expression (qualifyOwnNames). */
   ownList?: string;
+  /** Starts with a list for a library's namespace (`LA.g`): needs no feature named_global_lists. */
+  listForNamespace?: true;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
   /** Set by the type checker: the library whose FUNCTION of a standard function's name is called. */
@@ -1230,8 +1300,12 @@ export interface FunctionCallExpression extends TypedNode {
   queryInstance?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
   integerAsLreal?: true;
+  /** Set without the feature bit_conversions_by_value: a conversion of Table 24, which copies the bits where its argument is a REAL, LREAL, DWORD or LWORD (bit-conversions.ts). */
+  copiesBits?: true;
   /** Set on ABS of an unsigned expression (feature unsigned_abs), which is unchanged in this type. */
   unsignedAbs?: "UDINT" | "ULINT";
+  /** Set on a conversion (feature unsigned_arithmetic): a computed unsigned argument is cut to its own type for a REAL, STRING or BOOL too. */
+  cutsArgument?: true;
   /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, or ADD, SUB, MUL, DIV or MOD of different types, or NEG of an integer, built as this operator. */
   comparisonOperator?: BinaryExpression | UnaryExpression;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */
@@ -1316,6 +1390,16 @@ export interface CallResultAccessExpression extends TypedNode {
   accessChain: AccessStep[];
   /** Set by the type checker: `f()^` of an elementary target bound to an output or VAR_IN_OUT (iec_var_at). */
   inOutPointee?: true | "value";
+  /** Set by the type checker: the selectors end in a REFERENCE TO, and what it refers to is bound. */
+  referredTarget?: true;
+  /** Set by the type checker: the selectors name a variable, or their refusal is reported. */
+  settledTarget?: true;
+  /** Set by the type checker where a reference is bound to it: the declared type of the variable. */
+  boundType?: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
+  /** Set with `boundType`: the variable is what a POINTER TO points to. */
+  boundPointee?: true;
+  /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type. */
+  boundAs?: string;
   /** Set by the type checker on a store's target: its declared type, for a subrange check. */
   storeType?: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
   /** Where the first selector's `.` or `[` is written; a refusal is reported there. */
@@ -1330,6 +1414,8 @@ export interface CallResultAccessExpression extends TypedNode {
   reboundPropertyOwner?: string;
   /** The PROPERTY is reached through a REFERENCE TO member or PROPERTY of the result. */
   reboundThroughReference?: true;
+  /** Set by the type checker on a store into a bit of a PROPERTY's value: the PROPERTY, whose holder is `referred` to. */
+  bitProperty?: { name: string; owner: string; referred?: true };
 }
 
 /**
@@ -1350,6 +1436,8 @@ export interface Argument extends ASTNode {
    * no effect on the call (CompilationUnit.plainEnEno).
    */
   declaredEnEno?: "EN" | "ENO" | "PLAIN";
+  /** Its place in the call as written, where the parameter order is another (std-function-args.ts): the order arguments run in. */
+  writtenAt?: number;
   /** Another argument of this name follows (repeated_named_args): checked, not passed. */
   overridden?: true;
   /** An init argument of element `initElement` of an array, `ARRAY[0..1] OF FB[(1), (2)]`. */
@@ -1369,8 +1457,9 @@ export interface Argument extends ASTNode {
   inOutAliasBase?: true;
   /**
    * With inOutCopy: an enumeration in-out given a variable of another
-   * enumeration or an integer of its base's size (or the reverse); codegen
-   * binds the variable's storage by reference where it can.
+   * enumeration or an integer of its base's size (or the reverse), or an
+   * in-out POINTER TO a block given a POINTER TO a derived one; codegen binds
+   * the variable's storage by reference where it can.
    */
   inOutSameStorage?: true;
   /**
@@ -1424,8 +1513,12 @@ export interface VariableExpression extends TypedNode {
   kind: "VariableExpression";
   /** Set by the type checker: the ARRAY value of a PROPERTY a VAR_INPUT ARRAY[*] views, held for the enclosing call. */
   viewedResult?: true;
+  /** Set by the type checker: given to a VAR_INPUT ARRAY[*], where the copy of a shared global is held for the call. */
+  viewedVariable?: true;
   /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type, or base STRUCT. */
   boundAs?: string;
+  /** Written bare: the last inline enumeration of its POU with this value, when its target has another (lowerInlineTypes). */
+  laterEnum?: string;
   name: string;
   subscripts: Expression[];
   fieldAccess: string[];
@@ -1446,7 +1539,9 @@ export interface VariableExpression extends TypedNode {
   globalList?: string;
   /** Names a qualified-only variable of the global variable list declaring this expression (qualifyOwnNames). */
   ownList?: string;
-  /** A name of its own list that is a value of the enumeration it is stored in (settleOwnNames). */
+  /** Starts with a list for a library's namespace (`LA.g`): needs no feature named_global_lists. */
+  listForNamespace?: true;
+  /** A name of its own list (settleOwnNames), or of a base's PRIVATE member (nameOuter), that is a value of the enumeration it is stored in. */
   enumValueOfTarget?: true;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;

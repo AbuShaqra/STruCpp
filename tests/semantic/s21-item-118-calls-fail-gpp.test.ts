@@ -101,11 +101,11 @@ PROGRAM MAIN VAR f : FB; END_VAR f.M(); END_PROGRAM
         { headerFileName: "generated.hpp", features: ["+self_caret"] },
       ).errors.map((e) => e.message),
     ).toEqual([
-      "C has no input or output named BOGUS",
+      "C has no input or output named bogus",
       "Cannot assign STRING to INT",
-      "C has no input or output named BOGUS",
+      "C has no input or output named bogus",
       "Cannot call 'THIS.x': it is a member that is not a function block instance, not a method",
-      "Function block 'FB' has no method 'NOPE'",
+      "Function block 'FB' has no method 'nope'",
     ]);
     expect(
       compile(
@@ -120,7 +120,7 @@ PROGRAM MAIN VAR d : D; END_VAR d.M(); END_PROGRAM
 `,
         { headerFileName: "generated.hpp", features: ["+self_caret"] },
       ).errors.map((e) => e.message),
-    ).toEqual(["Function block 'B' has no method 'NOPE'"]);
+    ).toEqual(["Function block 'B' has no method 'nope'"]);
   });
 
   it("parses THIS member calls in expressions and calls through a REFERENCE TO member", () => {
@@ -207,8 +207,8 @@ END_PROGRAM
         .errors.map((e) => e.message)
         .sort(),
     ).toEqual([
-      "C has no input or output named BOGUS",
-      "C has no input or output named BOGUS",
+      "C has no input or output named bogus",
+      "C has no input or output named bogus",
     ]);
   });
 });

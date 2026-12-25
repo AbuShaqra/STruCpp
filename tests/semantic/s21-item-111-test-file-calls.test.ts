@@ -114,8 +114,8 @@ r(6);
 END_TEST
 `,
     );
-    expect(main).toContain("G G_;");
-    expect(main).toContain("G H;");
+    expect(main).toContain("G& G_ = *__own_G_;");
+    expect(main).toContain("G& H = *__own_H;");
     expect(main).toContain("G_.V = 3;");
     expect(main).toContain("G_.ENO = true;");
     expect(main).toContain("IEC_REFERENCE_TO<G> R;");
@@ -145,7 +145,7 @@ END_TEST
     expect(main).toMatch(/IEC_DINT G_;/);
     expect(main).toContain("s.G__.__mocked_ = true;");
     expect(main).toContain("s.G__.__mock_state_.call_count");
-    expect(main).toContain("G H;");
+    expect(main).toContain("G& H = *__own_H;");
     expect(main).toContain("IEC_DINT H_;");
     expect(main).toContain("s.G__.V = 4;");
     expect(main).toContain("H.V = 5;");

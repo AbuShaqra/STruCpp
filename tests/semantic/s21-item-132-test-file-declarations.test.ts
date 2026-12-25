@@ -94,7 +94,7 @@ END_TEST
       { analyze: true },
     );
     expect(r.errors).toEqual([]);
-    expect(r.main).toContain("Array1D<IEC_INT, 0, 3> A;");
+    expect(r.main).toContain("Array1D<IEC_INT, 0, 3>& A = *__own_A;");
   });
 
   it("resolves bounds with a test-local constant, also without analysis", () => {
@@ -111,9 +111,9 @@ END_TEST
 `,
     );
     expect(r.errors).toEqual([]);
-    expect(r.main).toContain("Array1D<IEC_INT, 0, 2> A;");
-    expect(r.main).toContain("Array1D<IEC_INT, 0, 3> B;");
-    expect(r.main).toContain("Array1D<IEC_INT, 0, 2> C;");
+    expect(r.main).toContain("Array1D<IEC_INT, 0, 2>& A = *__own_A;");
+    expect(r.main).toContain("Array1D<IEC_INT, 0, 3>& B = *__own_B;");
+    expect(r.main).toContain("Array1D<IEC_INT, 0, 2>& C = *__own_C;");
   });
 
   it("lowers and resolves an array of arrays in SETUP and TEST", () => {
@@ -136,7 +136,7 @@ END_TEST
     expect(r.main).toMatch(
       /using __INLINE_ELEMENT_[0-9A-F]{8} = Array1D<IEC_INT, 0, 2>;/,
     );
-    expect(r.main).toMatch(/Array1D<__INLINE_ELEMENT_[0-9A-F]{8}, 0, 1> A;/);
+    expect(r.main).toMatch(/Array1D<__INLINE_ELEMENT_[0-9A-F]{8}, 0, 1>& A = /);
     expect(r.main).toMatch(/Array1D<__INLINE_ELEMENT_[0-9A-F]{8}, 0, 1> SA;/);
   });
 
@@ -195,8 +195,8 @@ END_TEST
     });
     expect(r.errors).toEqual([]);
     expect(r.main).toContain("Z = LF();");
-    expect(r.main).toContain("LT__L T{};");
-    expect(r.main).toContain("LFB FB;");
+    expect(r.main).toContain("LT__L& T = *__own_T;");
+    expect(r.main).toContain("LFB& FB = *__own_FB;");
   });
 
   it("checks reference features on lowered library types", () => {
@@ -308,7 +308,7 @@ END_TEST
     });
     expect(on.errors).toEqual([]);
     expect(on.main).toContain("Z = LF();");
-    expect(on.main).toContain("LFB FB;");
+    expect(on.main).toContain("LFB& FB = *__own_FB;");
     const off = compile(PROG, {
       isTestBuild: true,
       libraries: [lib.archive],

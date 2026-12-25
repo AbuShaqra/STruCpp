@@ -22,6 +22,7 @@ import {
 
 type Dialect = Pick<CompileOptions, "features" | "dialect">;
 
+// Without the refusal of positional block arguments, which has a test of its own
 const TWINCAT: Dialect = {
   features: (
     JSON.parse(
@@ -30,7 +31,9 @@ const TWINCAT: Dialect = {
         "utf8",
       ),
     ) as { features: string[] }
-  ).features.map((f) => `+${f.replace(/^\+/, "")}`),
+  ).features
+    .filter((f) => f !== "no_positional_block_arguments")
+    .map((f) => `+${f.replace(/^\+/, "")}`),
 };
 const STANDARD: Dialect = { dialect: "iec-3" };
 const SETS: ReadonlyArray<readonly [string, Dialect]> = [

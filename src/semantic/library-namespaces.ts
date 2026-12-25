@@ -38,7 +38,10 @@ import {
 } from "../library/library-manifest.js";
 import type { LibraryGroupCompileMetadata } from "../library/library-group.js";
 import { LibraryBlockResolver } from "../library/library-base.js";
-import { wordCounterNames } from "../library/word-counters.js";
+import {
+  bundledFormNames,
+  type BundledForms,
+} from "../library/bundled-forms.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { isElementaryType } from "./type-registry.js";
@@ -100,6 +103,8 @@ interface ListAccess {
   path: string[];
   /** Nothing is left to lower. */
   settled: boolean;
+  /** A namespace was written: the list only reaches its global past a local name. */
+  forNamespace?: true;
   /** The list's library, where the access was refused. */
   library?: string;
 }
@@ -170,8 +175,8 @@ export interface SiblingLibraryNamespace {
 export interface LibraryNamespaceOptions {
   /** The feature library_namespaces is on. */
   enabled: boolean;
-  /** The feature word_counters is on: the bundled CTU, CTD and CTUD are those with WORD values. */
-  wordCounters?: boolean;
+  /** The forms of its blocks the bundled library's names mean. */
+  bundledForms?: BundledForms;
   /** Receives what is odd but usable. */
   warn?: (message: string, span: SourceSpan) => void;
   /** The message for a qualified name written without the feature. */
@@ -198,6 +203,8 @@ export interface LibraryNamespaceOptions {
   own?: SiblingLibraryNamespace;
   /** Sibling libraries sharing a multi-library group compile. */
   siblings?: readonly SiblingLibraryNamespace[];
+  /** Filled with each declaration of the sources that `NS.X` names past a variable X, by upper-cased library. */
+  hiddenBySources?: Map<string, Set<string>>;
   /** Explicit logical source file -> owning library for a group compile. */
   sourceOwners?: ReadonlyMap<string, string>;
 }
@@ -681,17 +688,31 @@ export function lowerLibraryNamespaces(
       ? declared
       : (declaredByOwner.get(library) ?? emptyNames);
   };
+  /** Upper-cased names of the group's sources that are not only a list's. */
+  const groupNames: ReadonlySet<string> = groupMode
+    ? sourceDeclaredNames(ast, false)
+    : emptyNames;
   const takenForSpan = (span: SourceSpan): ReadonlySet<string> => {
     if (!groupMode) return taken;
-    return new Set([...declaredForSpan(span), ...nonFunctionNames]);
+    const names = new Set([...declaredForSpan(span), ...nonFunctionNames]);
+    const library = ownerOfSpan(span);
+    for (const [ns, info] of options.enabled ? namespaces : []) {
+      // As for one library alone: only a list has the library's name
+      if (
+        info.source === true &&
+        info.library.toUpperCase() === library &&
+        !nonFunctionNames.has(ns) &&
+        !groupNames.has(ns)
+      ) {
+        names.delete(ns);
+      }
+    }
+    return names;
   };
-  const wordNames =
-    options.wordCounters === true
-      ? wordCounterNames(archives)
-      : new Map<string, string>();
-  /** What the bundled library's `name` is lowered to: a counter's form with WORD values. */
+  const formNames = bundledFormNames(archives, options.bundledForms ?? {});
+  /** What the bundled library's `name` is lowered to: a counter's form with WORD values, say. */
   const bundledName = (name: string): string =>
-    wordNames.get(name.toUpperCase()) ?? name;
+    formNames.get(name.toUpperCase()) ?? name;
   // A bare name is the sources' or another library's first
   const blockNames = new Set(
     [
@@ -702,8 +723,8 @@ export function lowerLibraryNamespaces(
       ...ast.types,
     ].map((d) => d.name.toUpperCase()),
   );
-  const bareWordNames = new Map(
-    [...wordNames].filter(
+  const bareFormNames = new Map(
+    [...formNames].filter(
       ([upper]) =>
         !blockNames.has(upper) &&
         ![...namespaces.values()].some(
@@ -803,29 +824,62 @@ export function lowerLibraryNamespaces(
       return undefined;
     }
     const space = declaringNamespace(upper, member);
-    if (
-      space?.source === true &&
-      space.lists?.get(upper)?.variables.has(member) === true
-    ) {
+    const listed =
+      space?.source === true
+        ? space.lists?.get(upper)?.variables.get(member)
+        : undefined;
+    if (listed !== undefined) {
+      // A list named like its library: `LA.g` is the library's global g either way
+      if (options.enabled && listed.toUpperCase() === member) {
+        if (!locals.has(member)) return undefined;
+        // Without lists the library's g is reached by a C++ name of its own
+        if (
+          options.globalLists?.enabled === false &&
+          (options.hiddenBySources !== undefined ||
+            space?.emittedValueNames.has(member) === true)
+        ) {
+          return undefined;
+        }
+        const emitted = space?.emittedValueNames.get(member) ?? second;
+        return {
+          path: [first, emitted, ...path.slice(2)],
+          settled: true,
+          forNamespace: true,
+        };
+      }
       return { path: [...path], settled: true };
     }
     if (space?.names.has(member) === true) {
-      // `LA.g` of the own library beside a local g: the list reaches it
+      // `LA.g` of the own library, or another of the group, beside a local g:
+      // the list reaches it, unless another library has one of its name
       const list =
-        upper === ownNamespace &&
+        (upper === ownNamespace || (groupMode && space.source === true)) &&
         locals.has(member) &&
-        options.enabled &&
-        options.globalLists?.enabled === true
+        options.enabled
           ? [...(space.lists ?? [])].find(
               ([name, l]) =>
                 l.variables.has(member) &&
                 !locals.has(name) &&
-                !declaredBesideLists.has(name),
+                !(groupMode ? groupNames : declaredBesideLists).has(name) &&
+                ![...namespaces.values()].some(
+                  (n) =>
+                    n !== space &&
+                    n.source === true &&
+                    n.lists?.has(name) === true,
+                ),
             )
           : undefined;
       return list === undefined
         ? undefined
-        : { path: [list[1].spelled, ...path.slice(1)], settled: true };
+        : {
+            path: [
+              list[1].spelled,
+              space.emittedValueNames.get(member) ?? second,
+              ...path.slice(2),
+            ],
+            settled: true,
+            forNamespace: true,
+          };
     }
     const inSpace = space?.lists?.get(member);
     if (inSpace !== undefined && third !== undefined) {
@@ -924,6 +978,7 @@ export function lowerLibraryNamespaces(
     if (at === undefined) return false;
     // Refused: no undeclared name is reported for it too
     if (at.library !== undefined) v.libraryQualified = at.library;
+    if (at.forNamespace === true) v.listForNamespace = true;
     const [name, ...rest] = at.path;
     v.name = name!;
     v.fieldAccess = [...rest, ...v.fieldAccess.slice(fields.length)];
@@ -1036,16 +1091,16 @@ export function lowerLibraryNamespaces(
       return undefined;
     }
     // Under a name of its own, no declaration called CTU hides it
-    const wordName =
+    const formName =
       info.library === YIELDING_FUNCTIONS_LIBRARY
-        ? wordNames.get(upper)
+        ? formNames.get(upper)
         : undefined;
-    if (wordName !== undefined) {
-      renamedDeclarations.set(wordName, {
+    if (formName !== undefined) {
+      renamedDeclarations.set(formName, {
         library: info.library,
-        upper: wordName,
+        upper: formName,
       });
-      return wordName;
+      return formName;
     }
     if (
       standsForStandard(info, upper) &&
@@ -1060,6 +1115,36 @@ export function lowerLibraryNamespaces(
         span,
       );
       return undefined;
+    }
+    const recordedEmitted =
+      expected === "type"
+        ? (info.emittedTypeNames.get(upper) ??
+          // The C++ name of a global beside the type is not the type's
+          (info.types?.has(upper) === true
+            ? undefined
+            : (info.emittedValueNames.get(upper) ??
+              info.emittedFunctionNames.get(upper))))
+        : expected === "call"
+          ? (info.emittedFunctionNames.get(upper) ??
+            info.emittedValueNames.get(upper) ??
+            info.emittedTypeNames.get(upper))
+          : (info.emittedValueNames.get(upper) ??
+            info.emittedFunctionNames.get(upper) ??
+            info.emittedTypeNames.get(upper));
+    if (info.source === true && locals.has(upper)) {
+      if (
+        recordedEmitted !== undefined &&
+        !locals.has(recordedEmitted.toUpperCase())
+      ) {
+        renamedDeclarations.set(recordedEmitted, {
+          library: info.library,
+          upper,
+        });
+        return recordedEmitted;
+      }
+      const library = info.library.toUpperCase();
+      const found = options.hiddenBySources?.get(library) ?? new Set<string>();
+      options.hiddenBySources?.set(library, found.add(upper));
     }
     const refOwner = ownerOfSpan(span);
     const selfTarget =
@@ -1101,21 +1186,6 @@ export function lowerLibraryNamespaces(
         return undefined;
       }
     }
-    const recordedEmitted =
-      expected === "type"
-        ? (info.emittedTypeNames.get(upper) ??
-          // The C++ name of a global beside the type is not the type's
-          (info.types?.has(upper) === true
-            ? undefined
-            : (info.emittedValueNames.get(upper) ??
-              info.emittedFunctionNames.get(upper))))
-        : expected === "call"
-          ? (info.emittedFunctionNames.get(upper) ??
-            info.emittedValueNames.get(upper) ??
-            info.emittedTypeNames.get(upper))
-          : (info.emittedValueNames.get(upper) ??
-            info.emittedFunctionNames.get(upper) ??
-            info.emittedTypeNames.get(upper));
     const owning = archives.find((a) => a.manifest.name === info.library);
     const firstOwner = owner.get(upper);
     // Its C++ name is an earlier library's too (`MID__L`, `SQRT_`): renamed beside it
@@ -1347,8 +1417,8 @@ export function lowerLibraryNamespaces(
    */
   const bareLibraryType = (name: string, typeSpan?: SourceSpan): string => {
     const upper = name.toUpperCase();
-    const wordName = bareWordNames.get(upper);
-    if (wordName !== undefined) return wordName;
+    const formName = bareFormNames.get(upper);
+    if (formName !== undefined) return formName;
     if (typeSpan !== undefined && sourceValues.has(upper)) {
       return typeBesideValue(upper, name, typeSpan) ?? name;
     }
@@ -1613,6 +1683,7 @@ export function lowerLibraryNamespaces(
             if (listed.library !== undefined) {
               call.namespaceLibrary = listed.library;
             }
+            if (listed.forNamespace === true) call.listForNamespace = true;
             break;
           }
           const dot = call.functionName.indexOf(".");
@@ -1691,7 +1762,7 @@ export function lowerLibraryNamespaces(
               !locals.has(named) ||
               namesValuePastLocal(v)) &&
             // A global `ctu` is not the block
-            !(bareWordNames.has(named) && declared.has(named))
+            !(bareFormNames.has(named) && declared.has(named))
           ) {
             v.name = bareLibraryType(
               v.name,
@@ -1908,7 +1979,63 @@ export function lowerLibraryNamespaces(
   for (const t of ast.types) lowerNode(t, none);
   for (const b of ast.globalVarBlocks) lowerNode(b, none);
   for (const c of ast.configurations) lowerNode(c, none);
-  return errors;
+  return reportedOnce(errors);
+}
+
+/** `errors` without repeats: each variable of a TYPE holds a copy of its default, at one place in the source. */
+function reportedOnce(errors: readonly CompileError[]): CompileError[] {
+  const seen = new Set<string>();
+  return errors.filter((e) => {
+    const key = `${e.file ?? ""}:${e.line}:${e.column}:${e.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * The declarations of a group's (or one library's own) sources that a
+ * qualified name reaches past a variable of their name (`LA.g` beside a local
+ * g), by upper-cased library: each needs a C++ name of its own. Found on a copy.
+ */
+export function declarationsHiddenByVariables(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+  options: Pick<
+    LibraryNamespaceOptions,
+    "siblings" | "own" | "sourceOwners" | "globalLists"
+  >,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const found = new Map<string, Set<string>>();
+  const declared = new Set(
+    [...(options.siblings ?? []), ...(options.own ? [options.own] : [])]
+      .flatMap((s) => [...s.names])
+      .map((n) => n.toUpperCase()),
+  );
+  let hides = false;
+  walkAST(ast, (n) => {
+    if (n.kind === "VarBlock") {
+      return !hides && (n as VarBlock).blockType !== "VAR_GLOBAL";
+    }
+    hides ||=
+      n.kind === "VarDeclaration" &&
+      (n as VarDeclaration).names.some((v) => declared.has(v.toUpperCase()));
+    return !hides;
+  });
+  // A base from an archive may have a member of such a name
+  const blocks = new Set(ast.functionBlocks.map((b) => b.name.toUpperCase()));
+  hides ||= ast.functionBlocks.some(
+    (b) => b.extends !== undefined && !blocks.has(b.extends.toUpperCase()),
+  );
+  if (!hides) return found;
+  lowerLibraryNamespaces(structuredClone(ast), archives, {
+    ...options,
+    clashRenames: new Map(),
+    enabled: true,
+    featureMessage: () => "",
+    hiddenBySources: found,
+  });
+  return found;
 }
 
 /**
@@ -2134,7 +2261,7 @@ export function lowerTestFileLibraryNamespaces(
       : {}),
   });
   testFile.libraryNamespacesLowered = true;
-  return errors;
+  return reportedOnce(errors);
 }
 
 /**

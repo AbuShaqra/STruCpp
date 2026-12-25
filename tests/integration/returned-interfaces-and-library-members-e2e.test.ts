@@ -664,7 +664,7 @@ VAR f : FB; END_VAR
 METHOD PUBLIC M : INT M := 1; END_METHOD
 END_PROGRAM
 `;
-    const refused = "PROGRAM PM has no method or action 'NOPE'";
+    const refused = "PROGRAM PM has no method or action 'nope'";
     expect(both(program, "", "PM.nope();")).toEqual({
       pou: [refused],
       test: [refused],

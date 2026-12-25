@@ -13,6 +13,7 @@ import type {
   TypeReference,
   VarDeclaration,
 } from "../frontend/ast.js";
+import { exactIntegerValue } from "../literal-utils.js";
 import type { SourceSpan } from "../types.js";
 import { typeNamed, declarationNamed } from "../frontend/declaration-index.js";
 import type { ConstantLookup } from "./constant-values.js";
@@ -314,6 +315,9 @@ export function arrayElementType(
             name: current.elementTypeName,
             isReference: false,
             referenceKind: "none",
+            ...(current.elementMaxLength !== undefined
+              ? { maxLength: current.elementMaxLength }
+              : {}),
           };
     }
     const def = typeNamed(ast, current.name)?.definition;
@@ -386,11 +390,29 @@ export function enumMembers(
       members.push({ name: m.name });
       continue;
     }
-    const value = integerLiteralValue(m.value);
+    const value =
+      integerLiteralValue(m.value) ?? exactIntegerValue(m.value)?.toString();
     if (value === undefined) return undefined;
     members.push({ name: m.name, value });
   }
   return members;
+}
+
+/** The numbers of the values a manifest records for an enumeration, in their order: one without its own follows the one before it. */
+export function recordedEnumNumbers(
+  members: NonNullable<LibraryTypeEntry["members"]>,
+): bigint[] {
+  let next = 0n;
+  return members.map(({ value }) => {
+    const own =
+      typeof value === "number" && Number.isInteger(value)
+        ? BigInt(value)
+        : typeof value === "string" && /^-?\d+$/.test(value)
+          ? BigInt(value)
+          : next;
+    next = own + 1n;
+    return own;
+  });
 }
 
 /** The number of `member` in enumeration `type` of the library or a dependency, and its base type. */
@@ -427,10 +449,10 @@ export function enumMemberValue(
       : undefined;
   const members =
     def?.kind === "EnumDefinition" ? enumMembers(def) : entry?.members;
-  let value = -1n;
-  for (const m of members ?? []) {
-    value = m.value === undefined ? value + 1n : BigInt(m.value);
+  const numbers = recordedEnumNumbers(members ?? []);
+  for (const [i, m] of (members ?? []).entries()) {
     if (m.name.toUpperCase() !== member.toUpperCase()) continue;
+    const value = numbers[i]!;
     const base =
       def?.kind === "EnumDefinition" ? def.baseType?.name : entry?.baseType;
     return { value, base: aliasElementary(base ?? "INT", ast) };
@@ -459,6 +481,31 @@ export function constantBound(
     }
   }
   return undefined;
+}
+
+/** What a dependency's alias `name` ends at, and the string length met first on the way. */
+function libraryAliasEnd(
+  name: string,
+  dependencies: readonly StlibArchive[],
+): { base: string; maxLength?: number } {
+  let base = name.toUpperCase();
+  let maxLength: number | undefined;
+  for (let depth = 0; depth < 32; depth++) {
+    const bare = base.slice(base.lastIndexOf(".") + 1);
+    const entry = dependencies
+      .map((d) => declarationNamed(d.manifest.types, bare))
+      .find((t) => t !== undefined);
+    if (
+      entry?.kind !== "alias" ||
+      entry.baseType === undefined ||
+      entry.arrayDimensions !== undefined
+    ) {
+      break;
+    }
+    if (typeof entry.maxLength === "number") maxLength ??= entry.maxLength;
+    base = entry.baseType.toUpperCase();
+  }
+  return { base, ...(maxLength !== undefined ? { maxLength } : {}) };
 }
 
 /** The constant bounds and element type of a dependency's ARRAY TYPE. */
@@ -562,8 +609,11 @@ export function constantLookupOf(
     elementary: (name) => {
       const upper = aliasElementary(name, ast);
       const def = typeNamed(ast, upper)?.definition;
-      return def?.kind === "SubrangeDefinition"
-        ? aliasElementary(def.baseType.name, ast)
+      if (def?.kind === "SubrangeDefinition") {
+        return aliasElementary(def.baseType.name, ast);
+      }
+      return def === undefined
+        ? libraryAliasEnd(upper, input.dependencies).base
         : upper;
     },
     withoutNamespace,
@@ -586,7 +636,10 @@ export function constantLookupOf(
           ast,
           current.name,
         )?.definition;
-        current = def?.kind === "TypeReference" ? def : undefined;
+        if (def === undefined) {
+          return libraryAliasEnd(current.name, input.dependencies).maxLength;
+        }
+        current = def.kind === "TypeReference" ? def : undefined;
       }
       return undefined;
     },

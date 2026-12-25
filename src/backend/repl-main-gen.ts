@@ -8,8 +8,22 @@
  * instantiation code.
  */
 
-import type { CompilationUnit, VarBlock } from "../frontend/ast.js";
+import type {
+  CompilationUnit,
+  TypeReference,
+  VarBlock,
+} from "../frontend/ast.js";
 import type { ProjectModel } from "../project-model.js";
+import type { SymbolTables } from "../semantic/symbol-table.js";
+import {
+  subrangeBounds,
+  type SubrangeBounds,
+  type TypeLookup,
+} from "../semantic/subrange-values.js";
+import {
+  canonicalElementaryName,
+  implicitEnumBaseName,
+} from "../semantic/type-utils.js";
 import type { LineMapEntry } from "../types.js";
 import { getProjectNamespace, instanceMemberName } from "../project-model.js";
 import { programsReachedByName } from "../semantic/program-access.js";
@@ -65,11 +79,87 @@ const TYPE_TAG_MAP: Record<string, string> = {
   STRING: "STRING",
 };
 
+/** The tags of the types an enumeration's values are read as. */
+const INTEGER_TAGS: ReadonlySet<string> = new Set([
+  "SINT",
+  "INT",
+  "DINT",
+  "LINT",
+  "USINT",
+  "UINT",
+  "UDINT",
+  "ULINT",
+  "BYTE",
+  "WORD",
+  "DWORD",
+  "LWORD",
+]);
+
+/** A PROGRAM variable the REPL shows. */
+interface ReplVar {
+  name: string;
+  typeName: string;
+  /** VarTypeTag enumerator */
+  tag: string;
+  /** A const member: shown, never written */
+  isConstant: boolean;
+  /** The enumerators of an enumeration, as spelled in its declaration */
+  members?: string[];
+  /** The bounds of a subrange */
+  range?: SubrangeBounds;
+}
+
+/** What the REPL reads and writes a variable as. */
+type ReplType = Pick<ReplVar, "tag" | "members" | "range">;
+
 /**
- * Get the VarTypeTag for a given IEC type name.
+ * The elementary type a type is stored as, through aliases, subranges and
+ * enumerations; OTHER for a pointer, a reference and any type without one.
  */
-function getTypeTag(typeName: string): string {
-  return TYPE_TAG_MAP[typeName.toUpperCase()] ?? "OTHER";
+function replTypeOf(type: TypeReference, lookup: TypeLookup): ReplType {
+  const other: ReplType = { tag: "OTHER" };
+  let current = type;
+  let members: string[] | undefined;
+  for (let depth = 0; depth < 32; depth++) {
+    if (
+      current.referenceKind !== "none" ||
+      current.arrayDimensions !== undefined
+    ) {
+      return other;
+    }
+    const upper = current.name.toUpperCase();
+    const def = lookup(upper)?.definition;
+    if (def === undefined || members !== undefined) {
+      const tag = TYPE_TAG_MAP[canonicalElementaryName(upper)];
+      if (tag === undefined) return other;
+      if (members !== undefined) {
+        return INTEGER_TAGS.has(tag) ? { tag, members } : other;
+      }
+      const range = subrangeBounds(type.name, lookup);
+      return range !== undefined ? { tag, range } : { tag };
+    }
+    if (def.kind === "EnumDefinition") {
+      members = def.members.map((m) => m.name);
+      current = def.baseType ?? {
+        ...current,
+        name: implicitEnumBaseName(def.members),
+      };
+    } else if (def.kind === "SubrangeDefinition") {
+      current = def.baseType;
+    } else if (def.kind === "TypeReference") {
+      current = def;
+    } else {
+      return other;
+    }
+  }
+  return other;
+}
+
+/** The TYPEs of the sources, then those the symbol tables hold of the libraries. */
+function typeLookup(ast: CompilationUnit, tables?: SymbolTables): TypeLookup {
+  return (upper) =>
+    declarationNamed(ast.types, upper) ??
+    tables?.lookupType(upper)?.declaration;
 }
 
 /**
@@ -77,8 +167,9 @@ function getTypeTag(typeName: string): string {
  */
 function collectVarsFromBlocks(
   varBlocks: VarBlock[],
-): Array<{ name: string; typeName: string }> {
-  const vars: Array<{ name: string; typeName: string }> = [];
+  lookup: TypeLookup,
+): ReplVar[] {
+  const vars: ReplVar[] = [];
   for (const block of varBlocks) {
     // Include VAR, VAR_INPUT, VAR_OUTPUT — skip VAR_EXTERNAL, VAR_TEMP, VAR_IN_OUT
     if (
@@ -88,7 +179,13 @@ function collectVarsFromBlocks(
     ) {
       for (const decl of block.declarations) {
         for (const name of decl.names) {
-          vars.push({ name, typeName: decl.type.name });
+          vars.push({
+            name,
+            typeName: decl.type.name,
+            ...replTypeOf(decl.type, lookup),
+            // The host writes a located constant, so its member is not const
+            isConstant: block.isConstant && decl.address === undefined,
+          });
         }
       }
     }
@@ -112,6 +209,8 @@ export interface ReplMainGenOptions {
   lineMap?: Map<number, LineMapEntry>;
   /** Line mapping from ST to C++ header for side-by-side alignment */
   headerLineMap?: Map<number, LineMapEntry>;
+  /** The compile's symbol tables, for variables of a library's types */
+  symbolTables?: SymbolTables;
 }
 
 /**
@@ -182,22 +281,17 @@ export function generateReplMain(
     }
   }
 
-  // Add implementation line map entries (with offset)
+  // Add implementation line map entries (with offset): a line in both maps has
+  // two ranges, as the lines between them belong to others
   if (options.lineMap) {
     for (const [stLine, entry] of options.lineMap) {
-      const existing = mergedEntries.find((e) => e[0] === stLine);
-      if (existing) {
-        // ST line appears in both maps — extend the range
-        existing[1].cppEndLine = entry.cppEndLine + offset;
-      } else {
-        mergedEntries.push([
-          stLine,
-          {
-            cppStartLine: entry.cppStartLine + offset,
-            cppEndLine: entry.cppEndLine + offset,
-          },
-        ]);
-      }
+      mergedEntries.push([
+        stLine,
+        {
+          cppStartLine: entry.cppStartLine + offset,
+          cppEndLine: entry.cppEndLine + offset,
+        },
+      ]);
     }
   }
 
@@ -221,10 +315,11 @@ export function generateReplMain(
 
   const hasConfigurations = projectModel.configurations.length > 0;
 
+  const lookup = typeLookup(ast, options.symbolTables);
   if (hasConfigurations) {
-    generateWithConfiguration(lines, ast, projectModel);
+    generateWithConfiguration(lines, ast, projectModel, lookup);
   } else {
-    generateStandalone(lines, ast, projectModel);
+    generateStandalone(lines, ast, projectModel, lookup);
   }
 
   return lines.join("\n");
@@ -241,7 +336,7 @@ interface ProgramInfo {
   /** Name for the VarDescriptor array */
   varsDescName: string;
   /** Variables to expose in the REPL */
-  vars: Array<{ name: string; typeName: string }>;
+  vars: ReplVar[];
   /** The PROGRAM type, whose renamed variables the member names follow */
   programType?: string;
   /** Task interval in nanoseconds (0 = REPL applies 20ms default) */
@@ -270,9 +365,8 @@ function emitVarDescriptors(
   };
   for (const prog of programs) {
     if (prog.vars.length > 0) {
-      lines.push(`static VarDescriptor ${prog.varsDescName}[] = {`);
-      for (const v of prog.vars) {
-        const tag = getTypeTag(v.typeName);
+      const descriptors: string[] = [];
+      prog.vars.forEach((v, index) => {
         // The address must name the member as codegen declared it — a variable
         // named after its own type is emitted with a trailing underscore (see
         // member-mangling.ts). The descriptor's display name stays the ST name,
@@ -281,10 +375,40 @@ function emitVarDescriptors(
           ...ctx,
           collisions: collisionsIn(ast, prog.programType),
         });
-        lines.push(
-          `    {"${v.name}", VarTypeTag::${tag}, &${prog.instanceExpr}.${member}},`,
-        );
-      }
+        const object = `${prog.instanceExpr}.${member}`;
+        const fields = [
+          `"${v.name}"`,
+          `VarTypeTag::${v.tag}`,
+          v.isConstant
+            ? `const_cast<void*>(static_cast<const void*>(&${object}))`
+            : `&${object}`,
+        ];
+        const isString = v.tag === "STRING";
+        const { members, range } = v;
+        if (v.isConstant || isString || members || range) {
+          fields.push(String(v.isConstant));
+        }
+        if (isString) fields.push(`strucpp::declared_length(${object})`);
+        if (members) {
+          const table = `${prog.varsDescName}_members_${index}`;
+          lines.push(`static const strucpp::EnumMember ${table}[] = {`);
+          for (const name of members) {
+            lines.push(
+              `    {"${name}", static_cast<uint64_t>(strucpp::enum_type_of<decltype(${object})>::${name})},`,
+            );
+          }
+          lines.push("};");
+          fields.push("0", table, String(members.length));
+        } else if (range) {
+          const bits = (value: bigint): string =>
+            `${BigInt.asUintN(64, value)}ULL`;
+          fields.push("0", "nullptr", "0", "true");
+          fields.push(bits(range.lo), bits(range.hi));
+        }
+        descriptors.push(`    {${fields.join(", ")}},`);
+      });
+      lines.push(`static VarDescriptor ${prog.varsDescName}[] = {`);
+      lines.push(...descriptors);
       lines.push("};");
     } else {
       lines.push(`static VarDescriptor* ${prog.varsDescName} = nullptr;`);
@@ -339,6 +463,7 @@ function generateStandalone(
   lines: string[],
   ast: CompilationUnit,
   _projectModel: ProjectModel,
+  lookup: TypeLookup,
 ): void {
   const programs: ProgramInfo[] = ast.programs.map((prog) => {
     const instanceVar = `prog_${prog.name}`;
@@ -347,7 +472,7 @@ function generateStandalone(
       programType: prog.name,
       instanceExpr: instanceVar,
       varsDescName: `${instanceVar}_vars`,
-      vars: collectVarsFromBlocks(prog.varBlocks),
+      vars: collectVarsFromBlocks(prog.varBlocks, lookup),
       intervalNs: 0,
     };
   });
@@ -375,6 +500,7 @@ function generateWithConfiguration(
   lines: string[],
   ast: CompilationUnit,
   projectModel: ProjectModel,
+  lookup: TypeLookup,
 ): void {
   const config = projectModel.configurations[0];
   if (!config) return;
@@ -388,7 +514,11 @@ function generateWithConfiguration(
   // Collect all program instances from resources/tasks
   const programs: ProgramInfo[] = [];
   for (const resource of config.resources) {
-    for (const task of resource.tasks) {
+    // Of the tasks due together the one with the lowest PRIORITY number runs first
+    const byPriority = [...resource.tasks].sort(
+      (a, b) => (a.priority ?? 0) - (b.priority ?? 0),
+    );
+    for (const task of byPriority) {
       const intervalNs = task.interval?.nanoseconds ?? 0;
       for (const inst of task.programInstances) {
         const astProg = declarationNamed(
@@ -400,7 +530,7 @@ function generateWithConfiguration(
           programType: inst.programType,
           instanceExpr: `${configInstanceVar}.${instanceMemberName(inst)}`,
           varsDescName: `vars_${instanceMemberName(inst)}`,
-          vars: astProg ? collectVarsFromBlocks(astProg.varBlocks) : [],
+          vars: astProg ? collectVarsFromBlocks(astProg.varBlocks, lookup) : [],
           intervalNs,
           ...(task.notStarted === true ? { notStarted: true as const } : {}),
           task: task.name,

@@ -194,23 +194,23 @@ describe("a FUNCTION_BLOCK that holds itself", () => {
   const MAIN = "PROGRAM Main\nVAR m : FA; END_VAR\nEND_PROGRAM\n";
   for (const [set, options] of SETS) {
     it.each([
-      [block("FA", "VAR x : FA; END_VAR"), holds("FA", "FA.X -> FA")],
-      [block("FA", "VAR_INPUT x : FA; END_VAR"), holds("FA", "FA.X -> FA")],
+      [block("FA", "VAR x : FA; END_VAR"), holds("FA", "FA.x -> FA")],
+      [block("FA", "VAR_INPUT x : FA; END_VAR"), holds("FA", "FA.x -> FA")],
       [
         block("FA", "VAR_OUTPUT x : ARRAY[0..1] OF FA; END_VAR"),
-        holds("FA", "FA.X -> FA"),
+        holds("FA", "FA.x -> FA"),
       ],
       [
         block("FA", "VAR x : FB; END_VAR") + block("FB", "", "FA"),
-        holds("FA", "FA.X -> FB EXTENDS FA"),
+        holds("FA", "FA.x -> FB EXTENDS FA"),
       ],
       [
         block("FA", "VAR x : FB; END_VAR") + block("FB", "VAR y : FA; END_VAR"),
-        holds("FA", "FA.X -> FB.Y -> FA"),
+        holds("FA", "FA.x -> FB.y -> FA"),
       ],
       [
         `TYPE S : STRUCT f : FA; END_STRUCT END_TYPE\n${block("FA", "VAR x : S; END_VAR")}`,
-        "TYPE 'S' holds itself (S.F -> FA.X -> S); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO",
+        "TYPE 'S' holds itself (S.f -> FA.x -> S); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO",
       ],
     ])(`refuses %s (${set})`, (blocks, message) => {
       expect(errorsOf(blocks + MAIN, options)).toEqual([message]);
@@ -220,7 +220,7 @@ describe("a FUNCTION_BLOCK that holds itself", () => {
   it("refuses a VAR_INST of its own type, and leaves an EXTENDS cycle to its own error", () => {
     const vars = "METHOD PUBLIC M : INT\nVAR_INST t : FA; END_VAR\nEND_METHOD";
     expect(errorsOf(block("FA", vars) + MAIN)).toEqual([
-      holds("FA", "FA.M.T -> FA"),
+      holds("FA", "FA.M.t -> FA"),
     ]);
     expect(
       errorsOf(block("FA", "", "FB") + block("FB", "", "FA") + MAIN).filter(

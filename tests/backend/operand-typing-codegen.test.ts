@@ -108,13 +108,16 @@ END_PROGRAM
   it("keeps the literal cast of a function with no mixed-type overload", () => {
     const cpp = generate(`PROGRAM Main
 VAR ud : UDINT; w : WORD; i : INT; r : LINT; END_VAR
-r := ADD(ud, -1);
+r := ADD(ud, 5);
+r := SUB(ud, -1);
 r := XOR(w, -1);
 r := SUB(i, 40000);
 r := MAX(w, 70000, 5);
 END_PROGRAM
 `);
-    expect(cpp).toContain("ADD(UD, static_cast<IEC_UDINT>(-1))");
+    expect(cpp).toContain("ADD(UD, static_cast<IEC_UDINT>(5))");
+    // By value beside a negative constant: built as `ud - -1`, a LINT
+    expect(cpp).toContain("static_cast<LINT_t>(UD), static_cast<LINT_t>(-1)");
     expect(cpp).toContain("XOR(W, static_cast<IEC_WORD>(-1))");
     // Of 8 and 16 bits: built as `i - 40000`
     expect(cpp).not.toContain("SUB(");

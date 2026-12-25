@@ -30,7 +30,7 @@ import {
   exactIntegerValue,
   type UntypedIntegerCache,
 } from "../literal-utils.js";
-import { leftChain } from "../ast-utils.js";
+import { accessIndices, leftChain, walkAST } from "../ast-utils.js";
 import { TypeRegistry, isElementaryType } from "../semantic/type-registry.js";
 import {
   temporalArithmeticCpp,
@@ -106,14 +106,20 @@ export interface TypeCodeGenOptions {
    *  back to "anything that is not elementary", all a bare TypeCodeGenerator
    *  can tell from a list of type declarations. */
   isUserDefinedType: (typeName: string) => boolean;
+  /** `code` of a value this generator writes itself, checked against the subrange of its place. */
+  checkedValue?: (value: Expression, code: string) => string;
   /** Lines to put before a STRUCT: what its fields' defaults call. */
-  beforeStruct?: (def: StructDefinition) => string[];
+  beforeStruct?: (def: StructDefinition, typeName: string) => string[];
   /** Lines to put after STRUCT `typeName`. */
   afterStruct?: (typeName: string, def: StructDefinition) => string[];
   /** Member functions of STRUCT `typeName`, after its fields. */
   structMembers?: (typeName: string, def: StructDefinition) => string[];
-  /** Member names that hide a user type of their scope (member-mangling.ts). */
-  shadowingNames?: ReadonlySet<string> | undefined;
+  /** The field names of a STRUCT that hide a user type of their scope (member-mangling.ts). */
+  shadowingNames?:
+    | ((structName: string | undefined) => ReadonlySet<string> | undefined)
+    | undefined;
+  /** The name of a type a field's is compared with (member-mangling.ts). */
+  declaredTypeName?: ((typeName: string) => string) | undefined;
   /** A STRUCT's fields written as another field's renamed name (member-mangling.ts). */
   collisionsOf?:
     | ((structName: string) => ReadonlySet<string> | undefined)
@@ -295,6 +301,17 @@ interface OperandTypes {
   typed: boolean;
   integers: boolean;
   wide: boolean;
+}
+
+/** Whether `value` names a variable: not an enumeration's value settled by its target. */
+function readsVariable(value: Expression): boolean {
+  let reads = false;
+  walkAST(value, (node) => {
+    reads ||=
+      node.kind === "VariableExpression" &&
+      (node as VariableExpression).enumType === undefined;
+  });
+  return reads;
 }
 
 /**
@@ -682,7 +699,8 @@ export class TypeCodeGenerator {
             this.emit(line);
           }
         } else {
-          for (const line of this.options.beforeStruct?.(def) ?? []) {
+          for (const line of this.options.beforeStruct?.(def, type.name) ??
+            []) {
             this.emit(line);
           }
           this.generateStructType(type.name, def);
@@ -834,7 +852,8 @@ export class TypeCodeGenerator {
   ): string {
     return mangledMemberName(fieldName, type.name, {
       isUserDefinedType: this.options.isUserDefinedType,
-      shadowingNames: this.options.shadowingNames,
+      shadowingNames: this.options.shadowingNames?.(owner),
+      declaredTypeName: this.options.declaredTypeName,
       collisions:
         owner !== undefined ? this.options.collisionsOf?.(owner) : undefined,
     });
@@ -905,10 +924,17 @@ export class TypeCodeGenerator {
           ) {
             value = value.expression;
           }
-          const initVal =
+          let initVal =
             value.integerAddress === true
               ? `strucpp::selected_address(${lowered})`
               : lowered;
+          // `(x := i)`: the initializer reads a field of this STRUCT
+          if (readsVariable(field.initialValue)) {
+            initVal = initVal.replace(
+              /\[\]\(auto& v(\d+)\)/g,
+              "[&](auto& v$1)",
+            );
+          }
           // Array types can't be initialized with = 0; use {} instead
           const isArrayType = /^Array[123]D</.test(cppType);
           if (isArrayType && initVal === "0") {
@@ -1295,15 +1321,24 @@ export class TypeCodeGenerator {
     ) {
       inner = inner.expression;
     }
-    return this.options.valueToCpp !== undefined &&
+    if (
+      this.options.valueToCpp !== undefined &&
       inner.integerAddress !== true &&
       (value.kind === "LiteralExpression" ||
         value.kind === "BinaryExpression" ||
         value.kind === "UnaryExpression" ||
         value.kind === "ParenthesizedExpression" ||
-        value.kind === "FunctionCallExpression")
-      ? this.options.valueToCpp(value)
-      : this.expressionToCpp(value);
+        value.kind === "FunctionCallExpression" ||
+        // `n.1`: a bit of a field; `n[i]`: an element, its index checked
+        (value.kind === "VariableExpression" &&
+          (value.namedBitIndex === true ||
+            accessIndices(value).length > 0 ||
+            /^\d+$/.test(value.fieldAccess.at(-1) ?? ""))))
+    ) {
+      return this.options.valueToCpp(value);
+    }
+    const code = this.expressionToCpp(value);
+    return this.options.checkedValue?.(value, code) ?? code;
   }
 
   /**
@@ -1831,7 +1866,8 @@ export class TypeCodeGenerator {
 
     const computed =
       expr.operator === "-"
-        ? (expr.signedNegation ?? this.computeType(expr.operand))
+        ? (expr.signedNegation ??
+          (expr.signedAs === "LINT" ? "LINT" : this.computeType(expr.operand)))
         : undefined;
     if (computed !== undefined && expr.operand.kind !== "LiteralExpression") {
       return `strucpp::iec_neg<${computed}_t>(${operand})`;
@@ -1930,6 +1966,8 @@ export function sizeOfTypeCpp(
   cppType: string,
   classKey: "struct" | "class" | undefined,
 ): string {
+  // Qualified already where a member has the type's name
+  cppType = cppType.replace(/^::strucpp::/, "");
   const itf = /^IEC_ITF<(\w+)>$/.exec(cppType);
   const spelt =
     itf !== null

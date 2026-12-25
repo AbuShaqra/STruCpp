@@ -12,6 +12,9 @@
     "F_TRIG": {
       "documentation": "The output produces a single pulse when a falling edge is detected."
     },
+    "F_TRIG__IEC": {
+      "documentation": "The falling edge detector that takes FALSE in its first call as an edge: what F_TRIG names without the feature no_first_falling_edge."
+    },
     "SR": {
       "documentation": "The SR bistable is a latch where the Set dominates."
     },

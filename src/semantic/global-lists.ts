@@ -280,7 +280,7 @@ function sourceSpelling(
   if (sources === undefined || span === undefined) return undefined;
   const text = sources.get(span.file ?? "");
   if (text === undefined) return undefined;
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(/\r\n|\r|\n/);
   const line = lines[span.startLine - 1];
   if (line === undefined) return undefined;
   const spelling = line.slice(span.startCol - 1, span.endCol).trim();
@@ -288,7 +288,7 @@ function sourceSpelling(
 }
 
 /** Turn the bare value `V` into the typed literal `type#V`. */
-function nameEnumValue(expr: VariableExpression, type: string): void {
+export function nameEnumValue(expr: VariableExpression, type: string): void {
   const member = expr.name;
   expr.name = type;
   expr.fieldAccess = [member];
@@ -797,6 +797,10 @@ export interface GlobalListScope {
   isOtherGlobal(name: string): boolean;
   /** The FUNCTION, enumeration type or enumeration value `name` is globally, reached past a local of its name. */
   pastLocal?(name: string): PastLocal | undefined;
+  /** Whether bare `name` is a base's PRIVATE variable here, which a derived block cannot see. */
+  inheritsPrivate?(name: string): boolean;
+  /** A name for the global `name` of no list, such as a library's, that the block being rewritten can use past that member. */
+  aliasPastPrivate?(name: string): string | undefined;
   /** Where no alias can be defined (a test file): why a hidden global is out of reach. */
   hiddenBy?: string;
 }
@@ -810,12 +814,45 @@ export class GlobalListResolver {
     private readonly lists: GlobalLists,
     private readonly enabled: boolean,
     private readonly report: (d: GlobalListDiagnostic) => void,
-    /** Feature global_scope_operator: a unit without lists may still write `.x`. */
-    private readonly globalDots = false,
+    /** A unit without lists may still write `.x` (feature global_scope_operator) or name a library's global past a PRIVATE member. */
+    private readonly always = false,
   ) {}
 
   private get idle(): boolean {
-    return this.lists.lists.size === 0 && !this.globalDots;
+    return this.lists.lists.size === 0 && !this.always;
+  }
+
+  /** Whether bare `name` means a global past a base's PRIVATE member. */
+  private pastPrivate(name: string, scope: GlobalListScope): boolean {
+    return scope.isGlobal(name) && scope.inheritsPrivate?.(name) === true;
+  }
+
+  /** The name the block being rewritten reaches the global `name` by past a base's PRIVATE member. */
+  private namePastPrivate(
+    name: string,
+    span: SourceSpan,
+    scope: GlobalListScope,
+  ): { list?: string; name: string } | undefined {
+    const upper = name.toUpperCase();
+    for (const list of this.lists.lists.values()) {
+      if (list.variables.get(upper)?.toUpperCase() !== upper) continue;
+      const alias = listQualifiedName(list.name, name);
+      if (!scope.hidesGlobal(alias) && scope.defineAlias(name, alias)) {
+        return { list: list.name, name: alias };
+      }
+      this.taken(list, name, alias, span);
+      return undefined;
+    }
+    const alias = scope.aliasPastPrivate?.(name);
+    if (alias === undefined) {
+      this.report({
+        message: `The global '${name}' has the name of a PRIVATE member of a base block here; rename one of them`,
+        span,
+        featureRefusal: false,
+      });
+      return undefined;
+    }
+    return { name: alias };
   }
 
   /** Rewrite every qualified access in `stmts` (recursively) in place. */
@@ -944,6 +981,11 @@ export class GlobalListResolver {
         stmt.pointer = ex(stmt.pointer);
         break;
       case "ForStatement":
+        if (this.pastPrivate(stmt.controlVariable, scope)) {
+          const { controlVariable: name, sourceSpan } = stmt;
+          const at = this.namePastPrivate(name, sourceSpan, scope);
+          if (at !== undefined) stmt.controlVariable = at.name;
+        }
         this.checkUnqualified(
           stmt.controlVariable,
           stmt.sourceSpan,
@@ -1295,6 +1337,17 @@ export class GlobalListResolver {
         : undefined
       : expr.fieldAccess[0];
     let name: string | undefined;
+    if (expr.globalDot === undefined && this.pastPrivate(expr.name, scope)) {
+      const at = this.namePastPrivate(expr.name, expr.sourceSpan, scope);
+      if (at === undefined) {
+        this.refused.add(expr);
+        return;
+      }
+      expr.globalDot = expr.sourceSpan;
+      expr.name = at.name;
+      if (at.list !== undefined) expr.globalList = at.list;
+      return;
+    }
     if (expr.globalDot !== undefined) {
       const at = this.dotTarget(
         expr.name,
@@ -1333,7 +1386,13 @@ export class GlobalListResolver {
         this.checkUnqualified(expr.name, expr.sourceSpan, scope, expr);
         return;
       }
-      name = this.target(list, member, expr.sourceSpan, scope);
+      name = this.target(
+        list,
+        member,
+        expr.sourceSpan,
+        scope,
+        expr.listForNamespace === true,
+      );
       if (name === undefined) {
         this.refused.add(expr);
         return;
@@ -1363,6 +1422,21 @@ export class GlobalListResolver {
       return;
     }
     const member = parts[1];
+    if (
+      expr.globalDot === undefined &&
+      expr.instance === undefined &&
+      this.pastPrivate(head, scope)
+    ) {
+      const at = this.namePastPrivate(head, expr.sourceSpan, scope);
+      if (at === undefined) {
+        this.refused.add(expr);
+        return;
+      }
+      expr.globalDot = expr.sourceSpan;
+      expr.functionName = [at.name, ...parts.slice(1)].join(".");
+      if (at.list !== undefined) expr.globalList = at.list;
+      return;
+    }
     if (expr.globalDot !== undefined) {
       if (expr.instance !== undefined) return;
       const at = this.dotTarget(head, member, expr.sourceSpan, scope, true);
@@ -1381,7 +1455,13 @@ export class GlobalListResolver {
       this.checkUnqualified(head, expr.sourceSpan, scope, expr);
       return;
     }
-    const name = this.target(list, member, expr.sourceSpan, scope);
+    const name = this.target(
+      list,
+      member,
+      expr.sourceSpan,
+      scope,
+      expr.listForNamespace === true,
+    );
     if (name === undefined) {
       this.refused.add(expr);
       return;

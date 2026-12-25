@@ -151,7 +151,7 @@ describe("an interface or reference that outlives its instance", () => {
     `'${holder}' cannot refer to '${name}', which ends with this call: the caller would use an instance that no longer exists; return an instance that lives on (a VAR_IN_OUT, a global or a member of a FUNCTION_BLOCK)`;
 
   const keeps = (holder: string): string =>
-    `${holder} keeps the address of X, which exists during this call only: read after it, it reaches freed memory`;
+    `'${holder}' keeps the address of 'x', which exists during this call only: read after it, it reaches freed memory`;
 
   it("warns for an in/out, a global and a reference, refuses a result and an output", () => {
     const source = `${INTERFACES}VAR_GLOBAL gi : I; gs : ST; gr : REFERENCE TO FX; gp : REF_TO FX; END_VAR
@@ -174,8 +174,8 @@ ${main("r : INT; t : I;", "r := F2(); t := F1(z := t);")}`;
         outlives("z", "s.f"),
         outlives("gi", "a"),
         outlives("gs.i", "x"),
-        keeps("GR"),
-        keeps("GP"),
+        keeps("gr"),
+        keeps("gp"),
         keeps("F2"),
       ]),
     );
@@ -316,14 +316,15 @@ ${main("d : FD; r : INT;", "r := d.G();")}`;
     ["v := 3;", undefined],
     ["v(i := 1);", "FI"],
   ])(
-    "refuses %s where a global has the PRIVATE variable's name",
+    "takes the global in %s, and refuses it where only the PRIVATE variable has the name",
     (use, type) => {
       const message =
         "'v' is a PRIVATE variable of FUNCTION_BLOCK 'FA'; only 'FA' itself can access it";
+      const source = hidden(use, type);
+      const alone = source.replace(/^VAR_GLOBAL.*\n/, "");
       // The library form of PRIVATE sections needs no TwinCAT feature
-      expect(errorsOf(hidden(use, type), { dialect: "iec-3" })).toEqual([
-        message,
-      ]);
+      expect(errorsOf(source, { dialect: "iec-3" })).toEqual([]);
+      expect(errorsOf(alone, { dialect: "iec-3" })).toEqual([message]);
     },
   );
 });

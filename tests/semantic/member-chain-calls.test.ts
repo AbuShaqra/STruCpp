@@ -219,7 +219,7 @@ describe("member-chain method calls report errors at the right place", () => {
   for (const mode of MODES) {
     it(`unknown method on the chain's FB (${mode.name})`, () => {
       expect(messages(program("x := mid.leaf.Nope(1);"), mode.options)).toEqual(
-        [`${BODY_LINE}:15 Function block 'FB_Leaf' has no method 'NOPE'`],
+        [`${BODY_LINE}:15 Function block 'FB_Leaf' has no method 'Nope'`],
       );
     });
 
@@ -239,7 +239,7 @@ describe("member-chain method calls report errors at the right place", () => {
       expect(
         messages(program("x := mid.leaf.Add(k := 1, q := 2);"), mode.options),
       ).toEqual([
-        `${BODY_LINE}:27 Method 'Add' of 'FB_Leaf' has no parameter named 'Q'`,
+        `${BODY_LINE}:27 Method 'Add' of 'FB_Leaf' has no parameter named 'q'`,
       ]);
     });
 
@@ -255,7 +255,7 @@ describe("member-chain method calls report errors at the right place", () => {
       expect(
         messages(program("x := mid.derived.Nope();"), mode.options),
       ).toEqual([
-        `${BODY_LINE}:18 Function block 'FB_LeafX' has no method 'NOPE'`,
+        `${BODY_LINE}:18 Function block 'FB_LeafX' has no method 'Nope'`,
       ]);
     });
 

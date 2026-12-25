@@ -642,16 +642,20 @@ END_PROGRAM`,
     );
     expect(src.errors).toEqual([]);
     const parsed = parseTestFile(
-      "TEST 't'\nVAR z : DINT; i : INT; END_VAR\nz := F_Any(MAIN.ss.y);\nz := F_Any((i));\nz := F_Any(q);\nz := F_Any(i.nope);\nEND_TEST\n",
+      "TEST 't'\nVAR z : DINT; i : INT; END_VAR\nz := F_Any(MAIN.ss.y);\nz := F_Any((i));\nEND_TEST\n",
       "t.st",
     );
     expect(parsed.errors).toEqual([]);
-    const analyzed = analyzeTestFile(
-      parsed.testFile!,
-      src.symbolTables!,
-      src.ast,
+    const errorsOf = (testFile: TestFile): string[] =>
+      analyzeTestFile(testFile, src.symbolTables!, src.ast).errors.map(
+        (e) => e.message,
+      );
+    expect(errorsOf(parsed.testFile!)).toEqual([]);
+    const refused = parseTestFile(
+      "TEST 't'\nVAR z : DINT; i : INT; END_VAR\nz := F_Any(q);\nz := F_Any(i.nope);\nEND_TEST\n",
+      "t.st",
     );
-    expect(analyzed.errors.map((e) => e.message)).toEqual([
+    expect(errorsOf(refused.testFile!)).toEqual([
       "Undeclared variable 'q'",
       "A value of type 'INT' has no member 'nope'",
     ]);

@@ -47,7 +47,7 @@ buf[1] := e_mode;
 fb_panel.x := 7;
 fb_panel(add := 2);
 GVL_State.e_mode := E_MODE#E_IDLE;
-GVL_Devices.fb_panel(3);
+GVL_Devices.fb_panel(add := 3);
 GVL_Devices.fb_logger.Inc();
 fb_logger.y := 5;
 f := fb_panel;

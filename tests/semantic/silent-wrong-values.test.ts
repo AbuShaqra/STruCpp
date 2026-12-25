@@ -232,9 +232,9 @@ b := e = E_Mode#IDLE;
 END_PROGRAM
 `),
     ).toEqual([
-      "'IDLEX' is not a value of enumeration E_MODE",
-      "'RUNX' is not a value of enumeration E_MODE",
-      "'STOPX' is not a value of enumeration E_MODE",
+      "'IDLEX' is not a value of enumeration E_Mode",
+      "'RUNX' is not a value of enumeration E_Mode",
+      "'STOPX' is not a value of enumeration E_Mode",
     ]);
   });
 });

@@ -35,7 +35,7 @@ describe("unknown named arguments on function calls are refused", () => {
       features: ["+program_methods"],
     });
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Function 'F_ADD' has no parameter named 'BB'",
+      "Function 'F_ADD' has no parameter named 'bb'",
     ]);
   });
 
@@ -44,7 +44,7 @@ describe("unknown named arguments on function calls are refused", () => {
       features: ["+program_methods"],
     });
     expect(r.errors.map((e) => e.message)).toEqual([
-      "PROGRAM MAIN has no method or action 'NOPE'",
+      "PROGRAM Main has no method or action 'Nope'",
     ]);
   });
 });

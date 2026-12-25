@@ -856,9 +856,7 @@ export function applyTestTypeDefaults(
       if ((decl.type.referenceKind ?? "none") !== "none") continue;
       const written = new Set<object>();
       if (hides && decl.initialValue !== undefined) {
-        walkAST(decl.initialValue, (node) => {
-          written.add(node);
-        });
+        addWrittenNodes(decl.initialValue, written);
       }
       if (decl.initialValue === undefined) {
         const def = resolveDefault(
@@ -1004,6 +1002,26 @@ function pastTestNames<T>(
 
 /** The rows of each list completePartial flattened. */
 const writtenRows = new WeakMap<ArrayLiteralExpression, Expression[]>();
+
+/** Adds the nodes of `value` the source wrote: not the element defaults completePartial gave its lists. */
+function addWrittenNodes(value: Expression, written: Set<object>): void {
+  if (value.kind === "StructInitializerExpression") {
+    written.add(value);
+    for (const element of value.elements) {
+      written.add(element);
+      addWrittenNodes(element.value, written);
+    }
+  } else if (value.kind === "ArrayLiteralExpression" && value.fill !== true) {
+    written.add(value);
+    for (const element of writtenRows.get(value) ?? value.elements) {
+      addWrittenNodes(element, written);
+    }
+  } else {
+    walkAST(value, (node) => {
+      written.add(node);
+    });
+  }
+}
 
 /** `value` as written, without the element defaults completePartial gave its lists. */
 export function writtenInitializer(value: Expression): Expression {

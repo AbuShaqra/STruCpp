@@ -21,6 +21,7 @@ import type {
   ProgramDeclaration,
   PropertyDeclaration,
   StructDefinition,
+  TaskDeclaration,
   VarBlock,
   VarDeclaration,
   VariableExpression,
@@ -171,6 +172,20 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
     },
   },
   {
+    feature: FEATURES.task_without_priority,
+    match: (node) =>
+      node.kind === "TaskDeclaration" &&
+      ![...(node as TaskDeclaration).properties.keys()].some(
+        (name) => name.toUpperCase() === "PRIORITY",
+      )
+        ? {
+            construct: "TASK without PRIORITY",
+            span: node.sourceSpan,
+            hint: "; add PRIORITY := n, 0 for the highest",
+          }
+        : undefined,
+  },
+  {
     feature: FEATURES.dynamic_memory,
     match: (node) => {
       if (node.kind === "NewExpression") {
@@ -268,6 +283,8 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
       if (expr.operator !== "AND_THEN" && expr.operator !== "OR_ELSE") {
         return undefined;
       }
+      // Not written: the end test of a FOR whose step's sign the run knows
+      if (expr.forDirection === true) return undefined;
       return { construct: expr.operator, span: expr.sourceSpan };
     },
   },

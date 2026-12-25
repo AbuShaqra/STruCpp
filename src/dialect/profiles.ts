@@ -63,7 +63,10 @@ const DEFAULT_PROFILE_FEATURE_IDS = [
   "pou_header_semicolon",
   "duration_unit_fractions",
   "multiline_strings",
+  "bit_conversions_by_value",
+  "no_first_falling_edge",
   "empty_constructs",
+  "task_without_priority",
 ] as const satisfies readonly FeatureId[];
 
 /** The profile whose features apply when no dialect is selected. */

@@ -64,14 +64,14 @@ describe("method call named arguments", () => {
     const label = dialect ?? "no dialect";
     it(`instance call refuses an unknown name (${label})`, () => {
       expect(errors({ main: "x := d.M(zz := 3);" }, dialect)).toContain(
-        "Method 'M' of 'FB_D' has no parameter named 'ZZ'",
+        "Method 'M' of 'FB_D' has no parameter named 'zz'",
       );
     });
   }
 
   it("statement call on an instance", () => {
     expect(errors({ main: "d.N(b := 1, io := x, zz := 3);" })).toEqual([
-      "Method 'N' of 'FB_D' has no parameter named 'ZZ'",
+      "Method 'N' of 'FB_D' has no parameter named 'zz'",
     ]);
   });
 
@@ -81,16 +81,16 @@ describe("method call named arguments", () => {
         call: "Body := N(b := 1, io := v, zz := 1) + THIS.N(b := 1, io := v, yy := 1) + SUPER.M(xx := 1);",
       }),
     ).toEqual([
-      "Method 'N' of 'FB_D' has no parameter named 'ZZ'",
-      "Method 'N' of 'FB_D' has no parameter named 'YY'",
-      "Method 'M' of 'FB_Base' has no parameter named 'XX'",
+      "Method 'N' of 'FB_D' has no parameter named 'zz'",
+      "Method 'N' of 'FB_D' has no parameter named 'yy'",
+      "Method 'M' of 'FB_Base' has no parameter named 'xx'",
     ]);
   });
 
   it("a program's own method, bare and by the program's name", () => {
     expect(errors({ prg: "y := PM(kk := 1) + PRG.PM(jj := 1);" })).toEqual([
-      "Method 'PM' of 'PRG' has no parameter named 'KK'",
-      "Method 'PM' of 'PRG' has no parameter named 'JJ'",
+      "Method 'PM' of 'PRG' has no parameter named 'kk'",
+      "Method 'PM' of 'PRG' has no parameter named 'jj'",
     ]);
   });
 
@@ -101,7 +101,7 @@ describe("method call named arguments", () => {
       }),
     ).toEqual([
       "Method 'M' of 'I_M' has no parameter named 'b'",
-      "Method 'N' of 'FB_D' has no parameter named 'C'",
+      "Method 'N' of 'FB_D' has no parameter named 'c'",
     ]);
   });
 

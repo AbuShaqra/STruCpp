@@ -86,7 +86,7 @@ VAR r : ARRAY[0..0] OF DINT; h : FH; x : BOOL; k : INT; b : BOOL; END_VAR
 h.M(zz := 2).b S= TRUE;
 END_PROGRAM
 `,
-    ["Method 'M' of 'FH' has no parameter named 'ZZ'"],
+    ["Method 'M' of 'FH' has no parameter named 'zz'"],
   ],
   [
     `TYPE UN : UNION a : INT; b : WORD; END_UNION END_TYPE TYPE SU : STRUCT u : UN; n : INT; END_STRUCT END_TYPE FUNCTION_BLOCK FC VAR_INPUT i : INT; END_VAR END_FUNCTION_BLOCK TYPE SF : STRUCT f : FC; n : INT; END_STRUCT END_TYPE TYPE A1 : ARRAY[0..1] OF INT; END_TYPE TYPE A2 : A1; END_TYPE TYPE A3 : A2; END_TYPE TYPE SA : STRUCT a : A3; END_STRUCT END_TYPE
@@ -384,7 +384,7 @@ VAR r : ARRAY[0..0] OF DINT; a : STRING(nZ + 1); END_VAR
 END_PROGRAM
 `,
     [
-      "The length of a STRING must be an integer constant whose value is known here: 'NZ' is not a constant",
+      "The length of a STRING must be an integer constant whose value is known here: 'nZ' is not a constant",
     ],
   ],
   [
@@ -406,7 +406,7 @@ VAR r : ARRAY[0..0] OF DINT; p1 : POINTER TO FBI; END_VAR
 p1 := __NEW(FBI(x1 := 1));
 END_PROGRAM
 `,
-    ["'FBI' has no FB_init input 'X1'"],
+    ["'FBI' has no FB_init input 'x1'"],
   ],
   [
     `FUNCTION_BLOCK FBI VAR_OUTPUT q : INT; END_VAR METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; p : INT; END_VAR q := p; END_METHOD END_FUNCTION_BLOCK
@@ -680,14 +680,14 @@ describe("constant expressions in declarations", () => {
 describe("the sign of a negated unsigned integer", () => {
   const source =
     "PROGRAM Main VAR ud : UDINT := 5; l : LINT; END_VAR l := -ud; END_PROGRAM";
-  it("is signed with signed_negation only", () => {
+  it("is a DINT with signed_negation, by value without it", () => {
     const cpp = (options: Parameters<typeof compile>[1]): string => {
       const r = compile(source, options);
       expect(r.errors).toEqual([]);
       return r.cppCode;
     };
     expect(cpp({ features: FEATURES })).toContain("iec_neg<DINT_t>(UD)");
-    expect(cpp({ dialect: "iec-3" })).toContain("L = -UD;");
+    expect(cpp({ dialect: "iec-3" })).toContain("iec_neg<LINT_t>(UD)");
   });
 });
 

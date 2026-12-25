@@ -16,9 +16,11 @@
  */
 
 import { StdFunctionRegistry } from "./std-function-registry.js";
-import { leftChain, walkAST } from "../ast-utils.js";
+import { accessIndices, leftChain, walkAST } from "../ast-utils.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
+  AccessStep,
+  ArrayLiteralExpression,
   ASTNode,
   CompilationUnit,
   Expression,
@@ -29,6 +31,7 @@ import type {
   RefExpression,
   ReferenceKind,
   TypeDeclaration,
+  TypeReference,
   VarBlock,
   VarDeclaration,
   VariableExpression,
@@ -38,20 +41,28 @@ import {
   withoutInheritedMembers,
 } from "../frontend/type-defaults.js";
 import type { CompileError } from "../types.js";
-import type {
-  LibraryTypeEntry,
-  StlibArchive,
+import {
+  type LibraryFunctionEntry,
+  type LibraryTypeEntry,
+  type StlibArchive,
+  YIELDING_FUNCTIONS_LIBRARY,
 } from "../library/library-manifest.js";
 import { constantBound, constantLookupOf } from "../library/constant-lookup.js";
 import {
   type ConstantLookup,
   constantPathType,
   constantPathValue,
+  heldConstant,
 } from "../library/constant-values.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import { listQualifiedName } from "./global-lists.js";
 import { ownFields } from "./struct-extends.js";
-import { ELEMENTARY_TYPES, resolveArrayShape } from "./type-utils.js";
+import {
+  ELEMENTARY_TYPES,
+  getBitAccessWidth,
+  resolveArrayShape,
+  typeName,
+} from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
 
 /** The global variables a field default may name, by upper-case name. */
@@ -64,8 +75,10 @@ interface Globals {
   lists: Set<string>;
   /** A constant's declared elementary type name, upper case, when it has one. */
   types: Map<string, string>;
-  /** Upper-case names of the unit's FUNCTIONs, and of the libraries' that share no standard function's name. */
+  /** Upper-case names of the unit's FUNCTIONs, and of the libraries' but the standard functions. */
   functions: Set<string>;
+  /** Upper-case names of the Table 36 functions a default may call (isTable36Value). */
+  table36: Set<string>;
   /** Upper-case enumeration type names -> their upper-case member names. */
   enumMembers: Map<string, Set<string>>;
   /** Upper-case names an enumeration value has without its type's name. */
@@ -151,6 +164,10 @@ class Folder {
   private readonly evaluating = new Set<string>();
   /** The fields of the STRUCT being folded: a bare name naming one is no global. */
   shadowed: ReadonlySet<string> = new Set();
+  /** Whether a path with members or elements can be read on the field it starts with. */
+  readsField: (expr: VariableExpression) => boolean = () => true;
+  /** The STRUCT being folded, whose fields the paths start at. */
+  struct: TypeReference | undefined;
   /** The names of the field whose default is folded: `K : INT := K` reads the global K. */
   own: ReadonlySet<string> = new Set();
   /** Leave a constant whose value is a structure or an array by its name. */
@@ -392,6 +409,7 @@ class Folder {
         }
         // Named in the STRUCT, it would be the field
         if (
+          !this.globals.fieldsFirst &&
           expr.globalDot === undefined &&
           !this.own.has(expr.name.toUpperCase()) &&
           this.shadowed.has(expr.name.toUpperCase()) &&
@@ -431,7 +449,21 @@ class Folder {
           });
           return expr;
         }
-        const bit = this.bitOfConstant(expr, field);
+        const upper = expr.name.toUpperCase();
+        if (
+          this.struct !== undefined &&
+          this.hides(expr, upper) &&
+          (expr.fieldAccess.length > 0 || accessIndices(expr).length > 0)
+        ) {
+          if (
+            this.globals.constants.has(upper) ||
+            this.globals.libraryConstants.has(upper)
+          ) {
+            this.refuseHiddenConstant(expr, field);
+          }
+          return this.foldPath(expr, this.fieldType(expr.name), field);
+        }
+        const bit = this.bitOfConstant(this.withBitNumber(expr, field), field);
         if (bit !== undefined) return bit;
         if (
           expr.subscripts.length === 0 &&
@@ -565,6 +597,9 @@ class Folder {
         return {
           ...expr,
           elements: expr.elements.map((e) => this.fold(e, field)),
+          ...(expr.fillRest !== undefined
+            ? { fillRest: this.fold(expr.fillRest, field) }
+            : {}),
         };
       case "StructInitializerExpression":
         return {
@@ -606,6 +641,7 @@ class Folder {
     ) {
       return undefined;
     }
+    if (this.refuseBitPast(last, this.constantType(owner), expr)) return expr;
     const value =
       plain === undefined
         ? this.memberOfConstant(owner)
@@ -633,6 +669,213 @@ class Folder {
     };
   }
 
+  /** Report `message` where `at` stands. */
+  private refuseDefault(message: string, at: Expression): void {
+    const { startLine, startCol, file } = at.sourceSpan;
+    this.errors.push({
+      message,
+      line: startLine,
+      column: startCol,
+      severity: "error",
+      ...(file !== undefined ? { file } : {}),
+    });
+  }
+
+  /** The declared type of field `name` of the STRUCT, or of one it extends. */
+  private fieldType(name: string): TypeReference | undefined {
+    return this.unit === undefined || this.struct === undefined
+      ? undefined
+      : this.constantsOf(this.unit).member(this.struct, name)?.type;
+  }
+
+  /** The declared type of global constant `name`. */
+  private constantDeclared(name: string): TypeReference | undefined {
+    return this.unit === undefined
+      ? undefined
+      : this.constantsOf(this.unit).global(name)?.type;
+  }
+
+  /** The type of the constant, or part of one, that `expr` names. */
+  private constantType(expr: VariableExpression): TypeReference | undefined {
+    return this.unit === undefined
+      ? undefined
+      : constantPathType(this.withoutList(expr), this.constantsOf(this.unit));
+  }
+
+  /** The integer type a value of `type` has and its bits; undefined for a value without bits. */
+  private bitsOf(
+    type: TypeReference | undefined,
+  ): { type: string; bits: number } | undefined {
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none"
+    ) {
+      return undefined;
+    }
+    const base = numberTypeOf(this.unit, type.name, this.libraries);
+    const name = base === undefined ? "BOOL" : typeName(base);
+    const bits = name === "BOOL" ? undefined : getBitAccessWidth(name);
+    return bits === undefined ? undefined : { type: name, bits };
+  }
+
+  /** Refuse bit `index` of a value of `type` that has fewer: true when refused. */
+  private refuseBitPast(
+    index: string,
+    type: TypeReference | undefined,
+    at: Expression,
+  ): boolean {
+    const held = /^\d+$/.test(index) ? this.bitsOf(type) : undefined;
+    if (held === undefined || BigInt(index) < BigInt(held.bits)) return false;
+    this.refuseDefault(
+      `Bit index ${index} is out of range for type ${held.type} (0..${held.bits - 1})`,
+      at,
+    );
+    return true;
+  }
+
+  /** The number of the bit that `name` of a value of `type` selects: that of an integer constant. */
+  private bitNumber(
+    name: string,
+    type: TypeReference | undefined,
+    at: VariableExpression,
+    field: string,
+  ): string | undefined {
+    const upper = name.toUpperCase();
+    const declared = this.globals.types.get(upper);
+    if (
+      this.bitsOf(type) === undefined ||
+      declared === undefined ||
+      (this.globals.fieldsFirst && this.shadowed.has(upper)) ||
+      this.bitsOf({ ...type!, name: declared }) === undefined
+    ) {
+      return undefined;
+    }
+    const value = this.constant(upper, at, field);
+    const index = value === undefined ? undefined : integerValue(value);
+    return index === undefined || index < 0n ? undefined : String(index);
+  }
+
+  /** `KV.KB` of two constants with the number of the bit KB. */
+  private withBitNumber(
+    expr: VariableExpression,
+    field: string,
+  ): VariableExpression {
+    const last = expr.fieldAccess[expr.fieldAccess.length - 1];
+    if (
+      last === undefined ||
+      /^\d+$/.test(last) ||
+      expr.accessChain?.some((s) => s.kind !== "field") === true ||
+      !this.globals.constants.has(this.withoutList(expr).name.toUpperCase())
+    ) {
+      return expr;
+    }
+    const owner = { ...expr, fieldAccess: expr.fieldAccess.slice(0, -1) };
+    delete owner.accessChain;
+    const bit = this.bitNumber(last, this.constantType(owner), expr, field);
+    if (bit === undefined) return expr;
+    return { ...owner, fieldAccess: [...owner.fieldAccess, bit] };
+  }
+
+  /**
+   * `n[K].KB` on a field of `type`: the constants in its indices and the one
+   * that selects its bit by their values. Refuses an index past the bounds.
+   */
+  private foldPath(
+    expr: VariableExpression,
+    type: TypeReference | undefined,
+    field: string,
+  ): VariableExpression {
+    if (this.unit === undefined || expr.isDereference) return expr;
+    const lookup = this.constantsOf(this.unit);
+    const written: readonly AccessStep[] = expr.accessChain ?? [
+      ...(expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []),
+      ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+    ];
+    let current = type;
+    let path = expr.name;
+    const steps = written.map((step, i): AccessStep => {
+      if ((current?.referenceKind ?? "none") !== "none") current = undefined;
+      if (step.kind === "field") {
+        const bit =
+          i === written.length - 1
+            ? this.bitNumber(step.name, current, expr, field)
+            : undefined;
+        this.refuseBitPast(bit ?? step.name, current, expr);
+        path += `.${step.name}`;
+        current = current && lookup.member(current, step.name)?.type;
+        return bit === undefined ? step : { ...step, name: bit };
+      }
+      if (step.kind === "dereference") {
+        current = undefined;
+        return step;
+      }
+      const indices = step.indices.map((index) => this.fold(index, field));
+      const shape = current && lookup.array(current);
+      current = undefined;
+      if (shape !== undefined && shape.bounds.length === indices.length) {
+        current = shape.element;
+        indices.forEach((index, at) => {
+          const value = this.literalIndex(index);
+          const [low, high] = shape.bounds[at]!;
+          if (value === undefined || (value >= low && value <= high)) return;
+          this.refuseDefault(
+            `The default of STRUCT field '${field}' reads '${path}' at index ${value}, outside ${low}..${high}`,
+            step.indices[at]!,
+          );
+        });
+      }
+      path += "[...]";
+      return { ...step, indices };
+    });
+    return {
+      ...expr,
+      fieldAccess: steps.flatMap((s) => (s.kind === "field" ? [s.name] : [])),
+      subscripts: expr.subscripts.map((index) => {
+        for (const [i, step] of written.entries()) {
+          const at =
+            step.kind === "subscript" ? step.indices.indexOf(index) : -1;
+          const folded = steps[i]!;
+          if (at >= 0 && folded.kind === "subscript")
+            return folded.indices[at]!;
+        }
+        return index;
+      }),
+      ...(expr.accessChain !== undefined ? { accessChain: steps } : {}),
+    };
+  }
+
+  /** The value of an index of literals; undefined where it names a variable or a function. */
+  private literalIndex(index: Expression): bigint | undefined {
+    let named = false;
+    walkAST(index, (node) => {
+      named ||=
+        node.kind === "VariableExpression" ||
+        node.kind === "FunctionCallExpression";
+    });
+    const value =
+      named || this.unit === undefined
+        ? undefined
+        : constantBound(index, this.unit);
+    return value === undefined ? undefined : BigInt(value);
+  }
+
+  /** Refuse `CP[1]` where the field CP, which has no element, hides a constant CP. */
+  private refuseHiddenConstant(expr: VariableExpression, field: string): void {
+    if (this.readsField(expr)) return;
+    this.errors.push({
+      message: `The default of STRUCT field '${field}' reads a member or element of the field '${expr.name}'; write '.${expr.name}' for the global constant`,
+      line: expr.sourceSpan.startLine,
+      column: expr.sourceSpan.startCol,
+      severity: "error",
+      ...(expr.sourceSpan.file !== undefined
+        ? { file: expr.sourceSpan.file }
+        : {}),
+    });
+  }
+
   /** A source constant read through a member or element: its value, or refused when it has none. */
   private constantAccess(
     name: string,
@@ -642,6 +885,10 @@ class Folder {
     if (!this.globals.constants.has(name)) return expr;
     const value = this.memberOfConstant(expr);
     if (value !== undefined) return value;
+    const refused = this.errors.length;
+    const constant = this.withoutList(expr);
+    this.foldPath(constant, this.constantDeclared(constant.name), field);
+    if (this.errors.length > refused) return expr;
     const path = [expr.name, ...expr.fieldAccess].join(".");
     this.errors.push({
       message: `The default of STRUCT field '${field}' must be a constant expression: '${path}' reads a constant through a member or element, which is not folded`,
@@ -678,6 +925,25 @@ class Folder {
       : this.memberOfConstant({ ...at, name, fieldAccess: [] });
   }
 
+  /** `value`, given to constant `name`, as its declared type holds it. */
+  private heldBy(name: string, value: Expression): Expression {
+    if (this.unit === undefined) return value;
+    const lookup = this.constantsOf(this.unit);
+    const type = lookup.global(name)?.type;
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none"
+    ) {
+      return value;
+    }
+    const base = numberTypeOf(this.unit, type.name, this.libraries);
+    return base === undefined
+      ? value
+      : (heldConstant(value, typeName(base), lookup.stringLength(type)) ??
+          value);
+  }
+
   /** The folded value of global `name`; undefined when it is no constant. */
   private constant(
     name: string,
@@ -689,7 +955,7 @@ class Folder {
       if (entry === null) return this.unsetConstant(name, at);
       if (this.evaluating.has(name)) return undefined;
       this.evaluating.add(name);
-      const folded = this.fold(entry, field);
+      const folded = this.heldBy(name, this.fold(entry, field));
       this.evaluating.delete(name);
       return this.typedConstant(folded, this.globals.types.get(name), at);
     }
@@ -868,6 +1134,18 @@ function fieldIsArray(
 }
 
 /**
+ * Whether `fn` of `library` is a standard function of IEC 61131-3 Table 36
+ * that only gives a value (CONCAT_DATE, DAY_OF_WEEK): as constant as its
+ * arguments. A FUNCTION of its name elsewhere hides it and is no such one.
+ */
+function isTable36Value(library: string, fn: LibraryFunctionEntry): boolean {
+  return (
+    library === YIELDING_FUNCTIONS_LIBRARY &&
+    fn.parameters.every((p) => p.direction === "input")
+  );
+}
+
+/**
  * Fold the global constants in the field defaults of every STRUCT of `unit`.
  * Mutates `unit`. Returns one error per global variable a default names.
  */
@@ -891,9 +1169,20 @@ export function foldStructFieldDefaults(
     functions: new Set([
       ...unit.functions.map((f) => f.name.toUpperCase()),
       ...libraries
-        .flatMap((a) => a.manifest.functions.map((f) => f.name.toUpperCase()))
+        .flatMap((a) =>
+          a.manifest.functions
+            .filter((f) => !isTable36Value(a.manifest.name, f))
+            .map((f) => f.name.toUpperCase()),
+        )
         .filter((name) => !standard.isStandardFunction(name)),
     ]),
+    table36: new Set(
+      libraries.flatMap((a) =>
+        a.manifest.functions
+          .filter((f) => isTable36Value(a.manifest.name, f))
+          .map((f) => f.name.toUpperCase()),
+      ),
+    ),
     enumMembers: new Map<string, Set<string>>(),
     enumValues: new Set<string>(),
     libraryConstants: new Set<string>(),
@@ -970,6 +1259,7 @@ export function foldStructFieldDefaults(
     // A default may name another field of the STRUCT (own or inherited,
     // including a library base): that is no global.
     const fields = new Set<string>();
+    const fieldTypes = new Map<string, FieldType>();
     const seenTypes = new Set<string>();
     let currentName: string | undefined = type.name.toUpperCase();
     while (currentName !== undefined && !seenTypes.has(currentName)) {
@@ -978,7 +1268,10 @@ export function foldStructFieldDefaults(
       if (current !== undefined) {
         if (current.definition.kind === "StructDefinition") {
           for (const f of current.definition.fields) {
-            for (const n of f.names) fields.add(n.toUpperCase());
+            for (const n of f.names) {
+              fields.add(n.toUpperCase());
+              fieldTypes.set(n.toUpperCase(), f.type);
+            }
           }
         }
         currentName = current.extends?.name.toUpperCase();
@@ -989,13 +1282,53 @@ export function foldStructFieldDefaults(
         library !== undefined &&
         (library.kind === "struct" || library.kind === "union")
       ) {
-        for (const f of library.fields ?? []) fields.add(f.name.toUpperCase());
+        for (const f of library.fields ?? []) {
+          fields.add(f.name.toUpperCase());
+          fieldTypes.set(f.name.toUpperCase(), { ...f, name: f.type });
+        }
         currentName = library.extends?.toUpperCase();
         continue;
       }
       currentName = undefined;
     }
     folder.shadowed = fields;
+    folder.struct = {
+      kind: "TypeReference",
+      sourceSpan: type.sourceSpan,
+      isReference: false,
+      referenceKind: "none",
+      name: type.name,
+    };
+    folder.readsField = (expr): boolean => {
+      const type = fieldTypes.get(expr.name.toUpperCase());
+      const member =
+        expr.accessChain !== undefined
+          ? expr.accessChain[0]?.kind === "field"
+          : expr.subscripts.length === 0;
+      if (
+        type === undefined ||
+        expr.isDereference ||
+        (type.referenceKind ?? "none") !== "none" ||
+        (member && /^\d+$/.test(expr.fieldAccess[0] ?? ""))
+      ) {
+        return true;
+      }
+      const name = member ? expr.fieldAccess[0] : undefined;
+      const base = aliasBaseOf(unit, type.name);
+      // A block's members are checked where the default is typed
+      if (
+        ELEMENTARY_TYPES[base] === undefined &&
+        typeNamed(unit, base) === undefined &&
+        !libraryTypes.has(base) &&
+        type.elementTypeName === undefined
+      ) {
+        return true;
+      }
+      return (
+        (!member && /^W?STRING$/.test(base)) ||
+        partType(type, name, unit, libraryTypes) !== undefined
+      );
+    };
     const order = new FieldOrder(type, unit, globals, folder, (name) =>
       libraryTypes.has(name),
     );
@@ -1077,7 +1410,47 @@ export function foldStructFieldDefaults(
     }
     errors.push(...order.settle(constantsOnly));
   }
+  paddingFolds.set(unit, () => foldPadding(unit, typeDefaults, folderFor));
   return errors;
+}
+
+/** For each unit foldStructFieldDefaults ran on, the same for the padding its lists get later. */
+const paddingFolds = new WeakMap<CompilationUnit, () => void>();
+
+/**
+ * Fold the global constants in the element defaults that complete the lists of
+ * a STRUCT's field defaults (completePartialInitializers): the STRUCT stands
+ * before the constants in C++.
+ */
+export function foldStructPadding(unit: CompilationUnit): void {
+  paddingFolds.get(unit)?.();
+  paddingFolds.delete(unit);
+}
+
+function foldPadding(
+  unit: CompilationUnit,
+  typeDefaults: ReadonlySet<Expression>,
+  folderFor: (errors: CompileError[]) => Folder,
+): void {
+  /** A TYPE's default folded; one that needs a global variable stays, and is given later. */
+  const folded = (value: Expression): Expression => {
+    if (!isTypeDefault(value, typeDefaults)) return value;
+    const refused: CompileError[] = [];
+    const result = folderFor(refused).fold(value, "");
+    return refused.length > 0 ? value : result;
+  };
+  for (const type of unit.types) {
+    if (type.definition.kind !== "StructDefinition") continue;
+    for (const { initialValue } of type.definition.fields) {
+      if (initialValue === undefined) continue;
+      walkAST(initialValue, (node) => {
+        if (node.kind !== "ArrayLiteralExpression") return;
+        const list = node as ArrayLiteralExpression;
+        list.elements = list.elements.map(folded);
+        if (list.fillRest !== undefined) list.fillRest = folded(list.fillRest);
+      });
+    }
+  }
 }
 
 /** The fields the defaults of one STRUCT read, and the order their values are needed in. */
@@ -1118,7 +1491,9 @@ class FieldOrder {
     if (definition.kind !== "StructDefinition") return [];
     const errors: CompileError[] = [];
     for (const decl of this.own) {
-      const { reads, addressed } = this.namedIn(decl);
+      // C++ declares the library's functions after the STRUCT
+      if (this.callsTable36(decl.initialValue)) decl.defaultNeedsGlobals = true;
+      const { reads, addressed, addressesGlobal } = this.namedIn(decl);
       const field = `${this.type.name}.${decl.names[0] ?? ""}`.toUpperCase();
       const refuse = (at: ASTNode, message: string): void => {
         const { startLine, startCol, file } = at.sourceSpan;
@@ -1131,6 +1506,17 @@ class FieldOrder {
         });
       };
       const first = reads.find((r) => !r.measured)?.expr;
+      if (addressesGlobal && definition.isUnion !== true) {
+        // The globals are declared after the STRUCT in C++
+        decl.defaultNeedsGlobals = true;
+        if (addressed) {
+          refuse(
+            decl.initialValue!,
+            `takes the address of a field and of a global variable; assign '${field}' in the body instead`,
+          );
+          continue;
+        }
+      }
       if (first === undefined) continue;
       if (constantsOnly) {
         refuse(
@@ -1142,7 +1528,7 @@ class FieldOrder {
       if (definition.isUnion === true) continue;
       const at = this.fields.get((decl.names[0] ?? "").toUpperCase())?.at ?? 0;
       const needed: string[] = [];
-      let later = false;
+      let later = decl.defaultNeedsGlobals === true;
       let circular = false;
       let calling: string | undefined;
       let fromLibrary: string | undefined;
@@ -1189,21 +1575,39 @@ class FieldOrder {
           first,
           `reads a field declared after it and needs the address of a field; declare the fields it reads before it`,
         );
-      } else if (later) {
+      } else if (
+        addressesGlobal &&
+        (calling ?? fromLibrary) !== undefined &&
+        !later
+      ) {
+        refuse(
+          first,
+          `takes the address of a global variable and reads field '${first.name}'; assign '${field}' in the body instead`,
+        );
+      } else if (addressesGlobal && takesAddress) {
+        refuse(
+          first,
+          `takes the address of a global variable and needs that of a field; assign '${field}' in the body instead`,
+        );
+      } else if (later || addressesGlobal) {
         decl.defaultReadsFields = needed;
       }
     }
     return errors;
   }
 
-  /** The fields `decl`'s default names: `measured` in SIZEOF only, `addressed` when ADR or REF takes one. */
+  /** The fields `decl`'s default names: `measured` in SIZEOF only, `addressed` when ADR or REF takes one, `addressesGlobal` when they take another variable. */
   private namedIn(decl: VarDeclaration): {
     reads: Array<{ expr: VariableExpression; measured: boolean }>;
     addressed: boolean;
+    addressesGlobal: boolean;
   } {
     const reads: Array<{ expr: VariableExpression; measured: boolean }> = [];
     let addressed = false;
-    if (decl.initialValue === undefined) return { reads, addressed };
+    let addressesGlobal = false;
+    if (decl.initialValue === undefined) {
+      return { reads, addressed, addressesGlobal };
+    }
     const names = (e: ASTNode): e is VariableExpression =>
       e.kind === "VariableExpression" &&
       (e as VariableExpression).typedLiteral !== true &&
@@ -1216,6 +1620,8 @@ class FieldOrder {
       if (node.kind === "RefExpression") {
         const { operand } = node as RefExpression;
         addressed ||= names(operand);
+        addressesGlobal ||=
+          operand.kind === "VariableExpression" && !names(operand);
         return operand.kind !== "VariableExpression";
       }
       if (node.kind === "FunctionCallExpression") {
@@ -1224,6 +1630,7 @@ class FieldOrder {
         if (operand?.kind !== "VariableExpression") return true;
         if (/^(ADR|BITADR)$/i.test(call.functionName)) {
           addressed ||= names(operand);
+          addressesGlobal ||= !names(operand);
           return false;
         }
         if (/^X?SIZEOF$/i.test(call.functionName)) {
@@ -1234,7 +1641,18 @@ class FieldOrder {
       if (names(node)) reads.push({ expr: node, measured: false });
       return true;
     });
-    return { reads, addressed };
+    return { reads, addressed, addressesGlobal };
+  }
+
+  private callsTable36(value: Expression | undefined): boolean {
+    let calls = false;
+    if (value === undefined) return calls;
+    walkAST(value, (node) => {
+      if (node.kind !== "FunctionCallExpression") return;
+      const name = (node as FunctionCallExpression).functionName.toUpperCase();
+      calls ||= this.globals.table36.has(name);
+    });
+    return calls;
   }
 
   /** Whether making a value for `decl` calls a FUNCTION, in its default or a default of its type's members. */

@@ -319,6 +319,10 @@ async function rebuildLibraryFromCodesys({ libDirName, stlibPath, dependencies }
     );
   }
 
+  for (const warning of importResult.warnings) {
+    console.warn(`[rebuild-libs] ${config.codesysSource}: ${warning}`);
+  }
+
   // Merge constants discovered by the importer (VAR_GLOBAL CONSTANT
   // integer blocks promoted to compile-time values) over any explicit
   // overrides in library.json — explicit wins, since users sometimes

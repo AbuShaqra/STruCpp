@@ -51,7 +51,7 @@ import { walkAST } from "../ast-utils.js";
 import { writtenInitializer } from "../frontend/type-defaults.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { ownFields, shareInheritedDefaults } from "./struct-extends.js";
-import type { SymbolTables } from "./symbol-table.js";
+import type { AnySymbol, SymbolTables } from "./symbol-table.js";
 
 const PREFIX = "__DEF_";
 const VALUE = "__V";
@@ -83,6 +83,9 @@ export interface InstanceDefault {
   pou: string;
   sourceSpan: SourceSpan;
 }
+
+/** A declaration at library or program level that has a default. */
+type TopLevel = Owner | FunctionDeclaration | TypeDeclaration;
 
 type Owner =
   | FunctionBlockDeclaration
@@ -153,8 +156,7 @@ function isSelfContained(expr: Expression): boolean {
       return (
         expr.instance === undefined &&
         expr.libraryFunction === undefined &&
-        (STD_FUNCTIONS.lookup(expr.functionName) !== undefined ||
-          STD_FUNCTIONS.resolveConversion(expr.functionName) !== undefined) &&
+        STD_FUNCTIONS.isStandardFunction(expr.functionName) &&
         expr.arguments.every(
           (a) =>
             a.name === undefined && !a.isOutput && isSelfContained(a.value),
@@ -212,8 +214,7 @@ function callsDeclared(value: Expression): boolean {
       call.instance === undefined &&
       !isInputDefaultFunction(call.functionName) &&
       (call.libraryFunction !== undefined ||
-        (STD_FUNCTIONS.lookup(call.functionName) === undefined &&
-          STD_FUNCTIONS.resolveConversion(call.functionName) === undefined));
+        !STD_FUNCTIONS.isStandardFunction(call.functionName));
   });
   return calls;
 }
@@ -229,6 +230,11 @@ function usedName(use: Use): string {
   return (name.split(".")[0] ?? name).toUpperCase();
 }
 
+/** The library a declaration of a library compile is in, and its name as declared there. */
+export type DeclaringLibrary = (
+  declaration: TopLevel,
+) => { library: string; name: string } | undefined;
+
 class InputDefaults {
   private readonly taken: Set<string>;
   private readonly made: FunctionDeclaration[] = [];
@@ -241,7 +247,7 @@ class InputDefaults {
   constructor(
     private readonly ast: CompilationUnit,
     private readonly tables: SymbolTables | undefined,
-    private readonly library: string | undefined,
+    private readonly libraryOf: DeclaringLibrary | undefined,
   ) {
     this.taken = new Set(ast.functions.map((f) => f.name.toUpperCase()));
   }
@@ -256,7 +262,7 @@ class InputDefaults {
     ]) {
       for (const method of owner.methods) this.lowerPou(method, owner);
     }
-    if (this.library !== undefined) {
+    if (this.libraryOf !== undefined) {
       for (const type of this.ast.types) this.lowerTypeDefault(type);
     }
     for (const type of this.ast.types) this.lowerFieldDefaults(type);
@@ -301,11 +307,8 @@ class InputDefaults {
         value,
         { copies: copies(field.defaultReadsFields ?? []), params: [] },
         type.name,
-        [
-          ...(this.library !== undefined ? [this.library] : []),
-          type.name,
-          field.names[0] ?? "",
-        ],
+        type,
+        [field.names[0] ?? ""],
       );
     }
   }
@@ -367,7 +370,7 @@ class InputDefaults {
         : base && { value: base };
     if (place === undefined) return;
     const written = writtenInitializer(defaultValue);
-    const value = this.withDefaultFunctions(written, place, type.name);
+    const value = this.withDefaultFunctions(written, place, type);
     if (value !== written) type.libraryDefault = value;
   }
 
@@ -378,7 +381,7 @@ class InputDefaults {
   private withDefaultFunctions(
     given: Expression,
     place: ValuePlace,
-    owner: string,
+    owner: TypeDeclaration,
   ): Expression {
     let bound = given;
     if (given.kind === "ArrayLiteralExpression") {
@@ -447,8 +450,9 @@ class InputDefaults {
       },
       bound,
       { copies: [], params: [] },
+      owner.name,
       owner,
-      [this.library ?? "", owner],
+      [],
     );
   }
 
@@ -883,26 +887,31 @@ class InputDefaults {
       value,
       locals,
       owner === undefined ? pou.name : `${owner.name}.${pou.name}`,
-      [
-        ...(this.library !== undefined ? [this.library] : []),
-        ...(owner !== undefined ? [owner.name] : []),
-        pou.name,
-        decl.names[0] ?? "",
-      ],
+      owner ?? (pou as FunctionDeclaration),
+      [...(owner !== undefined ? [pou.name] : []), decl.names[0] ?? ""],
     );
   }
 
-  /** The FUNCTION `__DEF_<parts>` of `value`, of the type of `decl`; returns its call. */
+  /** The FUNCTION `__DEF_` of `value`, of the type of `decl`; returns its call. */
   private hoistValue(
     decl: VarDeclaration,
     value: Expression,
     locals: LoweredDefault,
     /** What a fault in it names. */
     pouName: string,
+    /** The top-level declaration that has the default. */
+    owner: TopLevel,
     parts: readonly string[],
   ): FunctionCallExpression {
-    const span = value.sourceSpan;
-    const name = this.freeName(parts);
+    // A TYPE's default may be of another library's file
+    const span =
+      value.sourceSpan.file === owner.sourceSpan.file
+        ? value.sourceSpan
+        : decl.sourceSpan.file === owner.sourceSpan.file
+          ? decl.sourceSpan
+          : owner.sourceSpan;
+    const name = this.freeName(owner, parts);
+    const library = this.libraryOf?.(owner)?.library;
     const read = (n: string): VariableExpression => ({
       kind: "VariableExpression",
       sourceSpan: span,
@@ -956,6 +965,7 @@ class InputDefaults {
       returnType: structuredClone(decl.type),
       varBlocks: blocks,
       body: [result],
+      ...(library !== undefined ? { libraryOwner: library } : {}),
     });
     this.pous.set(name, pouName);
     return {
@@ -990,12 +1000,7 @@ class InputDefaults {
     owner: FunctionBlockDeclaration | ProgramDeclaration,
   ): FunctionCallExpression {
     const span = value.sourceSpan;
-    const name = this.freeName([
-      ...(this.library !== undefined ? [this.library] : []),
-      owner.name,
-      pou.name,
-      decl.names[0] ?? "",
-    ]);
+    const name = this.freeName(owner, [pou.name, decl.names[0] ?? ""]);
     const read = (n: string): VariableExpression => ({
       kind: "VariableExpression",
       sourceSpan: span,
@@ -1077,21 +1082,42 @@ class InputDefaults {
     };
   }
 
-  /** `__DEF_<parts>`, numbered when a FUNCTION here or in a library has it. */
-  private freeName(parts: readonly string[]): string {
+  /**
+   * `__DEF_<owner>__<parts>`, numbered when a FUNCTION here or in a library has
+   * it; in a library compile `__DEF_<library>__...` with the name declared
+   * there, the same alone and in a group.
+   */
+  private freeName(owner: TopLevel, parts: readonly string[]): string {
+    const declared = this.libraryOf?.(owner);
     const base =
-      PREFIX + parts.map((p) => p.toUpperCase().replace(/\W/g, "_")).join("__");
+      PREFIX +
+      [
+        ...(declared === undefined
+          ? [owner.name]
+          : [declared.library, declared.name]),
+        ...parts,
+      ]
+        .map((p) => p.toUpperCase().replace(/\W/g, "_"))
+        .join("__");
     let name = base;
-    for (let n = 2; this.isTaken(name); n++) name = `${base}__${n}`;
+    for (let n = 2; this.isTaken(name, declared?.library); n++) {
+      name = `${base}__${n}`;
+    }
     this.taken.add(name);
     return name;
   }
 
-  private isTaken(name: string): boolean {
+  /** Whether a FUNCTION has `name`, one of an earlier archive of `library` aside. */
+  private isTaken(name: string, library: string | undefined): boolean {
+    if (this.taken.has(name)) return true;
+    const isOther = (symbol: AnySymbol | undefined): boolean =>
+      symbol !== undefined &&
+      (library === undefined ||
+        symbol.kind !== "function" ||
+        symbol.libraryName?.toUpperCase() !== library.toUpperCase());
     return (
-      this.taken.has(name) ||
-      this.tables?.globalScope.lookup(name) !== undefined ||
-      (this.tables?.libraryFunctionsNamed(name).length ?? 0) > 0
+      isOther(this.tables?.globalScope.lookup(name)) ||
+      (this.tables?.libraryFunctionsNamed(name) ?? []).some(isOther)
     );
   }
 
@@ -1137,19 +1163,20 @@ function varBlock(
 
 /**
  * Lower the input defaults of `ast`'s FUNCTIONs and METHODs (see the file
- * header). `library` is the name of the library being compiled, if one is.
+ * header). `libraryOf` gives the library of each declaration when libraries
+ * are being compiled.
  * Returns each FUNCTION made with the POU a fault in it is reported in, and
  * the inputs left as they are.
  */
 export function lowerInputDefaults(
   ast: CompilationUnit,
   tables: SymbolTables | undefined,
-  library?: string,
+  libraryOf?: DeclaringLibrary,
 ): {
   pous: ReadonlyMap<string, string>;
   left: readonly InstanceDefault[];
 } {
-  const lowering = new InputDefaults(ast, tables, library);
+  const lowering = new InputDefaults(ast, tables, libraryOf);
   lowering.run();
   return { pous: lowering.pous, left: lowering.left };
 }

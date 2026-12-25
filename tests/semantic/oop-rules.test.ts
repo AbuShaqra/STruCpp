@@ -526,7 +526,12 @@ ${main(
   "z : FB; n0 : NONE; t : TON; r : INT; s : S1; k : ARRAY[0..1] OF BASE; h : HOLDER; p : REF_TO BASE;",
   body.replace(/^THIS.*/, ""),
 )}`;
-  const withTimers: Options = { ...options, libraries: TIMERS };
+  // The TwinCAT set refuses them all: no-positional-block-arguments.test.ts
+  const withTimers: Options = {
+    ...options,
+    libraries: TIMERS,
+    features: ["-no_positional_block_arguments"],
+  };
   const refusal = (name: string, takes: number, got: number): string =>
     `FUNCTION_BLOCK '${name}' takes ${takes} argument${takes === 1 ? "" : "s"}, got ${got}`;
 

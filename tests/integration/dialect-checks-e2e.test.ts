@@ -187,7 +187,7 @@ f(up := FALSE, dn := FALSE); f(up := FALSE, dn := FALSE);
 r := f.nu * 10 + f.nd;`,
 )}`,
     expected: "33",
-    options: [iec(), DEFAULT, TC],
+    options: [DEFAULT, TC],
   },
   {
     name: "an R_EDGE input read in an IL body",

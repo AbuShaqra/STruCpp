@@ -113,9 +113,11 @@ END_FUNCTION_BLOCK
 describe("library defaults and FINAL in the checker", () => {
   it("warns when a default cannot be stored in the library", () => {
     const { archive, warnings } = library(
-      `VAR_GLOBAL CONSTANT K : STRING(3) := 'a$$bcdef'; L : STRING(3) := 'abcdef'; END_VAR
+      `VAR_GLOBAL CONSTANT K : STRING(3) := Name(); M : STRING(3) := 'a$$bcdef'; L : STRING(3) := 'abcdef'; END_VAR
+FUNCTION Name : STRING Name := 'abcdef'; END_FUNCTION
 TYPE TS : STRING(9) := K; END_TYPE
 TYPE TL : STRING(9) := L; END_TYPE
+TYPE TM : STRING(9) := M; END_TYPE
 TYPE TI : INT := 3; END_TYPE
 `,
     );
@@ -123,7 +125,7 @@ TYPE TI : INT := 3; END_TYPE
       warnings.filter((w) => w.includes("cannot be stored in the library")),
     ).toEqual([expect.stringContaining("The default of TYPE 'TS'")]);
     const defaults = archive.manifest.types.map((t) => t.defaultValue);
-    expect(defaults).toEqual([undefined, "'abc'", "3"]);
+    expect(defaults).toEqual([undefined, "'abc'", "'a$24b'", "3"]);
   });
 
   it("refuses to declare a FINAL method again or extend a FINAL block", () => {

@@ -42,7 +42,7 @@ describe("function call named arguments", () => {
     it(`refuses an unknown name on a user function (${label})`, () => {
       expect(
         errors("x := F_ADD(a := 1, io := y, nope := 2);", options),
-      ).toEqual(["Function 'F_ADD' has no parameter named 'NOPE'"]);
+      ).toEqual(["Function 'F_ADD' has no parameter named 'nope'"]);
     });
   }
 
@@ -54,13 +54,13 @@ describe("function call named arguments", () => {
 
   it("refuses an unknown name on a statement call", () => {
     expect(errors("F_ADD(a := 1, io := y, zz := 2, o => x);")).toEqual([
-      "Function 'F_ADD' has no parameter named 'ZZ'",
+      "Function 'F_ADD' has no parameter named 'zz'",
     ]);
   });
 
   it("refuses an unknown output name", () => {
     expect(errors("x := F_ADD(a := 1, io := y, q => x);")).toEqual([
-      "Function 'F_ADD' has no parameter named 'Q'",
+      "Function 'F_ADD' has no parameter named 'q'",
     ]);
   });
 
@@ -133,7 +133,7 @@ END_PROGRAM
   it("refuses a name that is no method or action", () => {
     expect(
       compile(PRG("x := PRG_A.nope();"), ext).errors.map((e) => e.message),
-    ).toEqual(["PROGRAM PRG_A has no method or action 'NOPE'"]);
+    ).toEqual(["PROGRAM PRG_A has no method or action 'nope'"]);
   });
 
   it("refuses it in a method of the program", () => {
@@ -145,7 +145,7 @@ END_METHOD
 END_PROGRAM
 `;
     expect(compile(src, ext).errors.map((e) => e.message)).toEqual([
-      "PROGRAM PRG_A has no method or action 'GONE'",
+      "PROGRAM PRG_A has no method or action 'Gone'",
     ]);
   });
 
@@ -160,7 +160,7 @@ PRG_A.nope();
 END_PROGRAM
 `;
       expect(compile(src, options).errors.map((e) => e.message)).toEqual([
-        "PROGRAM PRG_A has no method or action 'NOPE'",
+        "PROGRAM PRG_A has no method or action 'nope'",
       ]);
     });
   }

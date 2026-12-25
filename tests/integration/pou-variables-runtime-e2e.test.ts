@@ -199,7 +199,8 @@ int main() {
 }
 `,
       });
-      expect(stdout).toBe("6 1 1 1 2 11 12 2");
+      // The 7th value: SUPER^() is a call of the base, which sets its VAR_TEMP back
+      expect(stdout).toBe("6 1 1 1 2 11 2 2");
     });
 
     it(`rebuilds a VAR_TEMP FB instance in place; orders a later VAR_INST type first (${label})`, () => {

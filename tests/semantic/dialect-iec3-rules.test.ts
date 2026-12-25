@@ -593,12 +593,12 @@ END_TEST
         `2:5: ${doubled("s__v")}`,
         `6:5: ${trailing("n_")}`,
         `6:49: ${trailing("A_")}`,
+        "9:20: The FOR loop alters its control variable 'i' (IEC 61131-3 7.3.3.4.2)",
       ],
       warnings: [
         "3:9: Octal literal '8#7' is deprecated in IEC 61131-3 Ed. 3; write it in decimal or 16#7",
         "7:6: Real literal '1E2' has no decimal point, which IEC 61131-3 Ed. 3 requires before the exponent; write 1.0E2",
         "8:6: TRUNC with no result type is deprecated in IEC 61131-3 Ed. 3; write the typed form TRUNC_<type>, such as TRUNC_DINT",
-        "9:20: IEC 61131-3 Ed. 3 does not allow the FOR control variable 'i' to be changed in the loop body; use a WHILE or REPEAT loop to step it yourself",
       ],
     });
   });

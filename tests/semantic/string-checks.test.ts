@@ -6,22 +6,13 @@
  * bases, members of a FUNCTION's own result and names of runtime helpers.
  */
 import { describe, it, expect } from "vitest";
-import * as fs from "fs";
 import { compile } from "../../src/index.js";
-
-const TWINCAT = (
-  JSON.parse(
-    fs.readFileSync(
-      new URL("../../dialects/twincat3.json", import.meta.url),
-      "utf-8",
-    ),
-  ) as { features: string[] }
-).features.map((f) => `+${f}`);
+import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
 
 const SETS = [
   ["the default set", {}],
   ["iec-3", { dialect: "iec-3" }],
-  ["the TwinCAT set", { dialect: "iec-3", features: TWINCAT }],
+  ["the TwinCAT set", TWINCAT_PROFILE],
 ] as const;
 
 const program = (vars: string, body: string, decls = ""): string =>

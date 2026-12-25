@@ -60,8 +60,9 @@ END_METHOD
 o := Reset * 10 + THIS^.Reset;
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_C EXTENDS FB_B
-METHOD PUBLIC Reset : BOOL
-Reset := TRUE;
+METHOD PUBLIC Reset : DINT
+VAR_INPUT k : INT; END_VAR
+Reset := k;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main
@@ -257,7 +258,7 @@ int main() {
 VAR e : (aa, bb); q : INT(0..4); i : INT; END_VAR
 i := Reset.Go();
 END_METHOD`,
-    );
+    ).replace(/METHOD PUBLIC Reset : DINT[\s\S]*?END_METHOD/, "");
     const itf = `INTERFACE I_G
 METHOD Go : INT
 END_METHOD
@@ -272,7 +273,7 @@ END_INTERFACE
     const source = DERIVED.replace(
       /METHOD PUBLIC Reset : DINT[\s\S]*?END_METHOD/,
       "ACTION Reset: o := Reset; END_ACTION",
-    ).replace(/METHOD PUBLIC Reset : BOOL[\s\S]*?END_METHOD/, "");
+    ).replace(/METHOD PUBLIC Reset : DINT[\s\S]*?END_METHOD/, "");
     expect(run(BASE + source, TWINCAT, "action")).toBe("7 77 4 4 33");
     expect(
       errorsOf(BASE + source.replace("i := c;", "i := c; b.Reset();"), TWINCAT),
@@ -307,5 +308,124 @@ END_INTERFACE
     expect(
       errorsOf(MAIN.replace("i := c;", "i := c; r[1] := c.Reset();"), options),
     ).toEqual(["Function block 'FB_C' has no method 'Reset'"]);
+  });
+});
+
+describe("a hidden METHOD an INTERFACE names", () => {
+  const PRELUDE = `INTERFACE I_K
+METHOD Rst : INT VAR_INPUT k : INT; END_VAR END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FA
+VAR n : INT := 7; END_VAR
+PROPERTY PUBLIC Rst : INT GET Rst := n; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+`;
+  const block = (head: string, add: number, method = "PUBLIC Rst : INT") =>
+    `FUNCTION_BLOCK ${head}
+METHOD ${method} VAR_INPUT k : INT; END_VAR Rst := k + ${add}; END_METHOD
+END_FUNCTION_BLOCK
+`;
+  const DIRECT = block("FB1 EXTENDS FA IMPLEMENTS I_K", 100);
+  const main = (type: string, body = "") =>
+    `PROGRAM Main VAR i : I_K; v : ${type}; r : ARRAY[1..5] OF INT; END_VAR
+i := v; r[1] := i.Rst(1); r[2] := v.Rst; ${body}
+END_PROGRAM
+`;
+
+  it("is warned of, stays refused on the block, and needs the feature", () => {
+    const on = compileWith(PRELUDE + DIRECT + main("FB1"), TWINCAT);
+    expect(on.errors).toEqual([]);
+    expect(on.warnings.map((w) => w.message)).toEqual([
+      "METHOD 'Rst' of FUNCTION_BLOCK 'FB1' has the name of PROPERTY 'Rst' it inherits from 'FA', which hides it, so only a call through an INTERFACE reaches it; rename one of them",
+    ]);
+    expect(
+      errorsOf(PRELUDE + DIRECT + main("FB1", "r[3] := v.Rst(1);"), TWINCAT),
+    ).toEqual(["Function block 'FB1' has no method 'Rst'"]);
+    for (const options of [WITHOUT, { dialect: "iec-3" as const }, {}]) {
+      expect(errorsOf(PRELUDE + DIRECT + main("FB1"), options)).toContainEqual(
+        expect.stringContaining("has the name of PROPERTY 'Rst'"),
+      );
+    }
+  });
+
+  // As TwinCAT refuses them: C0321, C0089, C0087 and C0094
+  it.each([
+    [
+      "PRIVATE",
+      block("FX EXTENDS FA IMPLEMENTS I_K", 1, "PRIVATE Rst : INT"),
+      /'Rst'.* is PRIVATE.*PUBLIC/,
+    ],
+    [
+      "of another result",
+      block("FX EXTENDS FA IMPLEMENTS I_K", 1, "PUBLIC Rst : DINT"),
+      /'Rst'.* returns DINT, the interface INT/,
+    ],
+    [
+      "not there",
+      "FUNCTION_BLOCK FX EXTENDS FA IMPLEMENTS I_K END_FUNCTION_BLOCK\n",
+      /does not provide method 'Rst'/,
+    ],
+    [
+      "declared again with another result",
+      DIRECT + block("FX EXTENDS FB1", 1, "PUBLIC Rst : DINT"),
+      /'Rst' in 'FX' has different signature/,
+    ],
+  ])("is refused when %s", (_name, blocks, message) => {
+    const errors = errorsOf(PRELUDE + blocks + main("FX"), TWINCAT);
+    expect(errors).toEqual([expect.stringMatching(message)]);
+  });
+
+  describe.skipIf(!hasGpp)("run", () => {
+    let tempDir: string;
+    beforeAll(() => {
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-mup-itf-"));
+    });
+    afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+    const run = (
+      source: string,
+      testName: string,
+      options: Partial<CompileOptions> = TWINCAT,
+    ): string => {
+      const result = compileWith(source, options);
+      expect(result.errors.map((e) => e.message)).toEqual([]);
+      return compileAndRunStandalone({
+        tempDir,
+        pchPath: createPCH(tempDir),
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName,
+        mainCode:
+          "#include <iostream>\nint main() { strucpp::Program_MAIN p; p.run(); for (int i = 1; i <= 5; i++) std::cout << p.R[i].get() << ' '; }\n",
+      }).trim();
+    };
+    const MORE =
+      DIRECT +
+      block("FN EXTENDS FA", 200) +
+      "FUNCTION_BLOCK FD EXTENDS FN IMPLEMENTS I_K END_FUNCTION_BLOCK\n" +
+      block("FE EXTENDS FB1", 300);
+    const USE = main(
+      "FB1",
+      "i := d; r[3] := i.Rst(1); i := e; r[4] := i.Rst(1); r[5] := e.Rst;",
+    ).replace("v : FB1;", "v : FB1; d : FD; e : FE;");
+
+    it("is called through the INTERFACE, inherited and declared again too", () => {
+      expect(run(PRELUDE + MORE + USE, "sources")).toBe("101 7 201 301 7");
+    });
+
+    it("is so in a library, and in a block derived from a library's", () => {
+      const lib = (source: string) => {
+        const r = compileStlib([{ source, fileName: "lib.st" }], {
+          name: "klib",
+          version: "1.0.0",
+          namespace: "klib",
+          ...TWINCAT,
+        });
+        expect(r.errors.map((e) => e.message)).toEqual([]);
+        expect(JSON.stringify(r.archive.manifest)).not.toMatch(/HIDDEN_IN/i);
+        return { ...TWINCAT, libraries: [r.archive] };
+      };
+      expect(run(USE, "library", lib(PRELUDE + MORE))).toBe("101 7 201 301 7");
+      expect(run(MORE + USE, "base", lib(PRELUDE))).toBe("101 7 201 301 7");
+    });
   });
 });

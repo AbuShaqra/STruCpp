@@ -127,6 +127,7 @@ function parseError(input: IToken[]): IToken | "nested" | undefined {
   parser.input = input;
   parser.repeatedSemicolons = false;
   parser.caseElseAnywhere = false;
+  parser.forAnyVariable = false;
   parser.labelsAfterElse.clear();
   parser.refusals = [];
   try {

@@ -8,6 +8,7 @@
  */
 
 import { CODE_KEYS } from "../semantic/call-reads.js";
+import { edgeInputsOf } from "../semantic/lower-edge-inputs.js";
 import { typeSizeOptions } from "../semantic/type-sizes.js";
 import { typeNamed, declarationNamed } from "../frontend/declaration-index.js";
 import { writtenInitializer } from "../frontend/type-defaults.js";
@@ -49,6 +50,8 @@ import { addReexports } from "./library-merged-declarations.js";
 import { compileLibraryGroup } from "./library-group-compiler.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
 import { type ConstantLookup, withConstantValues } from "./constant-values.js";
+import { givenEnOf } from "../semantic/standard-parameter-names.js";
+import { archivedFunctionName } from "../semantic/bit-conversions.js";
 import { isElementaryType } from "../semantic/type-registry.js";
 import {
   globalDeclaration,
@@ -79,13 +82,15 @@ import {
 } from "../backend/pou-naming.js";
 import type { MemberManglingContext } from "../backend/member-mangling.js";
 import { methodRenamingOf } from "../semantic/method-mangling.js";
-import { dedupeStlibArchives } from "./library-base.js";
+import { dependenciesOf } from "./own-library-references.js";
+import { usesOf } from "./used-declarations.js";
 import { recordedCppRenames } from "./clash-renames.js";
 import {
   mangledMemberName,
   collisionsIn,
   memberFunctionNamesByFB,
   typeShadowingMemberNames,
+  declaredTypeNamesOf,
   userDefinedTypeNames,
   methodVariablesOf,
 } from "../backend/member-mangling.js";
@@ -188,8 +193,7 @@ function serializeInitialValue(
         takesAddress(expr) ||
         expr.arguments.some((a) => a.name !== undefined || a.isOutput) ||
         (!isInputDefaultFunction(expr.functionName) &&
-          STD_FUNCTIONS.lookup(expr.functionName) === undefined &&
-          STD_FUNCTIONS.resolveConversion(expr.functionName) === undefined)
+          !STD_FUNCTIONS.isStandardFunction(expr.functionName))
       ) {
         return undefined;
       }
@@ -198,7 +202,7 @@ function serializeInitialValue(
       );
       return args.some((a) => a === undefined)
         ? undefined
-        : `${expr.functionName}(${args.join(", ")})`;
+        : `${archivedFunctionName(expr)}(${args.join(", ")})`;
     }
     default:
       return undefined;
@@ -378,8 +382,7 @@ function foldLiteralValue(
         expr.instance !== undefined ||
         takesAddress(expr) ||
         expr.arguments.some((a) => a.name !== undefined || a.isOutput) ||
-        (STD_FUNCTIONS.lookup(expr.functionName) === undefined &&
-          STD_FUNCTIONS.resolveConversion(expr.functionName) === undefined)
+        !STD_FUNCTIONS.isStandardFunction(expr.functionName)
       ) {
         return undefined;
       }
@@ -630,6 +633,22 @@ function writtenStringLengths(typeRef: TypeReference): {
   };
 }
 
+/** The upper-case name and C++ name of each TYPE, FUNCTION_BLOCK and INTERFACE of `dependencies`. */
+function dependencyTypeNames(
+  dependencies: readonly StlibArchive[],
+): Set<string> {
+  return new Set(
+    dependencies.flatMap(({ manifest: m }) =>
+      [...m.types, ...m.functionBlocks, ...(m.interfaces ?? [])].flatMap(
+        ({ name, cppName = name }) => [
+          name.toUpperCase(),
+          cppName.toUpperCase(),
+        ],
+      ),
+    ),
+  );
+}
+
 /** The TYPEs a library declares: the __SYSTEM types (any-inputs.ts) are the runtime's. */
 function libraryOwnTypes(ast: CompilationUnit): TypeDeclaration[] {
   return ast.types.filter((t) => t.systemType !== true);
@@ -641,7 +660,8 @@ function archiveFormatVersion(
   chunks: LibraryChunk[],
   dependencies: readonly StlibArchive[],
 ): StlibArchive["formatVersion"] {
-  if (recordedCppRenames([{ chunks }], dependencies).size > 0) return 5;
+  if (recordedCppRenames([{ chunks, manifest }], dependencies).size > 0)
+    return 5;
   if (manifest.types.some((t) => t.fields?.some((f) => f.bit === true))) {
     return 4;
   }
@@ -1239,6 +1259,14 @@ function serializeTemps(fb: FunctionBlockDeclaration): {
   return temps.length > 0 ? { temps } : {};
 }
 
+/** The inputs of `fb` declared R_EDGE or F_EDGE, when any. */
+function serializeEdgeInputs(
+  fb: FunctionBlockDeclaration,
+): Pick<LibraryFBEntry, "edgeInputs"> {
+  const edges = edgeInputsOf(fb);
+  return edges.size > 0 ? { edgeInputs: Object.fromEntries(edges) } : {};
+}
+
 /** What an interface result may refer to, when anything. */
 function resultReferences(type: TypeReference): { resultRefersTo?: string[] } {
   const names = type.resultRefersTo ?? [];
@@ -1251,9 +1279,10 @@ function serializeMethodVariables(fb: FunctionBlockDeclaration): {
 } {
   const methodVariables = methodVariablesOf(fb)
     .filter(({ block }) => !block.isNonRetain)
-    .map(({ key, cppName, decl }) => ({
+    .map(({ key, cppName, decl, block }) => ({
       ...serializeVarType(key, decl.type),
       cppName,
+      ...(block.isConstant ? { readOnly: true as const } : {}),
     }));
   return methodVariables.length > 0 ? { methodVariables } : {};
 }
@@ -1562,18 +1591,25 @@ function buildLibraryManifest(
   // Mangling inputs, computed once against this compilation unit. Members are
   // named as emitted, against the C++ names of renamed types.
   const userTypes = userDefinedTypeNames(ast);
-  const shadowingNames = typeShadowingMemberNames(input.emittedAst);
+  const shadowingNames = typeShadowingMemberNames(
+    input.emittedAst,
+    input.identity.name,
+  );
+  const declaredTypeName = declaredTypeNamesOf(input.emittedAst);
   const memberFunctions = memberFunctionNamesByFB(input.emittedAst);
+  const libraryTypes = dependencyTypeNames(input.dependencies);
   const cppTypeName = (n: string): string =>
     input.renamed.get(n.toUpperCase()) ?? n;
+  const isUserDefinedType = (n: string): boolean =>
+    userTypes.has(n.toUpperCase()) || libraryTypes.has(n.toUpperCase());
   const manglingCtx = (
     fb: FunctionBlockDeclaration,
   ): MemberManglingContext => ({
-    isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
+    isUserDefinedType,
     memberFunctions: memberFunctions.get(cppTypeName(fb.name).toUpperCase()),
     shadowingNames,
     collisions: collisionsIn(input.emittedAst, fb.name),
-    ...(input.renamed.size > 0 ? { cppTypeName } : {}),
+    declaredTypeName,
   });
 
   const declaredParameterName = (name: string): string =>
@@ -1612,6 +1648,7 @@ function buildLibraryManifest(
   // Leaves another library's constant by its name, where its value has no text
   const ownLookup = constantLookupOf(ast, input, ownPath);
   const listVariableNames = plainListVariableNames(ast);
+  const givenEn = givenEnOf(input.emittedAst);
   const manifest: LibraryManifest = {
     name: input.identity.name,
     version: input.identity.version,
@@ -1674,9 +1711,12 @@ function buildLibraryManifest(
                   ...(fb.varBlocks.some((b) => b.blockType === "VAR_IN_OUT")
                     ? { inoutByReference: true as const }
                     : {}),
-                  // Not the methods that hold an accessor's body: they are not callable.
+                  // Not those that hold an accessor's body or an inherited PROPERTY hides: they are not callable.
                   methods: fb.methods
-                    .filter((m) => m.fromAccessor !== true)
+                    .filter(
+                      (m) =>
+                        m.fromAccessor !== true && m.hiddenName === undefined,
+                    )
                     .map((m) => ({
                       ...serializeMethod(
                         m,
@@ -1692,7 +1732,11 @@ function buildLibraryManifest(
                   // interface arrays above are. A RETAINed instance retains these
                   // too; without them a retained TON keeps Q and ET and loses the
                   // state that makes them mean anything.
-                  properties: fb.properties.map(serializeProperty),
+                  properties: fb.properties.map((p) => ({
+                    ...serializeProperty(p),
+                    ...accessorEffects(input.result.pouEffects, fb.name, p),
+                  })),
+                  ...serializeEdgeInputs(fb),
                   ...serializeTemps(fb),
                   ...serializeMethodVariables(fb),
                   ...fbInitFields(input.result.fbInitBlocks, fb.name),
@@ -1765,10 +1809,10 @@ function buildLibraryManifest(
                 if (decl.type.bit === true) field.bit = true;
                 // Renamed as its STRUCT declares it (a member named like a type)
                 const cppName = mangledMemberName(name, decl.type.name, {
-                  isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
+                  isUserDefinedType,
                   shadowingNames,
                   collisions: collisionsIn(input.emittedAst, t.name),
-                  ...(input.renamed.size > 0 ? { cppTypeName } : {}),
+                  declaredTypeName,
                 });
                 if (cppName !== name) field.cppName = cppName;
                 return field;
@@ -2165,6 +2209,7 @@ function buildLibraryManifest(
           });
         }),
     ),
+    ...(givenEn.length > 0 ? { givenEn } : {}),
     headers: [headerFileName],
     isBuiltin: false,
     sourceFiles: input.sources.map((s) => s.fileName),
@@ -2319,6 +2364,11 @@ function buildFBEntry(
   return {
     name: fb.name,
     inputs: varsOfBlock("VAR_INPUT"),
+    initialInputs: fb.varBlocks
+      .filter((b) => b.blockType === "VAR_INPUT")
+      .flatMap((b) => b.declarations)
+      .filter((d) => d.initialValue !== undefined)
+      .flatMap((d) => d.names.map((n) => declaredName?.(n) ?? n)),
     outputs: varsOfBlock("VAR_OUTPUT"),
     inouts: varsOfBlock("VAR_IN_OUT"),
     ...(inoutPositions !== undefined ? { inoutPositions } : {}),
@@ -2550,7 +2600,10 @@ export function compileLibrary(
       ],
     };
   }
-  const dependencies = dedupeStlibArchives(options.dependencies ?? []);
+  const dependencies = dependenciesOf(
+    [options.name],
+    options.dependencies ?? [],
+  );
 
   // Native (C/C++, Python) sources are transported, not compiled: their ST
   // header yields a manifest entry and their body rides in `sources`. Only
@@ -2755,12 +2808,18 @@ export function compileLibrary(
     };
   }
 
+  const uses = usesOf(
+    { formatVersion: 1, manifest: builtManifest, chunks, dependencies: [] },
+    usedLibraries,
+    emitted.constantReads?.get(options.name.toUpperCase()),
+  );
   return {
     success: true,
     manifest: builtManifest,
     headerCode: cleanHeader,
     cppCode: cleanCpp,
     chunks,
+    ...(uses.length > 0 ? { uses } : {}),
     errors: [],
     warnings,
   };
@@ -2822,7 +2881,7 @@ function runtimeCollidingNames(
   return names;
 }
 
-/** A compile diagnostic as a library diagnostic: message and location. */
+/** A compile diagnostic as a library diagnostic: message, hint and location. */
 function toLibraryError(e: CompileError): LibraryCompileError {
   const entry: LibraryCompileError = {
     message: e.message,
@@ -2831,6 +2890,7 @@ function toLibraryError(e: CompileError): LibraryCompileError {
   };
   if (e.file !== undefined) entry.file = e.file;
   if (e.library !== undefined) entry.library = e.library;
+  if (e.suggestion !== undefined) entry.suggestion = e.suggestion;
   return entry;
 }
 
@@ -2888,6 +2948,25 @@ function recordedEffects(
       ...(e.writes ? { writes: true as const } : {}),
       ...(e.instance ? { instance: true as const } : {}),
     },
+  };
+}
+
+/** The effects of the accessors of PROPERTY `prop` of block `fb`, for its manifest entry. */
+function accessorEffects(
+  effects: CompileResult["pouEffects"],
+  fb: string,
+  prop: PropertyDeclaration,
+): Pick<LibraryPropertyEntry, "getEffects" | "setEffects"> {
+  const key = `${fb.toUpperCase()}.${prop.name.toUpperCase()}`;
+  const get = recordedEffects(effects, `${key}#GET`).effects;
+  const set = recordedEffects(effects, `${key}#SET`).effects;
+  return {
+    ...(prop.getter !== undefined && get !== undefined
+      ? { getEffects: get }
+      : {}),
+    ...(prop.setter !== undefined && set !== undefined
+      ? { setEffects: set }
+      : {}),
   };
 }
 
@@ -2950,19 +3029,24 @@ export function compileStlib(
   // strip that used to operate on the library-wide blob is no longer
   // needed: a chunk only emits its own declaration text, never a
   // dependency's, by construction.
+  const dependencies = dependenciesOf(
+    [options.name],
+    options.dependencies ?? [],
+  );
   const archive: StlibCompileResult["archive"] = {
     formatVersion: archiveFormatVersion(
       manifest,
       libResult.chunks ?? [],
-      dedupeStlibArchives(options.dependencies ?? []),
+      dependencies,
     ),
     manifest,
     chunks: libResult.chunks ?? [],
-    dependencies: dedupeStlibArchives(options.dependencies ?? []).map((d) => ({
+    dependencies: dependencies.map((d) => ({
       name: d.manifest.name,
       version: d.manifest.version,
     })),
   };
+  if (libResult.uses !== undefined) archive.uses = libResult.uses;
   // `noSource` is closed-source distribution: drop the ST, whose symbols are
   // already compiled into `chunks` and usable without it.
   //
@@ -3075,6 +3159,17 @@ function deriveGroupDependencies(
   });
 }
 
+/** The archives a compile of the group of `sources` may use. */
+function groupDependencies(
+  sources: readonly LibraryGroupSourceFile[],
+  options: CompileLibrariesOptions,
+): StlibArchive[] {
+  return dependenciesOf(
+    [...new Set(sources.map((s) => s.library))],
+    options.dependencies ?? [],
+  );
+}
+
 /**
  * Parse and analyse a library group as {@link compileLibraries} does, without
  * generating C++ or building archives.
@@ -3086,6 +3181,9 @@ export function checkLibraries(
 ): Omit<CompileLibrariesResult, "archives"> {
   const { success, errors, warnings } = compileLibraryGroup(manifest, sources, {
     ...options,
+    ...(options.dependencies !== undefined
+      ? { dependencies: groupDependencies(sources, options) }
+      : {}),
     analyzeOnly: true,
   });
   return { success, errors, warnings };
@@ -3099,9 +3197,10 @@ export function checkLibraries(
 export function compileLibraries(
   manifest: unknown,
   sources: readonly LibraryGroupSourceFile[],
-  options: CompileLibrariesOptions = {},
+  given: CompileLibrariesOptions = {},
 ): CompileLibrariesResult {
-  const dependencies = dedupeStlibArchives(options.dependencies ?? []);
+  const dependencies = groupDependencies(sources, given);
+  const options = given.dependencies ? { ...given, dependencies } : given;
   const initial = compileLibraryGroup(manifest, sources, options);
   const initialWarnings = initial.warnings;
   if (initial.manifest === undefined || !initial.success) {
@@ -3320,6 +3419,14 @@ export function compileLibraries(
         archive.dependencies.push(version);
       }
     }
+  }
+  for (const archive of archives) {
+    const uses = usesOf(
+      archive,
+      [...archives, ...usedLibraries],
+      emittedResult.constantReads?.get(archive.manifest.name.toUpperCase()),
+    );
+    if (uses.length > 0) archive.uses = uses;
   }
   if (
     manifestErrors.length > 0 ||

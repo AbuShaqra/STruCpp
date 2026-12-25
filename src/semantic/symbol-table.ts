@@ -86,6 +86,8 @@ export interface VariableSymbol extends BaseSymbol {
   isRetain: boolean;
   /** A library block's member of a `NON_RETAIN` section. */
   isNonRetain?: true;
+  /** A library block's member of a `CONSTANT` section. */
+  isReadOnly?: true;
   /** A library block's `VAR_STAT` member. */
   isStatic?: true;
   address?: string | undefined;
@@ -129,6 +131,8 @@ export interface ConstantSymbol extends BaseSymbol {
   /** A `VAR_EXTERNAL CONSTANT`: the global constant it names has the value. */
   isExternal?: true;
   value?: unknown;
+  /** A global constant given beside the sources (`-D`, `globalConstants`, a library's). */
+  supplied?: true;
   /** Set on a global reached through a list-qualified name (`name` is then `LIST.NAME`). */
   globalList?: string;
 }
@@ -159,6 +163,20 @@ export interface FunctionSymbol extends BaseSymbol {
 /**
  * Function block symbol
  */
+/** The variable `upper` a library block itself declares; its declaration has no variable blocks. */
+export function ownLibraryVariable(
+  block: FunctionBlockSymbol,
+  upper: string,
+): VariableSymbol | undefined {
+  return [
+    ...block.inputs,
+    ...block.outputs,
+    ...block.inouts,
+    ...block.locals,
+    ...(block.temps ?? []),
+  ].find((v) => v.name.toUpperCase() === upper);
+}
+
 export interface FunctionBlockSymbol extends BaseSymbol {
   kind: "functionBlock";
   declaration: FunctionBlockDeclaration;
@@ -2344,7 +2362,10 @@ function walkConstantPath(
       }
     }
     const own =
-      ctx.owner === undefined ? undefined : methodInChain(ctx.owner, name);
+      ctx.owner === undefined ||
+      (!onSelf && ctx.owner.declaration.functionsPastPrivate?.has(name))
+        ? undefined
+        : methodInChain(ctx.owner, name);
     if (!onSelf && (ctx.locals.has(name) || ctx.members.has(name))) {
       return "unknown";
     }
@@ -4441,11 +4462,12 @@ export class SymbolTables {
       if (property !== undefined) return { property, owner: current };
       if (
         membersHide &&
-        current.declaration.varBlocks.some((b) =>
-          b.declarations.some((d) =>
-            d.names.some((n) => n.toUpperCase() === upper),
-          ),
-        )
+        (ownLibraryVariable(current, upper) !== undefined ||
+          current.declaration.varBlocks.some((b) =>
+            b.declarations.some((d) =>
+              d.names.some((n) => n.toUpperCase() === upper),
+            ),
+          ))
       ) {
         return undefined;
       }

@@ -9,6 +9,7 @@
 import type { CompilationUnit, VarBlock } from "../frontend/ast.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { libraryGlobalsFbInitName } from "../semantic/fb-init.js";
+import { staticDefinitionsBlock } from "../semantic/static-variables.js";
 import { extractChunkSlices } from "./library-chunks.js";
 import type { LibraryGroupCompileMetadata } from "./library-group.js";
 
@@ -857,7 +858,14 @@ export function collectLibraryChunkOwnership(
     const slice = header.slices.get(key) ?? cpp.slices.get(key);
     if (slice === undefined) continue;
     const upper = `${slice.kind}:${slice.name.toUpperCase()}`;
-    const list = candidates.byUpper.get(upper);
+    // The definitions of a block's VAR_STAT variables belong to the block
+    const block =
+      slice.kind === "inlineGlobal"
+        ? staticDefinitionsBlock(slice.name)
+        : undefined;
+    const list = candidates.byUpper.get(
+      block === undefined ? upper : `functionBlock:${block.toUpperCase()}`,
+    );
     const candidate = list?.length === 1 ? list[0] : undefined;
     if (candidate === undefined) {
       const line = headerMarkers.get(key) ?? cppMarkers.get(key) ?? 0;

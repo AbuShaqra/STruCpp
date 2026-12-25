@@ -106,7 +106,7 @@ describe.each(GLOBAL_AND_VALUE)(
   (_, libs) => {
     it("is refused where nothing settles which one is read", () => {
       expect(check(main("", "x : INT;", "x := vb;"), libs()).errors).toEqual([
-        "'vb' is both a value of enumeration LE and a library global; write LE#VB for the value",
+        "'vb' is both a value of enumeration LE and a library global; write LE#vb for the value",
       ]);
     });
   },

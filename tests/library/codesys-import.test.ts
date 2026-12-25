@@ -731,13 +731,13 @@ describe("CLI --import-lib", () => {
       // Should show extraction summary even if compilation fails
       // (OSCAT uses POINTER TO which STruC++ doesn't support yet)
       expect(output).toContain("Format: CODESYS V2.3");
-      expect(output).toContain("Extracted 555 items");
+      expect(output).toContain("Extracted 562 items");
     } catch (err: unknown) {
       const execErr = err as { stdout?: string; stderr?: string };
       const combined = (execErr.stdout ?? "") + (execErr.stderr ?? "");
       // Compilation may fail for OSCAT, but extraction should still work
       expect(combined).toContain("Format: CODESYS V2.3");
-      expect(combined).toContain("Extracted 555 items");
+      expect(combined).toContain("Extracted 562 items");
     }
   });
 });

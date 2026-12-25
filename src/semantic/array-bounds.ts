@@ -56,6 +56,7 @@ import { FEATURES, hasFeature } from "../dialect.js";
 import {
   arrayElementType,
   constantLookupOf,
+  recordedEnumNumbers,
 } from "../library/constant-lookup.js";
 import {
   accessSteps,
@@ -63,6 +64,7 @@ import {
   type ConstantLookup,
 } from "../library/constant-values.js";
 import { acceptedWith } from "./feature-hints.js";
+import { bitConversionOf, bitsOfReal, realOfBits } from "./bit-conversions.js";
 import { platformTypeTarget } from "./platform-types.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import {
@@ -292,6 +294,19 @@ export function libraryConstantTable(
   return out;
 }
 
+/** The number of a library enumeration's value: a bigint when a double does not hold it. */
+type LibraryEnumValue = number | bigint;
+
+/** `value` as an evaluation gives it. */
+function recordedValue(value: LibraryEnumValue): {
+  value: number;
+  exact?: bigint;
+} {
+  return typeof value === "bigint"
+    ? { value: Number(value), exact: value }
+    : { value };
+}
+
 /**
  * The recorded values of library enumeration members by upper-case name, and
  * by `TYPE.MEMBER`, aliases of the type included. `null` means a name is
@@ -299,15 +314,15 @@ export function libraryConstantTable(
  */
 export function libraryEnumValueTable(
   archives: readonly StlibArchive[],
-): Map<string, number | null> {
-  const out = new Map<string, number | null>();
-  const add = (name: string, value: number | undefined): void => {
+): Map<string, LibraryEnumValue | null> {
+  const out = new Map<string, LibraryEnumValue | null>();
+  const add = (name: string, value: LibraryEnumValue): void => {
     const upper = name.toUpperCase();
     if (out.has(upper)) {
       if (out.get(upper) !== value) out.set(upper, null);
       return;
     }
-    out.set(upper, value ?? null);
+    out.set(upper, value);
   };
   /** Each enumeration's names: its own and those of its aliases. */
   const namesOf = new Map<string, string[]>();
@@ -332,22 +347,12 @@ export function libraryEnumValueTable(
       if (t.cppName !== undefined && t.cppName !== t.name) {
         names.push(t.cppName);
       }
-      let next = 0;
-      let known = true;
-      for (const member of t.members) {
-        let value: number | undefined;
-        if (member.value !== undefined) {
-          value = member.value;
-          known = true;
-        } else if (known) {
-          value = next;
-        } else {
-          known = false;
-        }
-        if (value !== undefined) {
-          next = value + 1;
-          known = true;
-        }
+      const numbers = recordedEnumNumbers(t.members);
+      for (const [i, member] of t.members.entries()) {
+        const exact = numbers[i]!;
+        const value = Number.isSafeInteger(Number(exact))
+          ? Number(exact)
+          : exact;
         if (t.qualifiedOnly !== true) add(member.name, value);
         for (const name of names) add(`${name}.${member.name}`, value);
       }
@@ -444,6 +449,20 @@ function valueRange(name: string): { min: bigint; max: bigint } | undefined {
       ? undefined
       : { min: 0n, max: (1n << BigInt(bits)) - 1n })
   );
+}
+
+/**
+ * What a `type` holds of `value` past its range: its low bits, or undefined
+ * where `value` is in the range or needs more bits than the type has.
+ */
+function storedBitPattern(type: string, value: bigint): bigint | undefined {
+  const range = valueRange(type);
+  if (range === undefined || (value >= range.min && value <= range.max)) {
+    return undefined;
+  }
+  const count = range.max - range.min + 1n;
+  if (value >= count || value < -(count / 2n)) return undefined;
+  return value > range.max ? value - count : value + count;
 }
 
 /** The text of `expr` as a character literal (`CHAR#'a'`) when it is a string or character literal. */
@@ -611,7 +630,7 @@ class BoundResolver {
   /** Member keys on a reference cycle (reported as the unsettled enumeration). */
   private readonly cyclicKeys = new Set<string>();
   /** Bare library enum member values; null when ambiguous or unknown. */
-  private readonly libraryEnum: ReadonlyMap<string, number | null>;
+  private readonly libraryEnum: ReadonlyMap<string, LibraryEnumValue | null>;
   /** The enumerations a library's constants are of. */
   private readonly libraryEnumerations: ReadonlySet<string>;
   /** The member names of the enumeration whose value is being evaluated. */
@@ -650,13 +669,15 @@ class BoundResolver {
       string,
       ReadonlyArray<ReadonlyArray<{ type: string; direction: string }>>
     > = new Map(),
-    libraryEnum: ReadonlyMap<string, number | null> = new Map(),
+    libraryEnum: ReadonlyMap<string, LibraryEnumValue | null> = new Map(),
     private readonly namedGlobalLists = true,
     /** Feature sizeof_bounds: `SIZEOF(T)` is a constant. */
     sizes?: TypeSizeOptions,
     /** The libraries whose types the constants may have. */
     private readonly libraries: readonly StlibArchive[] = [],
     private readonly signs: SignRules = {},
+    /** Feature enum_bit_patterns: a value past the base type is its low bits. */
+    private readonly enumBitPatterns = false,
   ) {
     this.vendorOperators = sizes?.vendorOperators === true;
     if (sizes !== undefined) {
@@ -786,6 +807,7 @@ class BoundResolver {
         let exactNext: bigint | undefined = 0n;
         let fallbackNext = 0;
         let prevKnown = true;
+        const base = this.enumBase(entry.def);
         for (const member of entry.def.members) {
           const upper = member.name.toUpperCase();
           const key = `${entry.key}.${upper}`;
@@ -800,8 +822,11 @@ class BoundResolver {
             fallback = fallbackNext;
           } else {
             // A typed literal is a bit pattern (`SINT#16#FF` is -1), as `exact` reads it
-            exact = this.exact(member.value);
-            const explicit = this.evaluate(member.value);
+            exact = this.stored(base, this.exact(member.value));
+            const explicit = this.storedResult(
+              base,
+              this.evaluate(member.value),
+            );
             if (exact !== undefined) {
               value = Number(exact);
               known = true;
@@ -811,8 +836,11 @@ class BoundResolver {
             }
             // Convergence check follows fallback values through constants.
             this.allowFallbackEnums = true;
-            const fallbackExact = this.exact(member.value);
-            const fallbackExplicit = this.evaluate(member.value);
+            const fallbackExact = this.stored(base, this.exact(member.value));
+            const fallbackExplicit = this.storedResult(
+              base,
+              this.evaluate(member.value),
+            );
             this.allowFallbackEnums = false;
             if (
               fallbackExact !== undefined &&
@@ -926,6 +954,45 @@ class BoundResolver {
     ) {
       this.enumUnsettled = unsettled;
     }
+  }
+
+  /** The elementary base type written for `def` whose bit patterns are values (enum_bit_patterns). */
+  private enumBase(def: EnumDefinition): string | undefined {
+    if (!this.enumBitPatterns || def.baseType === undefined) return undefined;
+    const base = canonicalElementaryName(
+      baseTypeName(this.ast, def.baseType.name, this.libraries),
+    );
+    return base === "CHAR" || base === "WCHAR" ? undefined : base;
+  }
+
+  /** `value` as `base` stores it. */
+  private stored<T extends bigint | undefined>(
+    base: string | undefined,
+    value: T,
+  ): T | bigint {
+    if (base === undefined || value === undefined) return value;
+    return storedBitPattern(base, value) ?? value;
+  }
+
+  /** {@link stored} of a value read as a double. */
+  private storedResult<T extends object>(
+    base: string | undefined,
+    result: T,
+  ): T | { value: number } {
+    if (
+      base === undefined ||
+      !("value" in result) ||
+      !Number.isSafeInteger(result.value)
+    ) {
+      return result;
+    }
+    return { value: Number(this.stored(base, BigInt(result.value as number))) };
+  }
+
+  /** The low bits `def`'s base type keeps of a member's `value` past its range. */
+  enumBitPattern(def: EnumDefinition, value: bigint): bigint | undefined {
+    const base = this.enumBase(def);
+    return base === undefined ? undefined : storedBitPattern(base, value);
   }
 
   /** Record a cycle among enum member values as the unsettled enumeration. */
@@ -1103,7 +1170,7 @@ class BoundResolver {
           ? undefined
           : value === null
             ? { known: false, library: true }
-            : { known: true, value, library: true };
+            : { known: true, value: Number(value), library: true };
       }
       const own = head === this.enumContextKey;
       if (this.enumKnown.has(key)) {
@@ -1155,8 +1222,8 @@ class BoundResolver {
     }
     if (!this.library.has(upper) && this.libraryEnum.has(upper)) {
       const value = this.libraryEnum.get(upper);
-      return typeof value === "number"
-        ? { known: true, value, library: true }
+      return value !== undefined && value !== null
+        ? { known: true, value: Number(value), library: true }
         : { known: false, library: true };
     }
     return undefined;
@@ -1316,6 +1383,14 @@ class BoundResolver {
     return this.suppliedNames.has(name.toUpperCase());
   }
 
+  /** The value of the caller-supplied constant `name`. */
+  suppliedValue(name: string): number | undefined {
+    const value = this.globals.get(name.toUpperCase());
+    return this.namesSupplied(name) && typeof value === "number"
+      ? value
+      : undefined;
+  }
+
   /** Whether a library declares a constant `name`, and whether several do. */
   libraryConstantKind(name: string): "none" | "single" | "shared" {
     const entry = this.library.get(name.toUpperCase());
@@ -1362,6 +1437,33 @@ class BoundResolver {
   }
 
   private readonly hidden = new Set<string>();
+
+  /** `result` as the integer type `decl` declares holds it: `INT := 16#FFFF` is -1. */
+  private asDeclared(
+    result: Evaluated,
+    decl: VarDeclaration | typeof VARIABLE | undefined,
+  ): Evaluated {
+    if (
+      !("value" in result) ||
+      !Number.isSafeInteger(result.value) ||
+      decl === undefined ||
+      decl === VARIABLE ||
+      decl.type.arrayDimensions !== undefined ||
+      (decl.type.referenceKind ?? "none") !== "none"
+    ) {
+      return result;
+    }
+    const range = valueRange(
+      baseTypeName(this.ast, decl.type.name, this.libraries),
+    );
+    const value = BigInt(result.value);
+    if (range === undefined || (value >= range.min && value <= range.max)) {
+      return result;
+    }
+    const span = range.max - range.min + 1n;
+    const wrapped = (((value - range.min) % span) + span) % span;
+    return { ...result, value: Number(wrapped + range.min) };
+  }
 
   /**
    * The value of the constant `name` names. `scope`: "global" (`LIST.K`)
@@ -1441,7 +1543,12 @@ class BoundResolver {
         this.evaluating.add(entry);
         const outer = this.locals;
         this.locals = levels;
-        result = this.evaluate(entry);
+        result = this.asDeclared(
+          this.evaluate(entry),
+          table === this.globals
+            ? this.globalDecls.get(upper)
+            : levels[levels.length - 1]?.decls.get(upper),
+        );
         this.locals = outer;
         this.evaluating.delete(entry);
         if ("value" in result && !this.allowFallbackEnums) {
@@ -1467,7 +1574,9 @@ class BoundResolver {
       this.libraryEnum.has(upper)
     ) {
       const value = this.libraryEnum.get(upper);
-      return typeof value === "number" ? { value } : { unknown: upper };
+      return value !== undefined && value !== null
+        ? recordedValue(value)
+        : { unknown: upper };
     }
     const member = this.bareMembers.get(upper);
     if (typeof member === "number") {
@@ -1525,7 +1634,9 @@ class BoundResolver {
   }
 
   /** The value of `LA_E.V0`, a library's enumeration value; null when it records none, undefined for any other name. */
-  private libraryEnumMember(v: VariableExpression): number | null | undefined {
+  private libraryEnumMember(
+    v: VariableExpression,
+  ): LibraryEnumValue | null | undefined {
     const head = v.name.toUpperCase();
     if (
       v.fieldAccess.length !== 1 ||
@@ -1628,6 +1739,8 @@ class BoundResolver {
           }
           return standard.fold(args);
         }
+        const bits = this.bitCopy(expr);
+        if (bits !== undefined) return this.copiedBits(bits, depth);
         const conv = this.conversionCall(expr);
         if (conv === undefined) return this.truncated(expr);
         const value =
@@ -2478,7 +2591,9 @@ class BoundResolver {
         if (args === undefined) {
           return /^X?SIZEOF$/.test(name)
             ? undefined
-            : (this.conversionCall(expr)?.target ?? UNKNOWN_TYPE);
+            : (this.bitCopy(expr)?.to ??
+                this.conversionCall(expr)?.target ??
+                UNKNOWN_TYPE);
         }
         if (/^(SHL|SHR|ROL|ROR)$/.test(name)) return this.writtenType(args[0]!);
         // MUX's selector gives no type
@@ -2759,7 +2874,6 @@ class BoundResolver {
     }
   }
 
-  /** An integer conversion call over one expression, e.g. `USINT_TO_UINT(x)` or `TO_INT(x)`. */
   /** The value `read` gives outside every POU. */
   private inGlobalScope(read: () => Evaluated): number | undefined {
     const { locals } = this;
@@ -2886,9 +3000,10 @@ class BoundResolver {
     };
   }
 
-  private conversionCall(
+  /** The one argument of `expr`, a call by a conversion's name that names no other function here. */
+  private convertedArgument(
     expr: FunctionCallExpression,
-  ): { target: string; arg: Expression; lreal: boolean } | undefined {
+  ): Expression | undefined {
     if (expr.instance !== undefined || expr.libraryFunction !== undefined) {
       return undefined;
     }
@@ -2902,6 +3017,57 @@ class BoundResolver {
     ) {
       return undefined;
     }
+    return args[0]!.value;
+  }
+
+  /** The types a call copies the bits between, and its argument (bit-conversions.ts). */
+  private bitCopy(
+    expr: FunctionCallExpression,
+  ): { from: string; to: string; arg: Expression } | undefined {
+    if (expr.copiesBits !== true) return undefined;
+    const arg = this.convertedArgument(expr);
+    const types = bitConversionOf(expr, arg, (e) => this.numberType(e));
+    return arg === undefined || types === undefined
+      ? undefined
+      : { ...types, arg };
+  }
+
+  /** The type of a constant or literal written with one, through a sign; undefined when not known. */
+  private numberType(expr: Expression): string | undefined {
+    if (expr.kind === "ParenthesizedExpression") {
+      return this.numberType(expr.expression);
+    }
+    if (expr.kind === "UnaryExpression") return this.numberType(expr.operand);
+    if (expr.kind === "LiteralExpression") return expr.typePrefix;
+    if (expr.kind === "FunctionCallExpression") {
+      return this.bitCopy(expr)?.to ?? this.conversionCall(expr)?.target;
+    }
+    const type =
+      expr.kind === "VariableExpression"
+        ? this.constantRoot(expr)?.root.type.name
+        : undefined;
+    return type === undefined ? undefined : this.baseType(type);
+  }
+
+  /** The DWORD or LWORD with the bits of the constant `arg`, a REAL or LREAL. */
+  private copiedBits(
+    { to, arg }: { to: string; arg: Expression },
+    depth = 0,
+  ): bigint | undefined {
+    if (to.endsWith("REAL")) return undefined;
+    const whole = this.exact(arg, depth + 1);
+    const value =
+      this.realValue(arg) ?? (whole === undefined ? undefined : Number(whole));
+    return value === undefined ? undefined : bitsOfReal(value, to);
+  }
+
+  /** An integer conversion call over one expression, e.g. `USINT_TO_UINT(x)` or `TO_INT(x)`. */
+  private conversionCall(
+    expr: FunctionCallExpression,
+  ): { target: string; arg: Expression; lreal: boolean } | undefined {
+    const arg = this.convertedArgument(expr);
+    if (arg === undefined) return undefined;
+    const name = expr.functionName.toUpperCase();
     let target: string | undefined;
     const sep = name.lastIndexOf("_TO_");
     if (sep >= 0) {
@@ -2910,8 +3076,7 @@ class BoundResolver {
       if (
         (INTEGER_CONVERSION_TYPES.has(from) ||
           (/^L?REAL$/.test(from) &&
-            this.rounded(args[0]!.value, undefined, from === "LREAL") !==
-              undefined)) &&
+            this.rounded(arg, undefined, from === "LREAL") !== undefined)) &&
         INTEGER_CONVERSION_TYPES.has(to)
       ) {
         target = to;
@@ -2926,7 +3091,7 @@ class BoundResolver {
       ? undefined
       : {
           target,
-          arg: args[0]!.value,
+          arg,
           lreal: name.startsWith("LREAL_TO_"),
         };
   }
@@ -3179,6 +3344,14 @@ class BoundResolver {
         this.evaluating.delete(initial);
       }
     }
+    if (expr.kind === "FunctionCallExpression") {
+      const bits = this.bitCopy(expr);
+      const from =
+        bits?.to.endsWith("REAL") === true ? this.exact(bits.arg) : undefined;
+      return bits === undefined || from === undefined
+        ? undefined
+        : realOfBits(from, bits.to);
+    }
     if (expr.kind !== "LiteralExpression" || expr.literalType !== "REAL") {
       return undefined;
     }
@@ -3233,6 +3406,13 @@ class BoundResolver {
           const value = standard.fold(args);
           return value !== undefined && Number.isSafeInteger(Number(value))
             ? { value: Number(value) }
+            : { unknown: `${expr.functionName}(...)` };
+        }
+        const bits = this.bitCopy(expr);
+        if (bits !== undefined) {
+          const copied = this.copiedBits(bits);
+          return copied !== undefined && Number.isSafeInteger(Number(copied))
+            ? { value: Number(copied) }
             : { unknown: `${expr.functionName}(...)` };
         }
         const conv = this.conversionCall(expr);
@@ -3334,7 +3514,7 @@ class BoundResolver {
         if (libraryValue !== undefined) {
           return libraryValue === null
             ? { unknown: dotted }
-            : { value: libraryValue };
+            : recordedValue(libraryValue);
         }
         // `s.K`: a member of a variable is no constant
         if (expr.globalDot === undefined && this.namesVariable(head)) {
@@ -3659,6 +3839,12 @@ export function globalConstantValues(
   return out;
 }
 
+/** The length a refused STRING goes on with: the default one, so no literal is called too long. */
+const REFUSED_LENGTH = 254;
+
+/** The longest text whose length and positions LEN and FIND give, as an INT. */
+const MAX_INT_LENGTH = 32767;
+
 /** How `resolveArrayBounds` treats what the sources leave to it. */
 export interface BoundOptions {
   /** A constant hidden by a variable of its name is an error (iec-3, --strict), else a warning. */
@@ -3671,7 +3857,7 @@ export interface BoundOptions {
     ReadonlyArray<ReadonlyArray<{ type: string; direction: string }>>
   >;
   /** Upper-cased library enumeration member names → recorded values (null when unavailable). */
-  libraryEnumValues?: ReadonlyMap<string, number | null>;
+  libraryEnumValues?: ReadonlyMap<string, LibraryEnumValue | null>;
   /** Whether list-qualified global-list access is enabled (named_global_lists). */
   namedGlobalLists?: boolean;
   /** The loaded libraries, whose types constants and their elements may have. */
@@ -3682,6 +3868,8 @@ export interface BoundOptions {
   enumOperationRefusal?: ((construct: string) => string) | undefined;
   /** How `-` and NOT of a typed integer constant are computed. */
   signs?: SignRules | undefined;
+  /** An enumeration value past its base type is stored by its low bits (enum_bit_patterns). */
+  enumBitPatterns?: boolean | undefined;
   /** The message for `STRING(n + 1)` without the feature string_length_expressions. */
   stringLengthRefusal?: string | undefined;
   /** The message for `STRING(K)` where a length is a number only (iec-3). */
@@ -3768,6 +3956,7 @@ export function resolveArrayBounds(
     options.sizes,
     options.libraries,
     options.signs,
+    options.enumBitPatterns === true,
   );
   const sharedNote = (name: string): string =>
     `'${name}' is declared by more than one library, so it carries no value here`;
@@ -3776,7 +3965,7 @@ export function resolveArrayBounds(
   const noValue = (name: string): string =>
     libraryConstants.get(name.split(".")[0]!.toUpperCase())?.recorded === false
       ? `'${name}' is a library constant, which carries no value here`
-      : `'${name}' is not a constant`;
+      : notConstant(name);
   const sizeofNote = (unknown: string): string | undefined =>
     !/^X?SIZEOF\(/i.test(unknown)
       ? undefined
@@ -3976,11 +4165,58 @@ export function resolveArrayBounds(
       ),
     )?.name;
   };
+  /** Why `name` of a CONFIGURATION's constant cannot be used where it is written. */
+  const configurationNote = (name: string, config: string): string =>
+    `'${name}' is a constant of CONFIGURATION '${config}', which a ${
+      globalScope
+        ? "TYPE or file-level VAR_GLOBAL cannot name"
+        : "POU names only through VAR_EXTERNAL CONSTANT"
+    }`;
+  const notConstant = (name: string): string => {
+    const config =
+      resolver.namesVariable(name) || resolver.namesLocalVariable(name)
+        ? undefined
+        : configurationOf(name);
+    return config !== undefined
+      ? configurationNote(name, config)
+      : `'${name}' is not a constant`;
+  };
+  /** The value of a constant that stays a name in the C++, a supplied one or a library's. */
+  const namedLength = (name: string): number | undefined => {
+    const upper = name.toUpperCase();
+    for (const constants of [
+      supplied,
+      ...(options.libraries ?? []).map((a) => a.globalConstants ?? {}),
+    ]) {
+      const entry = Object.entries(constants).find(
+        ([key]) => key.toUpperCase() === upper,
+      );
+      if (entry !== undefined) return Number(entry[1]);
+    }
+    return undefined;
+  };
+  /** Warn of a string longer than the INT of LEN and FIND counts. */
+  const warnPastInt = (
+    type: TypeReference,
+    written: number | string | undefined,
+    name: string,
+  ): void => {
+    const length = typeof written === "string" ? namedLength(written) : written;
+    if (length === undefined || length <= MAX_INT_LENGTH) return;
+    errors.push(
+      diagnostic(
+        type,
+        `A ${name.toUpperCase()} of ${length} characters is longer than LEN and FIND can count: they give an INT, which stays at ${MAX_INT_LENGTH} for a longer text or a position behind that`,
+        "warning",
+      ),
+    );
+  };
   const stringLength = (type: TypeReference): void => {
     const length = (name: string, written: string): number | string => {
       if (options.stringLengthNameRefusal !== undefined) {
         errors.push(diagnostic(type, options.stringLengthNameRefusal));
-        return 1;
+        const refused = resolver.stringLength(name, type.ownList) ?? 0;
+        return refused > 0 ? refused : REFUSED_LENGTH;
       }
       const value = resolver.stringLength(name, type.ownList);
       if (value !== undefined) return value;
@@ -3997,7 +4233,7 @@ export function resolveArrayBounds(
             `The length of ${written}(${name}) must be an integer constant whose value is known here: '${name}' has none`,
           ),
         );
-        return 1;
+        return REFUSED_LENGTH;
       }
       // The element TYPE of an array of arrays is declared outside its POU,
       // where none of the POU's names is in scope
@@ -4008,7 +4244,7 @@ export function resolveArrayBounds(
             `The length of ${written}(${name}) in the element of an array of arrays must be an integer constant whose value is known here: '${name}' of '${elementScope}' has none`,
           ),
         );
-        return 1;
+        return REFUSED_LENGTH;
       }
       // The C++ template argument must be a constant expression, which the
       // C++ of no declared name is (a supplied constant's is)
@@ -4025,7 +4261,7 @@ export function resolveArrayBounds(
             `The length of ${written}(${name}) must be an integer constant whose value is known here: '${name}' has none`,
           ),
         );
-        return 1;
+        return REFUSED_LENGTH;
       }
       const libraryKind = resolver.libraryConstantKind(name);
       const cppConstant =
@@ -4044,7 +4280,7 @@ export function resolveArrayBounds(
             type,
             `The length of ${written}(${name}) must be an integer constant: ${
               config !== undefined
-                ? `'${name}' is a constant of CONFIGURATION '${config}', which a TYPE or file-level VAR_GLOBAL cannot name`
+                ? configurationNote(name, config)
                 : libraryNote !== undefined
                   ? libraryNote
                   : `'${name}' is no file-level or library global constant, the only constants a TYPE or file-level VAR_GLOBAL can name`
@@ -4063,21 +4299,36 @@ export function resolveArrayBounds(
               resolver.namesEnumValue(name)
                 ? `'${name}' is an enumeration value`
                 : config !== undefined
-                  ? `'${name}' is a constant of CONFIGURATION '${config}', which a POU names only through VAR_EXTERNAL CONSTANT`
+                  ? configurationNote(name, config)
                   : libraryNote !== undefined
                     ? libraryNote
                     : `'${name}' is not declared`
             }`,
           ),
         );
-        return 1;
+        return REFUSED_LENGTH;
+      }
+      const given = resolver.suppliedValue(name);
+      if (given !== undefined && given < 1) {
+        errors.push(
+          diagnostic(
+            type,
+            `The length of ${written}(${name}) must be at least 1, not ${given}`,
+          ),
+        );
+        return REFUSED_LENGTH;
       }
       return name;
     };
     const written = (expr: Expression): number => {
       if (options.stringLengthRefusal !== undefined) {
         errors.push(diagnostic(expr, options.stringLengthRefusal));
-        return 1;
+        const refused = resolver.evaluate(expr);
+        return "value" in refused &&
+          Number.isInteger(refused.value) &&
+          refused.value > 0
+          ? refused.value
+          : REFUSED_LENGTH;
       }
       const result = evaluate(expr, "a STRING");
       if ("value" in result && Number.isInteger(result.value)) {
@@ -4088,7 +4339,7 @@ export function resolveArrayBounds(
             `The length of a STRING must be at least 1, not ${result.value}`,
           ),
         );
-        return 1;
+        return REFUSED_LENGTH;
       }
       errors.push(
         diagnostic(
@@ -4105,7 +4356,7 @@ export function resolveArrayBounds(
           }`,
         ),
       );
-      return 1;
+      return REFUSED_LENGTH;
     };
     if (type.lengthExpression !== undefined) {
       type.maxLength = written(type.lengthExpression);
@@ -4135,7 +4386,7 @@ export function resolveArrayBounds(
           `The length of a ${name.toUpperCase()} must be at least 1, not ${value}`,
         ),
       );
-      return 1;
+      return REFUSED_LENGTH;
     };
     const own = atLeastOne(type.maxLength, type.name);
     if (own !== undefined) type.maxLength = own;
@@ -4144,6 +4395,8 @@ export function resolveArrayBounds(
       type.elementTypeName ?? "STRING",
     );
     if (element !== undefined) type.elementMaxLength = element;
+    warnPastInt(type, type.maxLength, type.name);
+    warnPastInt(type, type.elementMaxLength, type.elementTypeName ?? "STRING");
   };
   // A subrange's bounds naming constants: their values, which the C++
   // `constexpr` bounds need. A name that is no constant is an error.
@@ -4233,7 +4486,7 @@ export function resolveArrayBounds(
               ? sharedNote(result.unknown)
               : result.libraryMember === true
                 ? memberNote(result.unknown)
-                : `'${result.unknown}' is not a constant`)
+                : notConstant(result.unknown))
         }`,
         line: expr.sourceSpan.startLine,
         column: expr.sourceSpan.startCol,
@@ -4551,14 +4804,22 @@ export function resolveArrayBounds(
     // The full-unit walk reaches a POU's enum again with no scope
     if (checkedEnums.has(def)) return;
     checkedEnums.add(def);
+    const reportedBefore = errors.length;
     resolver.setEnumContext(def);
     let previousResolved: bigint | undefined = undefined;
-    const report = (at: Expression | EnumMember, message: string): void => {
+    const report = (
+      at: Expression | EnumMember,
+      message: string,
+      suggestion?: string,
+    ): void => {
       const span = at.sourceSpan;
       const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
       if (reportedEnumValue.has(key)) return;
       reportedEnumValue.add(key);
-      errors.push(diagnostic(at, message));
+      errors.push({
+        ...diagnostic(at, message),
+        ...(suggestion !== undefined ? { suggestion } : {}),
+      });
     };
     const names = new Set<string>();
     for (const member of def.members) {
@@ -4593,12 +4854,30 @@ export function resolveArrayBounds(
       report(
         member.value ?? member,
         `The value ${value} of '${member.name}' in ${where} is outside ${base}`,
+        member.value !== undefined &&
+          def.baseType !== undefined &&
+          !characters &&
+          options.enumBitPatterns !== true &&
+          storedBitPattern(stored, value) !== undefined
+          ? acceptedWith(FEATURES.enum_bit_patterns)
+          : undefined,
       );
+    };
+    /** The value the base type stores for the `written` one. */
+    const storedValue = (member: EnumMember, written: bigint): bigint => {
+      const bits = resolver.enumBitPattern(def, written);
+      if (bits === undefined) return written;
+      if (written < 0n) {
+        const message = `The value ${written} of '${member.name}' in ${where} is negative: ${base} stores ${bits}`;
+        errors.push(diagnostic(member.value ?? member, message, "warning"));
+      }
+      return bits;
     };
     const fold = (
       member: EnumDefinition["members"][number],
-      value: bigint,
+      written: bigint,
     ): void => {
+      const value = storedValue(member, written);
       checkValue(member, value);
       member.value = exactLiteral(member.value!, value);
       resolver.recordEnumMember(def, member.name, value);
@@ -4646,8 +4925,10 @@ export function resolveArrayBounds(
       let ownName = false;
       walkAST(member.value, (node) => {
         if (node.kind === "VariableExpression") {
+          const v = node as VariableExpression;
           ownName ||=
-            resolver.ownValue(node as VariableExpression) !== undefined;
+            resolver.ownValue(v) !== undefined ||
+            (v.fieldAccess.length === 0 && resolver.namesSupplied(v.name));
         }
       });
       if (
@@ -4738,7 +5019,10 @@ export function resolveArrayBounds(
                 ? `'${localVariable}' is a library constant, which carries no value here`
                 : undefined;
         const message = `The value of '${member.name}' in ${where} must be a constant expression: ${
-          libraryNote ?? `'${localVariable}' is not a constant`
+          libraryNote ??
+          (localConstant(localVariable, scope) === undefined
+            ? notConstant(localVariable)
+            : `'${localVariable}' is not a constant`)
         }`;
         const span = member.value.sourceSpan;
         const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
@@ -4834,13 +5118,25 @@ export function resolveArrayBounds(
         );
         continue;
       }
-      checkValue(
-        member,
+      const written =
         exactIntegerValue(member.value) ??
-          untypedIntegerConstant(member.value)?.value,
-      );
+        untypedIntegerConstant(member.value)?.value;
+      if (
+        written !== undefined &&
+        resolver.enumBitPattern(def, written) !== undefined
+      ) {
+        fold(member, written);
+        continue;
+      }
+      checkValue(member, written);
     }
     resolver.setEnumContext(undefined);
+    if (
+      def.baseType === undefined &&
+      errors.slice(reportedBefore).some((e) => e.severity !== "warning")
+    ) {
+      def.unknownBase = true;
+    }
   };
   /** Keep the integer values of `fb`'s constants for a library's manifest (`localConstantValue`). */
   const recordConstants = (
@@ -4950,6 +5246,7 @@ export function resolveArrayBounds(
         : ownerNamed(type.inlineScope?.pou),
     );
     resolver.enter(scoped ?? []);
+    globalScope = scoped === undefined;
     const def = type.definition;
     if (def.kind === "SubrangeDefinition") subrange(def);
     // An enumeration value naming a library constant: its value, as the C++
@@ -4969,7 +5266,6 @@ export function resolveArrayBounds(
         }
       }
     }
-    globalScope = scoped === undefined;
     elementScope = scoped === undefined ? undefined : type.inlineScope!.pou;
     visit(type, scoped ?? []);
     globalScope = false;

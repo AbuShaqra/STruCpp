@@ -102,9 +102,9 @@ Oth.f.Act(x := 5); r[2] := Oth.f.y; Oth.h.s.f.Act(x := 6); r[3] := Oth.h.s.f.y;`
 ];
 
 const ACTION_REFUSED: Array<[string, string]> = [
-  ["s.f.Act(xx := 3);", "FB has no input or output named XX"],
-  ["a[0].Act(xx := 3);", "FB has no input or output named XX"],
-  ["s.f.Act(yy => t);", "FB has no input or output named YY"],
+  ["s.f.Act(xx := 3);", "FB has no input or output named xx"],
+  ["a[0].Act(xx := 3);", "FB has no input or output named xx"],
+  ["s.f.Act(yy => t);", "FB has no input or output named yy"],
   ["s.f.Act(1, 2, 3);", "ACTION 'Act' of 'FB' takes 2 arguments, got 3"],
   ["s.f.Act(x := 'ab');", "Cannot assign STRING to INT"],
   ["s.f.Act(y => st);", "Cannot assign INT to STRING"],
@@ -180,8 +180,8 @@ a[1].M().pc(x := 5); r[2] := a[1].m1.i.y;`,
 ];
 
 const PROPERTY_REFUSED: Array<[string, string]> = [
-  ["f.M().pc(xx := 3);", "INNER has no input or output named XX"],
-  ["f.M().pq(x := 3);", "Function block 'Middle' has no method 'PQ'"],
+  ["f.M().pc(xx := 3);", "Inner has no input or output named xx"],
+  ["f.M().pq(x := 3);", "Function block 'Middle' has no method 'pq'"],
   [
     "f.M().i(x := 3);",
     "'F.M().I' is a member of a call result, not a method; assign the result to a variable first",

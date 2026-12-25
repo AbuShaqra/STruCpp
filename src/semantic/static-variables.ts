@@ -157,3 +157,16 @@ export function checkStaticVariables(
     );
   });
 }
+
+/**
+ * The library chunk number `n` of VAR_STAT definitions, those of `block` that
+ * wait for a global or a STRUCT declared after its class.
+ */
+export function staticDefinitionsChunk(block: string, n: number): string {
+  return `__STATICS_${n}_${block}`;
+}
+
+/** The block whose variables the chunk `name` defines (see {@link staticDefinitionsChunk}). */
+export function staticDefinitionsBlock(name: string): string | undefined {
+  return /^__STATICS_\d+_(.+)$/.exec(name)?.[1];
+}

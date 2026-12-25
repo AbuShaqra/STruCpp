@@ -267,7 +267,7 @@ describe("fb_init on: analysis errors", () => {
         ),
       ),
     ).toEqual([
-      "9:14 'FB_A' has no FB_init input 'X'",
+      "9:14 'FB_A' has no FB_init input 'x'",
       "9:32 'bInitRetains' is set by the compiler and cannot be an init argument",
       "9:72 Duplicate init argument 'P'",
       "9:98 A positional init argument cannot follow a named one: write 'input := value'",

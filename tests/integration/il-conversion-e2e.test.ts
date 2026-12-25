@@ -16,9 +16,11 @@ import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
 type Options = Parameters<typeof compile>[1];
 
+// Without the refusal of positional block arguments, which has a test of its own
 const TWINCAT: Options = {
   dialectFiles: [path.resolve(__dirname, "../../dialects/twincat3.json")],
   dialectIO: nodeDialectIO,
+  features: ["-no_positional_block_arguments"],
 };
 const SETS: Array<[string, Options]> = [
   ["the default set", {}],

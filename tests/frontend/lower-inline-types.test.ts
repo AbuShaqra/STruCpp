@@ -137,7 +137,7 @@ IF Idle = Idle THEN k := 1; END_IF;
 END_PROGRAM
 `),
     ).toContain(
-      "Ambiguous enum member 'Idle': it is a value of 'E' and of the inline enumeration of 'main.a'; rename one of the values, or write E#IDLE.",
+      "Ambiguous enum member 'Idle': it is a value of 'E' and of the inline enumeration of 'main.a'; rename one of the values, or write E#Idle.",
     );
   });
 

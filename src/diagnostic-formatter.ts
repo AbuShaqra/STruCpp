@@ -137,8 +137,6 @@ export function formatDiagnostic(
 ): string {
   const palette = getPalette(options?.enableColor === true);
   const sevColor = severityColor(error.severity, palette);
-  const fileLabel = error.file ?? "<input>";
-
   // Body-relative numbering is opt-in: CLI and editor users keep the
   // absolute (file, line) reporting they've always had; programmatic
   // consumers like the OpenPLC Editor pass `preferBodyLine: true` to
@@ -152,8 +150,16 @@ export function formatDiagnostic(
 
   const libraryPrefix =
     error.library !== undefined ? `[${error.library}] ` : "";
+  // An error about no place in a source, as one of a library, has line 0
+  const place =
+    error.line >= 1
+      ? `${error.file ?? "<input>"}:${displayLine}:${error.column}:`
+      : error.file !== undefined
+        ? `${error.file}:`
+        : "";
+  const location = `${libraryPrefix}${place}`.trimEnd();
   const header =
-    `${palette.bold}${libraryPrefix}${fileLabel}:${displayLine}:${error.column}:${palette.reset} ` +
+    (location === "" ? "" : `${palette.bold}${location}${palette.reset} `) +
     `${sevColor}${palette.bold}${error.severity}:${palette.reset} ` +
     `${error.message}` +
     (error.code ? ` [${error.code}]` : "");

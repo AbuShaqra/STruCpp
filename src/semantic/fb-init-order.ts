@@ -250,7 +250,7 @@ export function staleFbInitReads(
                 (r: ValueRead) => r.global === global && r.inexact !== true,
               );
         if (global === undefined || own.length === 0) continue;
-        const stored = certainOwnStores(ast, writer.decl, global);
+        const stored = certainOwnStores(ast, writer.decl, global, own);
         const hit = own.find((r) => stored.some((s) => overlaps(s, r)));
         if (hit === undefined) continue;
         out.push({

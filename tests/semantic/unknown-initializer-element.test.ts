@@ -66,7 +66,7 @@ describe("unknown element in a structure initializer", () => {
     ]);
   });
 
-  it("refuses in globals and STRUCT field defaults, not type defaults", () => {
+  it("refuses in globals, STRUCT field defaults and type defaults", () => {
     expect(
       errorsIn(
         "x : INT;",
@@ -75,6 +75,7 @@ describe("unknown element in a structure initializer", () => {
         TYPE T_DEF : ST_P := (xx := 3); END_TYPE`,
       ).sort(),
     ).toEqual([
+      "STRUCT 'ST_P' has no member 'xx'",
       "STRUCT 'ST_P' has no member 'yy'",
       "STRUCT 'ST_P' has no member 'zz'",
     ]);

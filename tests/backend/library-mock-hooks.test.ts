@@ -12,6 +12,7 @@ import * as path from "path";
 import { compile, compileStlib } from "../../src/index.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import {
+  chunkBaseClass,
   libraryChunkTakesMockHooks,
   withLibraryMockHooks,
 } from "../../src/backend/library-mock-hooks.js";
@@ -188,4 +189,42 @@ END_PROGRAM
       }
     },
   );
+
+  it("gives a block whose base has the members the guard alone", () => {
+    const lib =
+      library(`FUNCTION_BLOCK LA VAR n : INT; END_VAR n := 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK LB EXTENDS LA VAR m : INT; END_VAR m := 1; END_FUNCTION_BLOCK
+`);
+    const derived = chunkOf(lib, "LB");
+    expect(chunkBaseClass(chunkOf(lib, "LA"))).toBeUndefined();
+    expect(chunkBaseClass(derived)).toBe("LA");
+    const hooked = withLibraryMockHooks(derived, true);
+    expect(hooked.header).toBe(derived.header);
+    expect(hooked.cpp).toContain(GUARD);
+  });
+
+  it("declares the members in a block whose library base has none", () => {
+    const lib = library(
+      `FUNCTION_BLOCK LA VAR n : INT; END_VAR n := 1; END_FUNCTION_BLOCK\n`,
+    );
+    const foreign = {
+      ...lib,
+      chunks: lib.chunks.map((c) => ({
+        ...c,
+        cpp: c.cpp.replace(
+          "void LA::operator()() {",
+          "void LA::operator()()\n{",
+        ),
+      })),
+    };
+    const result = compile(
+      `FUNCTION_BLOCK B EXTENDS LA VAR m : INT; END_VAR m := 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B VAR k : INT; END_VAR k := 1; END_FUNCTION_BLOCK
+`,
+      { isTestBuild: true, libraries: [foreign] },
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.headerCode.match(/MockFlag __mocked_;/g)).toHaveLength(1);
+    expect(result.headerCode).toMatch(/class B[^;]*?[^]*MockFlag[^]*class C\b/);
+  });
 });

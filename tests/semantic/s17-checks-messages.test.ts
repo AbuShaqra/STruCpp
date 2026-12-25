@@ -79,7 +79,7 @@ END_PROGRAM
       analyzeTestFile(parsed.testFile!, src.symbolTables!, src.ast).errors.map(
         (e) => `${e.line}: ${e.message}`,
       ),
-    ).toEqual(["3: Function 'F1' has no parameter named 'QQ'"]);
+    ).toEqual(["3: Function 'F1' has no parameter named 'qq'"]);
   });
 });
 

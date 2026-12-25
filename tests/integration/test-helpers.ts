@@ -275,6 +275,32 @@ export interface CompileWithGppOptions {
   mainCode?: string;
 }
 
+/**
+ * MinGW's g++ has no sanitizer libraries. There UBSan traps, which needs none,
+ * and an ASan asked for beside it is left out with a note. A build that asks
+ * for ASan alone keeps its flag, and fails to link.
+ */
+export function platformSanitizerFlags(
+  flags: string[],
+  platform: string = process.platform,
+): string[] {
+  const prefix = "-fsanitize=";
+  const checks = flags
+    .filter((f) => f.startsWith(prefix))
+    .flatMap((f) => f.slice(prefix.length).split(","));
+  if (platform !== "win32" || !checks.includes("undefined")) return flags;
+  if (checks.includes("address")) {
+    console.warn("AddressSanitizer is not available here: memory not checked");
+  }
+  return [
+    ...flags.filter(
+      (f) => !f.startsWith(prefix) && !f.startsWith("-fno-sanitize-recover"),
+    ),
+    "-fsanitize=undefined",
+    "-fsanitize-trap=undefined",
+  ];
+}
+
 export interface CompileResult {
   success: boolean;
   error?: string;
@@ -318,7 +344,7 @@ export function compileWithGpp(opts: CompileWithGppOptions): CompileResult {
     ...extraIncludes.map((p) => `-I"${p}"`),
   ].join(" ");
 
-  const flagsStr = extraFlags.join(" ");
+  const flagsStr = platformSanitizerFlags(extraFlags).join(" ");
   const objectsStr = extraObjects.map((o) => `"${o}"`).join(" ");
 
   try {

@@ -46,7 +46,7 @@ END_PROGRAM`,
     );
     expect(errors.filter((e) => e.includes("holds itself"))).toHaveLength(4);
     expect(errors).toContain(
-      "TYPE 'SA' holds itself (SA.B -> SB.A -> SA); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO",
+      "TYPE 'SA' holds itself (SA.b -> SB.a -> SA); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO",
     );
   });
 

@@ -51,7 +51,9 @@ The default compile mode (ST to C++) has no external dependencies.
 
 ## Modes
 
-The CLI operates in one of these mutually exclusive modes, detected by flag presence:
+The CLI operates in one of these mutually exclusive modes, detected by flag presence. A command that names two of
+them is a usage error (exit 2): `error: --test cannot be combined with --build: a command has one mode`. Only `--check` goes with
+another one, `--compile-libs`.
 
 ### Compile (default)
 
@@ -63,6 +65,23 @@ strucpp file1.st file2.st -o output.cpp    # Multi-file
 ```
 
 Produces two files: `output.cpp` (implementation) and `output.hpp` (declarations).
+
+`-o` names the C++ file. The header, and with `--build` the binary, are written beside it under its name without the
+extension; without `-o` the names come from the first input file, in its folder:
+
+| `-o`      | C++       | Header    | Binary (with `--build`) |
+| --------- | --------- | --------- | ----------------------- |
+| not given | `<input>.cpp` | `<input>.hpp` | `<input>`           |
+| `out.cpp` | `out.cpp` | `out.hpp` | `out`                   |
+| `out.cc`  | `out.cc`  | `out.hpp` | `out`                   |
+| `out`     | `out`, with `--build` `out.cpp` | `out.hpp` | `out` |
+
+On Windows the binary is `<name>.exe`. A name ending in `.hpp` is a usage error (exit 2).
+
+No mode writes over a file it reads: where an output is one of the input files, a `--dialect-file`, a group manifest
+or the archive to decompile, also through a link, the command exits 2 and writes nothing
+(`error: the output /p/main.cpp would overwrite the input file 'main.cpp'; nothing was written`). Archives found
+through `-L` are not checked.
 
 ### Check
 
@@ -115,8 +134,11 @@ With `--json`, stdout carries exactly one JSON document, also for exit code 2:
 - `files` lists the inputs as given.
 - Each diagnostic has `file` (`null` when the diagnostic has no file), `line`, `column` (1-based;
   `0` when there is no position), `severity` (`error` or `warning`) and `message`. When known it also
-  has `endLine`, `endColumn`, `code`, `suggestion` and the POU context fields `pouName`, `pouKind`,
-  `section`, `bodyLine` and `variableName`.
+  has `endLine`, `endColumn` (the column after the last one), `code`, `suggestion` and the POU context fields
+  `pouName`, `pouKind`, `memberName`, `memberKind`, `section`, `bodyLine` and `variableName`.
+- `memberName` is the METHOD, ACTION or PROPERTY of the POU that holds the diagnostic, in upper case, and
+  `memberKind` is `METHOD`, `ACTION`, `GET` or `SET` (the accessor of a PROPERTY). With them, `section` and
+  `bodyLine` are those of the member, not of the POU.
 - For exit code 2 the one diagnostic is the reason, with `line` and `column` 0.
 
 The check runs analysis only. A program that passes it can still fail later: in C++ code generation
@@ -124,7 +146,8 @@ or in `g++` (for example an interface-typed `VAR_INPUT` today).
 
 The check gives the warning a build gives for a VAR_IN_OUT bound to, or an address taken of, a shared
 CONFIGURATION global when tasks may run at the same time: the program has more than one task, or
-`--cxx-flags` defines `STRUCPP_THREADED`.
+`--cxx-flags` defines `STRUCPP_THREADED`. It also gives a build's warnings for a variable of a program
+instance or a global that the debugger cannot show (`is not debuggable`) or that `RETAIN` keeps only in part.
 
 ### Build
 
@@ -137,7 +160,8 @@ strucpp input.st -o output.cpp --build
 Requires `g++` (C++17) and `cc` (C11) on the system. The build process:
 
 1. Compiles ST to C++ (`.cpp` + `.hpp`)
-2. Generates a REPL `main.cpp` with embedded source, line maps, and program descriptors
+2. Generates a REPL `main.cpp` with embedded source, line maps, and program descriptors, in the folder of the `.cpp`;
+   it is `main_repl.cpp` where the program's own C++ file is `main.cpp`
 3. Compiles `isocline.c` (bundled line editor) as a C object
 4. Links everything into a standalone executable
 
@@ -152,6 +176,9 @@ strucpp source.st --test test1.st test2.st    # Multiple test files
 
 Compiles source and test files, generates a C++ test runner, builds and executes it. The exit code is 0 when all tests passed (see [Usage errors and exit codes](#usage-errors-and-exit-codes)). The tests
 of a run together may take 30 seconds; `--test-timeout <seconds>` sets another limit.
+
+With `--json` the warnings of the sources and the test files are in the report's `diagnostics`, beside the errors and with
+`"severity": "warning"`, and not on stderr. An entry there is no failure by itself: look at its `severity`, or at the exit code.
 
 ### Compile Library
 
@@ -290,13 +317,13 @@ Format is auto-detected. Extracts ST source from the binary/ZIP format, compiles
 
 ### Output
 
-| Flag                  | Description                                             |
-| --------------------- | ------------------------------------------------------- |
-| `-o, --output <path>` | Output file (compile) or directory (library/test modes) |
-| `--line-directives`   | Emit `#line` directives in C++ output                   |
-| `--source-comments`   | Include ST source as C++ comments                       |
-| `--no-line-mapping`   | Disable ST-to-C++ line mapping                          |
-| `-O <level>`          | Optimization level: 0, 1, or 2 (default: 0)             |
+| Flag                  | Description                                                                                                             |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `-o, --output <path>` | The C++ file (compile, build; [the names it gives](#compile-default)) or a directory (library modes)                    |
+| `--line-directives`   | Emit `#line` directives in C++ output                                                                                   |
+| `--source-comments`   | No effect; accepted for compatibility                                                                                   |
+| `--no-line-mapping`   | With `--build`: leave out the ST-to-C++ line map; the REPL's `code` command then shows the ST only                      |
+| `-O <level>`          | With `--build`: the `-O` level given to g++, 0, 1 or 2 (default: none given); the generated C++ is the same at each one |
 
 With `--line-directives`, each generated body is preceded by `#line N "<file>.st"` lines and followed by a
 `#line N "<output>.cpp"` (or `.hpp` in the header) that hands the rest of the file back to the generated file, so a
@@ -326,10 +353,10 @@ C++ diagnostic in code after a body points at the generated line, not at the bod
 | `--json`                            | With `--check` or `--test`: print one JSON report on stdout                                                                                                                                                                                                                                                                                      |
 | `--list-tests`                      | With `--test <file>`: list the TEST cases (name and line) without g++ or execution; `--json` gives the machine-readable form                                                                                                                                                                                                                     |
 | `--test-timeout <seconds>`          | With `--test`: the longest time the tests of the run may take together (default: 30; a fraction is allowed; `0`: no limit). See [TESTING.md](TESTING.md#how-it-works)                                                                                                                                                                            |
-| `-D NAME[=VALUE]`                   | Define a conditional-pragma name (`--define`, `-DNAME`; repeatable; the name is case-sensitive in `defined()`, and `{undefine}` in a source cannot remove it); an integer VALUE also defines a global constant (emits `constexpr size_t`). A name that is not an identifier is a usage error. See [DIALECTS.md](DIALECTS.md#conditional-pragmas) |
+| `-D NAME[=VALUE]`                   | Define a conditional-pragma name (`--define`, `-DNAME`; repeatable; the name is case-sensitive in `defined()`, and `{undefine}` in a source cannot remove it); an integer VALUE also defines a global constant (emits `constexpr int32_t`, or `constexpr int64_t` for a value past 32 bits). A name that is not an identifier is a usage error. A constant's name has no case: of `-D N=5 -D n=6` the last one counts, while `defined()` knows both names. See [DIALECTS.md](DIALECTS.md#conditional-pragmas) |
 | `--pragma-define NAME[=VALUE]`      | Define a conditional-pragma name only (repeatable): whatever VALUE is, no global constant. See [DIALECTS.md](DIALECTS.md#conditional-pragmas)                                                                                                                                                                                                    |
 | `--file-define <file>=NAME[=VALUE]` | Define a conditional-pragma name for input `<file>` only, on top of the project defines (repeatable; not with `--compile-lib` or `--compile-libs`): seen by `defined()` and `hasvalue()` in that file (over a project define of the same name), not by `project_defined()`. See [DIALECTS.md](DIALECTS.md#conditional-pragmas)                              |
-| `-d, --debug`                       | Enable debug output                                                                                                                                                                                                                                                                                                                              |
+| `-d, --debug`                       | Mark empty bodies and the set-up of tasks by comments in the C++; the code is the same                                                                                                                                                                                                                                                           |
 | `--strict`                          | Reject code that strict IEC compilers (matiec) reject; below                                                                                                                                                                                                                                                                                     |
 
 `--strict` applies in every mode that compiles ST (compile, build, `--test`, `--compile-lib`,
@@ -355,6 +382,8 @@ C++ diagnostic in code after a body points at the generated line, not at the bod
   `STRING[1__0]`; Ed. 3 Table 5; also refused under `--dialect iec-3`, see DIALECTS.md);
 - the reserved names ON, STEP and MOVE for a variable, POU, method, type, field, enum value,
   configuration, resource, task or program instance (a FUNCTION may still be named MOVE);
+- positional and named arguments in one call, `f(3, o => z)`: a call names all its arguments or none
+  (also refused under `--dialect iec-3`);
 - a FOR loop with no statement in its body (an empty statement, `DO ; END_FOR`, is a
   body), a function result that is discarded, a missing `;` after END_IF, END_CASE,
   END_FOR, END_WHILE or END_REPEAT, an FB call naming a parameter the FB lacks, and a
@@ -389,7 +418,8 @@ With no `--dialect` and no `--dialect-file` the compiler runs with the default f
 `array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`,
 `fb_input_read`, `default_var_external_access`, `qualified_only_attribute`, `var_in_out_constant`,
 `chained_assignments`, `persistent_variables`, `address_words`, `standard_parameter_names`,
-`pou_header_semicolon`, `duration_unit_fractions`, `multiline_strings` and `empty_constructs`
+`pou_header_semicolon`, `duration_unit_fractions`, `multiline_strings`,
+`bit_conversions_by_value`, `no_first_falling_edge`, `empty_constructs` and `task_without_priority`
 (its behaviour before profiles plus the default vendor syntax). The full
 feature registry is in [DIALECT_FEATURES.md](DIALECT_FEATURES.md). `--dialect iec-3`
 enables no feature; `--dialect iec` is refused with an error naming `iec-3`. The flags apply in every mode that compiles ST (compile, build, `--test`,
@@ -430,7 +460,7 @@ strucpp main.st -o main.cpp --feature -pointer_to
 | --------- | ------- |
 | 0 | Done: compiled (warnings may be present), every test passed, or the help or version was asked for |
 | 1 | The sources or test files have an error, a file cannot be read, g++ is missing or refuses the C++, a test failed or faulted, or a usage error not listed under 2 |
-| 2 | An unknown option, an option without its value, `-O` with another level than 0, 1 or 2, `--test` without a test file. Under `--check` and `--test --json` also where the check or the tests could not run, and under `--list-tests` where the files have an error |
+| 2 | An unknown option, an option without its value, `-O` with another level than 0, 1 or 2, `--test` without a test file, two modes in one command, an output that is an input file, `-o` with a `.hpp` name. Under `--check` and `--test --json` also where the check or the tests could not run, and under `--list-tests` where the files have an error |
 
 An option the CLI does not know stops it in every mode, before anything is compiled: `error: unknown option '--strictt'`. An option's
 value is the next argument; the forms `--dialect=iec-3` and `-O2` are refused and say so (`error: unknown option '--dialect=iec-3'; an option's value
@@ -530,7 +560,7 @@ Compilation failed:
 ```
 
 All errors include file, line, column, severity, and message. Compilation aborts on errors but continues on warnings.
-Warnings are printed when compilation fails too, and in `--test` (the sources' and the test files'),
+Warnings are printed when compilation fails too, and in `--test` (the sources' and the test files'; with `--json` they are in the report),
 `--compile-lib` and `--compile-libs` runs. Group diagnostics and warnings are prefixed with
 `[<library>] ` before the file and position, for example
 `[LibA] src/a.st:4:8: error: Undeclared variable 'missing_name'`; single-library output is unchanged.
