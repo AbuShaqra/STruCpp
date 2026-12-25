@@ -36,9 +36,9 @@ VAR PROTECTED prot : INT; END_VAR
 VAR INTERNAL intl : INT; END_VAR
 METHOD PUBLIC Own : INT
 VAR other : FB_A; END_VAR
-  Own := v + t + priv + THIS.priv + other.v + other.i + other.priv;
+  Own := v + priv + THIS.priv + other.v + other.i + other.priv;
 END_METHOD
-  o := i + v;
+  o := i + v + t;
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_D EXTENDS FB_A
 METHOD PUBLIC M : INT

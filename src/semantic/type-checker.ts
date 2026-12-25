@@ -39110,6 +39110,27 @@ export class TypeChecker {
         : v.subscripts.length === 0
           ? v.fieldAccess[v.fieldAccess.length - 1]
           : undefined;
+    // The bare `PT` of a block derived from a timer
+    if (
+      lastField === undefined &&
+      last === undefined &&
+      v.subscripts.length === 0 &&
+      !v.isDereference &&
+      v.name.toUpperCase() === "PT"
+    ) {
+      if (this.currentFBName === undefined) return false;
+      const local = scope.lookupLocal("PT");
+      const member = this.symbolTables
+        .getFBScope(this.currentFBName)
+        ?.lookupLocal("PT");
+      const timer =
+        local === undefined || local === member
+          ? this.stdTimerName(this.currentFBName)
+          : undefined;
+      if (timer === undefined) return false;
+      this.checkLtimePreset(timer, value, scope);
+      return true;
+    }
     if (lastField?.toUpperCase() !== "PT") return false;
     // The type holding PT: the target without its last step, typed silently.
     const owner: VariableExpression = {

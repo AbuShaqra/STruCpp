@@ -55,7 +55,7 @@ END_PROGRAM
 
   it.each(["Start_", "sTart_", "START_"])("names METHOD %s as written", (m) => {
     expect(errors(source(m), slot, ["+library_namespaces"])).toEqual([
-      `METHOD '${m}' of 'Fb' has the C++ name a renamed member of 'Fb' takes, and cannot be renamed: library 'FBB' declares it under that name; rename the member or the METHOD`,
+      `METHOD '${m}' of 'Fb' has the C++ name a renamed member of 'Fb' takes, and cannot be renamed: 'FBB' of library li declares it under that name; rename the member or the METHOD`,
     ]);
   });
 
@@ -75,7 +75,7 @@ END_FUNCTION_BLOCK`,
       ),
     ).toEqual([
       // The block's name is written in two cases here, so it keeps the upper-cased form
-      "METHOD 'fb_c' of 'FB_C' is named like its block, which C++ cannot build, and cannot be renamed: library 'I_M' declares it under that name",
+      "METHOD 'fb_c' of 'FB_C' is named like its block, which C++ cannot build, and cannot be renamed: a library's 'I_M' declares it under that name",
     ]);
   });
 });

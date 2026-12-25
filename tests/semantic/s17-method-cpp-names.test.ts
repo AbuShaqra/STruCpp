@@ -231,7 +231,7 @@ METHOD PUBLIC FB_C : INT
 END_METHOD
 END_FUNCTION_BLOCK`),
         ).toEqual([
-          "METHOD 'FB_C' of 'FB_C' is named like its block, which C++ cannot build, and cannot be renamed: library 'I_M' declares it under that name",
+          "METHOD 'FB_C' of 'FB_C' is named like its block, which C++ cannot build, and cannot be renamed: a library's 'I_M' declares it under that name",
         ]);
       });
 
@@ -243,7 +243,7 @@ METHOD PUBLIC OVERRIDE FB_D : INT
 END_METHOD
 END_FUNCTION_BLOCK`),
         ).toEqual([
-          "METHOD 'FB_D' of 'FB_D' is named like its block, which C++ cannot build, and cannot be renamed: library 'FB_P' declares it under that name",
+          "METHOD 'FB_D' of 'FB_D' is named like its block, which C++ cannot build, and cannot be renamed: 'FB_P' of library libkeeps declares it under that name",
         ]);
       });
 

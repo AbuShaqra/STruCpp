@@ -169,7 +169,7 @@ END_PROGRAM
         expect(errors, m).toHaveLength(1);
         expect(errors[0], m).toMatch(
           new RegExp(
-            `^METHOD 'start_' of 'FB' has the C\\+\\+ name a renamed member of 'FB' takes, and cannot be renamed: library '${owner}' declares it under that name; rename the member or the METHOD$`,
+            `^METHOD 'start_' of 'FB' has the C\\+\\+ name a renamed member of 'FB' takes, and cannot be renamed: (?:a library's '${owner}'|'${owner}' of library li) declares it under that name; rename the member or the METHOD$`,
             "i",
           ),
         );

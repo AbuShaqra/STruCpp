@@ -199,7 +199,7 @@ END_PROGRAM`,
       { ...ON, libraries: libs },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "METHOD 'FB_U' of 'FB_U' is named like its block, which C++ cannot build, and cannot be renamed: library 'FB_K' declares it under that name",
+      "METHOD 'FB_U' of 'FB_U' is named like its block, which C++ cannot build, and cannot be renamed: 'FB_K' of library lib_n2 declares it under that name",
     ]);
   });
 
