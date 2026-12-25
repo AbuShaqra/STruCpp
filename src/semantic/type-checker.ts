@@ -293,10 +293,13 @@ import {
   untypedNotTarget,
 } from "./untyped-not.js";
 import {
+  foldConvertedConstant,
+  recordConfigurationConstants,
   foldIntegerConstant,
   foldStoredConstant,
   subrangeBounds,
 } from "./subrange-values.js";
+import { INTEGER_TYPES, type IntegerType } from "./calculation-type.js";
 import { fateOfStore } from "./store-fate.js";
 import {
   inputOrderKnown,
@@ -3032,6 +3035,7 @@ export class TypeChecker {
     this.addressStoresReported.clear();
     this.misalignedReported.clear();
     this.ast = ast;
+    recordConfigurationConstants(ast, this.symbolTables.globalScope);
     this.markReturnedInstances(ast);
     this.collectWriteTargets([ast]);
     this.warnEnumNameClashes(ast);
@@ -9777,6 +9781,10 @@ export class TypeChecker {
     const e = unparenthesized(index);
     const folded = foldIntegerConstant(e, scope, true);
     if (folded !== undefined) return folded;
+    if (e.kind === "FunctionCallExpression") {
+      const converted = this.constantConversion(e, scope);
+      if (converted !== undefined) return converted;
+    }
     if (e.kind !== "VariableExpression") {
       return this.leavesItsType(e, scope)
         ? undefined
@@ -9804,6 +9812,52 @@ export class TypeChecker {
     // A bare value is known by its type
     if (e.fieldAccess.length === 0) this.resolveExprType(e, scope);
     return this.namedLabelValue(e, scope);
+  }
+
+  /** The value of `TO_INT(K)` or `REAL_TO_INT(R)` of a constant, as the types of its name hold it. */
+  private constantConversion(
+    call: FunctionCallExpression,
+    scope: Scope,
+  ): bigint | undefined {
+    const name = /^(?:([A-Z]+)_)?TO_([A-Z]+)$/.exec(
+      call.functionName.toUpperCase(),
+    );
+    const argument = call.arguments[0];
+    const target = INTEGER_TYPES[canonicalElementaryName(name?.[2] ?? "")];
+    if (
+      name === null ||
+      target === undefined ||
+      argument === undefined ||
+      call.arguments.length !== 1 ||
+      argument.isOutput ||
+      call.instance !== undefined ||
+      (call.libraryFunction !== undefined &&
+        call.libraryFunction !== STD_FUNCTIONS_LIBRARY) ||
+      this.findUserFunction(call.functionName) !== undefined ||
+      this.ownMethod(call.functionName) !== undefined ||
+      this.symbolTables
+        .libraryFunctionsNamed(call.functionName)
+        .some((fn) => fn.libraryName !== STD_FUNCTIONS_LIBRARY)
+    ) {
+      return undefined;
+    }
+    const value =
+      this.constantIndexValue(argument.value, scope) ??
+      foldConvertedConstant(argument.value, scope);
+    if (value === undefined) return undefined;
+    const held = (v: bigint, t: IntegerType): bigint =>
+      t.signed ? BigInt.asIntN(t.bits, v) : BigInt.asUintN(t.bits, v);
+    if (name[1] === undefined) return held(value, target);
+    const from = canonicalElementaryName(name[1]);
+    const source = INTEGER_TYPES[from];
+    if (source !== undefined) return held(held(value, source), target);
+    // A REAL holds integers up to 2**24 exactly
+    const exact = from === "REAL" ? 1n << 24n : 1n << 53n;
+    return (from === "REAL" || from === "LREAL") &&
+      value <= exact &&
+      value >= -exact
+      ? held(value, target)
+      : undefined;
   }
 
   /** Whether a calculation of constants in `e` has no value in the type it is computed in. */
