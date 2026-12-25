@@ -290,7 +290,8 @@ export function inheritedMemberClashes(
 ): OopProblem[] {
   const inherited = new Map<string, string>();
   for (const base of bases) {
-    for (const member of [...ownMethods(base), ...base.properties]) {
+    const methods = base.methods.filter((m) => m.fromAccessor !== true);
+    for (const member of [...methods, ...base.properties]) {
       const upper = member.name.toUpperCase();
       if (member.visibility === "PRIVATE" || inherited.has(upper)) continue;
       inherited.set(

@@ -74,6 +74,13 @@ function declaresVariable(blocks: readonly VarBlock[], upper: string): boolean {
   );
 }
 
+/** Whether `blocks` declare `upper` as a variable a derived block has too: one not PRIVATE. */
+const passesOn = (blocks: readonly VarBlock[], upper: string): boolean =>
+  declaresVariable(
+    blocks.filter((b) => b.access?.[0] !== "PRIVATE"),
+    upper,
+  );
+
 /** The FUNCTION_BLOCKs `fb` extends, nearest first (stops on a cycle). */
 function baseChain(
   fb: FunctionBlockDeclaration,
@@ -94,12 +101,14 @@ function baseChain(
     }
     chain.push({
       name: base.name,
-      methods: base.methods.map((m) => ({
-        name: m.name,
-        fromAction: m.fromAction === true,
-        returnsOrTakes: returnsOrTakes(m),
-      })),
-      declares: (name) => declaresVariable(base.varBlocks, name),
+      methods: base.methods
+        .filter((m) => m.visibility !== "PRIVATE")
+        .map((m) => ({
+          name: m.name,
+          fromAction: m.fromAction === true,
+          returnsOrTakes: returnsOrTakes(m),
+        })),
+      declares: (name) => passesOn(base.varBlocks, name),
     });
     next = base.extends;
   }
@@ -129,16 +138,18 @@ function libraryChain(
         ...block.inputs,
         ...block.outputs,
         ...block.inouts,
-        ...(block.locals ?? []),
+        ...(block.locals ?? []).filter((v) => v.access !== "PRIVATE"),
       ].map((v) => v.name.toUpperCase()),
     );
     chain.push({
       name: block.name,
-      methods: (block.methods ?? []).map((m) => ({
-        name: m.name,
-        fromAction: m.fromAction === true,
-        returnsOrTakes: m.returnType !== undefined || m.parameters.length > 0,
-      })),
+      methods: (block.methods ?? [])
+        .filter((m) => m.visibility !== "PRIVATE")
+        .map((m) => ({
+          name: m.name,
+          fromAction: m.fromAction === true,
+          returnsOrTakes: m.returnType !== undefined || m.parameters.length > 0,
+        })),
       declares: (upper) => variables.has(upper),
     });
     library = block.library;

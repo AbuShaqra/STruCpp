@@ -1246,14 +1246,21 @@ function serializeProperty(prop: PropertyDeclaration): LibraryPropertyEntry {
 }
 
 /** The block's VAR_TEMP members for the manifest, when it has any. */
-function serializeTemps(fb: FunctionBlockDeclaration): {
-  temps?: LibraryVarType[];
-} {
+function serializeTemps(
+  fb: FunctionBlockDeclaration,
+  ctx: MemberManglingContext,
+): { temps?: LibraryVarType[] } {
   const temps = fb.varBlocks
     .filter((b) => b.blockType === "VAR_TEMP")
     .flatMap((b) =>
       b.declarations.flatMap((d) =>
-        d.names.map((n) => serializeVarType(n, d.type)),
+        d.names.map((n) => {
+          const cppName = mangledMemberName(n, d.type.name, ctx);
+          return {
+            ...serializeVarType(n, d.type),
+            ...(cppName !== n ? { cppName } : {}),
+          };
+        }),
       ),
     );
   return temps.length > 0 ? { temps } : {};
@@ -1737,7 +1744,7 @@ function buildLibraryManifest(
                     ...accessorEffects(input.result.pouEffects, fb.name, p),
                   })),
                   ...serializeEdgeInputs(fb),
-                  ...serializeTemps(fb),
+                  ...serializeTemps(fb, manglingCtx(fb)),
                   ...serializeMethodVariables(fb),
                   ...fbInitFields(input.result.fbInitBlocks, fb.name),
                   ...(input.result.fbExitTypes?.has(fb.name.toUpperCase()) ===

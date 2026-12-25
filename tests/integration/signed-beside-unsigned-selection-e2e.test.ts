@@ -46,6 +46,8 @@ const FORMS: [string, number][] = [
   ["b := SEL(t, ud, d) < ud; @ := SEL(b, 0.0, 1.0);", 1],
   ["@ := SEL(t, ud, d) - ud;", -12],
   ["@ := MAX(SEL(t, ud, d), ud);", 7],
+  ["CASE SEL(t, ud, d) OF -5: @ := 1; ELSE @ := 2; END_CASE", 1],
+  ["CASE MUX(1, ud, i) OF -5: @ := 1; ELSE @ := 2; END_CASE", 1],
   ["@ := SEL(FALSE, SEL(t, ud, d), ud);", -5],
 ];
 
