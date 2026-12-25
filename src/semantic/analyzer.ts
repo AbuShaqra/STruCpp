@@ -3946,48 +3946,48 @@ export class SemanticAnalyzer {
                   ? { isInOutConstant: true as const }
                   : {}),
               });
+            }
 
-              // Track located variables for validation.
-              //
-              // Only VAR and VAR_GLOBAL may own an address (see
-              // LOCATABLE_BLOCK_TYPES). Report and do NOT record the declaration,
-              // so a located VAR_EXTERNAL cannot also collide with the global that
-              // legitimately claims the address.
-              if (
-                decl.address &&
-                !isWildcardAddress(decl.address) &&
-                !LOCATABLE_BLOCK_TYPES.has(block.blockType)
-              ) {
+            // Track located variables for validation.
+            //
+            // Only VAR and VAR_GLOBAL may own an address (see
+            // LOCATABLE_BLOCK_TYPES). Report and do NOT record the declaration,
+            // so a located VAR_EXTERNAL cannot also collide with the global that
+            // legitimately claims the address.
+            if (
+              decl.address &&
+              !isWildcardAddress(decl.address) &&
+              !LOCATABLE_BLOCK_TYPES.has(block.blockType)
+            ) {
+              this.addError(
+                `Variable '${name}' in ${block.blockType} cannot have a location ('AT ${decl.address}'). Only VAR and VAR_GLOBAL declarations may be located.` +
+                  (block.blockType === "VAR_EXTERNAL"
+                    ? ` A VAR_EXTERNAL references storage owned by a CONFIGURATION VAR_GLOBAL — declare the address on that VAR_GLOBAL and drop it here.`
+                    : ` Move '${name}' to a VAR block, or to CONFIGURATION VAR_GLOBAL if other POUs need it.`),
+                decl.sourceSpan.startLine,
+                decl.sourceSpan.startCol,
+                decl.sourceSpan.file,
+              );
+            } else if (decl.address && !isWildcardAddress(decl.address)) {
+              const parsed = parseAddress(decl.address);
+              if (parsed) {
+                this.locatedVars.push({
+                  name,
+                  address: decl.address,
+                  parsed,
+                  typeName: decl.type.name,
+                  scopeType,
+                  scopeName,
+                  ...(methodName !== undefined ? { methodName } : {}),
+                  declaration: decl,
+                });
+              } else {
                 this.addError(
-                  `Variable '${name}' in ${block.blockType} cannot have a location ('AT ${decl.address}'). Only VAR and VAR_GLOBAL declarations may be located.` +
-                    (block.blockType === "VAR_EXTERNAL"
-                      ? ` A VAR_EXTERNAL references storage owned by a CONFIGURATION VAR_GLOBAL — declare the address on that VAR_GLOBAL and drop it here.`
-                      : ` Move '${name}' to a VAR block, or to CONFIGURATION VAR_GLOBAL if other POUs need it.`),
+                  unusableAddressMessage(decl),
                   decl.sourceSpan.startLine,
                   decl.sourceSpan.startCol,
                   decl.sourceSpan.file,
                 );
-              } else if (decl.address && !isWildcardAddress(decl.address)) {
-                const parsed = parseAddress(decl.address);
-                if (parsed) {
-                  this.locatedVars.push({
-                    name,
-                    address: decl.address,
-                    parsed,
-                    typeName: decl.type.name,
-                    scopeType,
-                    scopeName,
-                    ...(methodName !== undefined ? { methodName } : {}),
-                    declaration: decl,
-                  });
-                } else {
-                  this.addError(
-                    unusableAddressMessage(decl),
-                    decl.sourceSpan.startLine,
-                    decl.sourceSpan.startCol,
-                    decl.sourceSpan.file,
-                  );
-                }
               }
             }
           } catch (err) {
@@ -9296,10 +9296,10 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Option A: every input without an initial value is mandatory. Resolve the
-   * call's named/positional arguments to parameter slots (mirroring the
-   * codegen's argument reordering) and error if any mandatory input is left
-   * unsupplied.
+   * The inputs without an initial value that a call leaves out: an error in a
+   * list with positional arguments and with
+   * required_function_inputs, else a formal list may be incomplete (Ed. 3,
+   * 6.6.1.4). The slots are resolved as codegen reorders the arguments.
    */
   private checkRequiredFunctionInputs(
     expr: FunctionCallExpression,
@@ -9334,8 +9334,16 @@ export class SemanticAnalyzer {
     const missing = required
       .filter((p) => !satisfied.has(p.name))
       .map((p) => p.name);
+    const implicit = this.implicitParameterNames(sym);
+    if (
+      userArgs.length > 0 &&
+      positional.length === 0 &&
+      !hasFeature(this.features, FEATURES.required_function_inputs) &&
+      !missing.some((n) => implicit.has(n))
+    ) {
+      return;
+    }
     if (missing.length > misnamed) {
-      const implicit = this.implicitParameterNames(sym);
       this.addError(
         `'${expr.functionName.toUpperCase()}' is missing required input${
           missing.length > 1 ? "s" : ""

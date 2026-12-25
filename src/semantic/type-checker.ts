@@ -4649,6 +4649,15 @@ export class TypeChecker {
       );
       return;
     }
+    if (!hasFeature(this.features, FEATURES.constant_bit_access)) {
+      this.addError(
+        `A bit selected by the constant '${name}' needs the feature constant_bit_access; write the number of the bit`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      this.hint(FEATURES.constant_bit_access);
+    }
     // A VAR_INPUT CONSTANT has the value its call gives it
     const value =
       sym.kind === "constant" && sym.isInput === true
@@ -11096,6 +11105,7 @@ export class TypeChecker {
             this.untypedWithBitString(expr, leftType, rightType) ??
             this.untypedWithInteger(expr, leftType, rightType) ??
             this.usintWithSigned(expr, leftType, rightType) ??
+            this.lintWithUlint(leftType, rightType) ??
             getCommonType(leftType, rightType) ??
             getCommonType(
               this.numberBaseOf(leftType),
@@ -11116,6 +11126,14 @@ export class TypeChecker {
     if (type) expr.resolvedType = type;
     this.markUnsignedDifference(expr);
     return type;
+  }
+
+  /** LINT for a ULINT and a LINT in either order: no type holds both. */
+  private lintWithUlint(left: IECType, right: IECType): IECType | undefined {
+    const names = [left, right].map((t) => this.integerOrBitBase(t));
+    return names.includes("LINT") && names.includes("ULINT")
+      ? ELEMENTARY_TYPES["LINT"]
+      : undefined;
   }
 
   /**
@@ -47471,6 +47489,7 @@ export class TypeChecker {
     if (missing.length === 0) return;
     this.reportMissingInputs(expr, kind, name, missing, {
       positional: positional.length > 0 && !mixed,
+      unnamed: positional.length > 0 || args.length === 0,
       strict,
     });
   }
@@ -47573,13 +47592,19 @@ export class TypeChecker {
     kind: "FUNCTION" | "FUNCTION_BLOCK" | "METHOD" | "ACTION",
     name: string,
     missing: readonly CallParameter[],
-    call: { positional: boolean; strict: boolean },
+    call: { positional: boolean; unnamed: boolean; strict: boolean },
   ): void {
-    if (kind === "FUNCTION") return;
+    if (
+      kind === "FUNCTION" &&
+      (call.unnamed ||
+        hasFeature(this.features, FEATURES.required_function_inputs))
+    ) {
+      return;
+    }
     const { startLine, startCol, file } = expr.sourceSpan;
     const several = missing.length > 1;
     const list = missing.map((p) => `'${p.name}'`).join(", ");
-    if (kind === "METHOD") {
+    if (kind === "METHOD" || kind === "FUNCTION") {
       if (call.positional) {
         this.addError(
           `'${name}' is missing required input${several ? "s" : ""}: ${missing.map((p) => p.name).join(", ")}`,

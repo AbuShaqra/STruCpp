@@ -131,6 +131,8 @@ const EXPECTED_FEATURE_IDS = [
   "no_positional_block_arguments",
   "enum_bit_patterns",
   "no_ltime_timer_presets",
+  "required_function_inputs",
+  "constant_bit_access",
 ];
 
 const DEFAULT_FEATURE_IDS = [
@@ -141,6 +143,7 @@ const DEFAULT_FEATURE_IDS = [
   "bit_conversions_by_value",
   "chained_assignments",
   "char_integer_compare",
+  "constant_bit_access",
   "contextual_keyword_names",
   "default_var_external_access",
   "duration_unit_fractions",
@@ -167,6 +170,7 @@ const DEFAULT_FEATURE_IDS = [
   "ref_assign",
   "reference_property_writes",
   "reference_to",
+  "required_function_inputs",
   "set_reset_assignments",
   "short_circuit_boolean_ops",
   "st_actions",

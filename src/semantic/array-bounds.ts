@@ -4512,6 +4512,32 @@ export function resolveArrayBounds(
     }
     return undefined;
   };
+  /** The literal behind the name of a global constant of the character type `type`. */
+  const characterConstant = (
+    expr: Expression,
+    type: string,
+  ): Expression | undefined => {
+    let value: Expression | undefined = expr;
+    for (let depth = 0; value !== undefined && depth < 32; depth++) {
+      while (value.kind === "ParenthesizedExpression") value = value.expression;
+      if (value.kind === "LiteralExpression") {
+        return depth > 0 && characterLiteral(value) !== undefined
+          ? { ...value, sourceSpan: expr.sourceSpan }
+          : undefined;
+      }
+      if (
+        value.kind !== "VariableExpression" ||
+        value.fieldAccess.length > 0 ||
+        value.subscripts.length > 0 ||
+        value.isDereference ||
+        resolver.nonIntegerType(value) !== type
+      ) {
+        return undefined;
+      }
+      value = globalConstantInitializer(value.name);
+    }
+    return undefined;
+  };
   /**
    * What `name` is in `scope`, at the innermost level declaring it: null for a
    * variable or a constant without a value; for a constant its initial value
@@ -4896,6 +4922,9 @@ export function resolveArrayBounds(
         continue;
       }
       last = undefined;
+      if (characters) {
+        member.value = characterConstant(member.value, stored) ?? member.value;
+      }
       const text = characters ? characterLiteral(member.value) : undefined;
       if (text !== undefined) {
         // Its length and kind are the type checker's (checkEnumTextValues)

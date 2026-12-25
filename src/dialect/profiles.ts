@@ -67,6 +67,8 @@ const DEFAULT_PROFILE_FEATURE_IDS = [
   "no_first_falling_edge",
   "empty_constructs",
   "task_without_priority",
+  "required_function_inputs",
+  "constant_bit_access",
 ] as const satisfies readonly FeatureId[];
 
 /** The profile whose features apply when no dialect is selected. */
