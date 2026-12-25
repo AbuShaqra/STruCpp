@@ -56024,6 +56024,7 @@ export class TypeChecker {
   /**
    * Whether `X_TO_Y`, X a duration, a date, a string or a character, or `TO_Y`,
    * Y a duration or a date, is given a POINTER TO or REF_TO; reported once.
+   * With pointer_time_conversions, `TO_Y` converts a POINTER TO's address.
    */
   private refusePointerConversion(
     expr: FunctionCallExpression,
@@ -56042,6 +56043,23 @@ export class TypeChecker {
     if (!refuses || !this.isStandardFunctionCall(expr, scope)) return false;
     const got = this.pointerValueText(arg.value, scope);
     if (got === undefined) return false;
+    const converted = from === undefined && got.startsWith("POINTER TO ");
+    if (
+      converted &&
+      hasFeature(this.features, FEATURES.pointer_time_conversions)
+    ) {
+      if (!this.refusedPointerConversions.has(expr)) {
+        this.refusedPointerConversions.add(expr);
+        const { startLine, startCol, file } = arg.value.sourceSpan;
+        this.addWarning(
+          `'${name}' converts the address itself, got ${got}: write '^' after the pointer to convert what it points to, or write ${name}(TO_LWORD(...)) if the address is meant`,
+          startLine,
+          startCol,
+          file,
+        );
+      }
+      return false;
+    }
     if (!this.refusedPointerConversions.has(expr)) {
       this.refusedPointerConversions.add(expr);
       const { startLine, startCol, file } = arg.value.sourceSpan;
@@ -56053,6 +56071,7 @@ export class TypeChecker {
         startCol,
         file,
       );
+      if (converted) this.hint(FEATURES.pointer_time_conversions);
     }
     return true;
   }

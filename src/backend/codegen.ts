@@ -26866,6 +26866,18 @@ export class CodeGenerator {
         if (stdFunc.params[0]?.types !== undefined && args.length > 0) {
           args[0] = this.atElementaryType(args[0]!, expr.arguments[0]?.value);
         }
+        // An address converts to a duration or a date in the units of a number
+        if (
+          stdFunc.isConversion &&
+          stdFunc.specificReturnType !== undefined &&
+          expr.arguments[0]?.value.addressInto !== undefined
+        ) {
+          args[0] = this.scaleConversionArg(
+            args[0]!,
+            "LWORD",
+            stdFunc.specificReturnType.toUpperCase(),
+          );
+        }
         if (BYTE_ORDER_FUNCTIONS.has(nameUpper)) {
           this.addByteOrderSwap(args, expr);
         }

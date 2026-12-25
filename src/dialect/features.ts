@@ -678,6 +678,11 @@ export const FEATURES = Object.freeze(
       summary: "a bit selected by a constant's name (w.K)",
       constructs: ["bit selected by a constant"],
     },
+    pointer_time_conversions: {
+      docs: "`TO_TIME(p)`, `TO_LTIME(p)`, `TO_DT(p)` and the other conversions to a duration or a date convert the address a POINTER TO holds, with a warning; without it they are refused",
+      summary: "TO_TIME, TO_DT ... of a pointer's address",
+      constructs: ["address converted to a duration or a date"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 
