@@ -206,3 +206,49 @@ END_PROGRAM`,
     expect(result.cppCode).not.toContain("static_cast<LINT_t>");
   });
 });
+
+describe("a minus before an unsigned difference", () => {
+  const source = (body: string): string => `PROGRAM Main
+VAR ud : UDINT := 7; u2 : UDINT := 3; us : USINT := 3; ul : ULINT := 7; r : ARRAY[1..4] OF LINT; b : BOOL; END_VAR
+${body}
+END_PROGRAM
+`;
+
+  it.skipIf(!hasGpp)("negates the value below 0", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-minus-"));
+    try {
+      const result = compile(
+        source(
+          "r[1] := -(u2 - ud); r[2] := -(us - ud); r[3] := -(ud - u2); r[4] := -(-ud);",
+        ),
+        {},
+      );
+      expect(result.errors).toEqual([]);
+      expect(
+        compileAndRunStandalone({
+          tempDir,
+          pchPath: createPCH(tempDir),
+          headerCode: result.headerCode,
+          cppCode: result.cppCode,
+          testName: "minus",
+          mainCode:
+            "#include <iostream>\nint main() { strucpp::Program_MAIN p; p.run(); for (int i = 1; i <= 4; i++) std::cout << p.R[i].get() << ' '; }\n",
+        }).trim(),
+      ).toBe("4 4 -4 7");
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("warns once of a ULINT difference computed as LINT", () => {
+    const warned = (body: string): string[] =>
+      compile(source(body), {})
+        .warnings.map((w) => w.message)
+        .filter((m) => m.includes("computed as LINT"));
+    expect(warned("b := (ul - 1) > (us - 1);")).toEqual([
+      "This ULINT difference is computed as LINT beside a signed value: from 2^63 on it counts as negative; convert one of them",
+    ]);
+    expect(warned("b := (ud - 1) > (us - 1);")).toEqual([]);
+    expect(warned("b := (ul - 1) > ul;")).toEqual([]);
+  });
+});

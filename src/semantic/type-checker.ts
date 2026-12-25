@@ -14887,6 +14887,14 @@ export class TypeChecker {
     if (expr.operator === "-") {
       const signed = this.signedNarrowType(expr);
       if (signed !== undefined) expr.signedAs = signed;
+      // `-(ud - ud2)`: the difference below 0, not its unsigned number
+      if (
+        signed === "LINT" &&
+        !hasFeature(this.features, FEATURES.unsigned_arithmetic) &&
+        this.holdsUnsignedDifference(expr.operand)
+      ) {
+        this.computeSigned(expr.operand);
+      }
     }
     if (
       expr.operator !== "-" ||
@@ -50268,6 +50276,7 @@ export class TypeChecker {
   /**
    * `-ud` and `ud - 10` beside an operand that C++ holds as a signed number
    * (`us - 5`) are computed as LINT too: a wrapped one is a large number there.
+   * LINT does not hold the upper half of a ULINT: that warns.
    */
   private signBesideSigned(operands: readonly Expression[]): void {
     if (
@@ -50281,9 +50290,33 @@ export class TypeChecker {
         signedComputeType(e) === undefined &&
         this.holdsUnsignedDifference(e)
       ) {
+        this.warnPastLint(e);
         this.computeSigned(e);
       }
     }
+  }
+
+  private readonly pastLintReported = new WeakSet<Expression>();
+
+  private warnPastLint(e: Expression): void {
+    const base =
+      e.resolvedType === undefined
+        ? undefined
+        : this.integerOrBitBase(e.resolvedType);
+    if (
+      base === undefined ||
+      UNSIGNED_BITS[base] !== 64 ||
+      this.pastLintReported.has(e)
+    ) {
+      return;
+    }
+    this.pastLintReported.add(e);
+    this.addWarning(
+      `This ${base} difference is computed as LINT beside a signed value: from 2^63 on it counts as negative; convert one of them`,
+      e.sourceSpan.startLine,
+      e.sourceSpan.startCol,
+      e.sourceSpan.file,
+    );
   }
 
   /**
