@@ -1363,12 +1363,21 @@ export class SemanticAnalyzer {
         conflict.memberCollision === true && isUserDefinedType(methodUpper);
       if (own === undefined && !hidesType) continue;
       const at = own?.nameSpan ?? own?.sourceSpan ?? decl.sourceSpan;
+      const libraryName =
+        conflict.libraryOwner === undefined
+          ? undefined
+          : this.symbolTables.lookupFunctionBlock(conflict.libraryOwner)
+              ?.libraryName;
+      const declarer =
+        libraryName === undefined
+          ? `a library's '${conflict.libraryOwner}'`
+          : `'${conflict.libraryOwner}' of library ${libraryName}`;
       this.addError(
         hidesType
-          ? `METHOD '${conflict.method}' of library '${conflict.libraryOwner}' hides the type of its name, which '${decl.name}' uses, in C++; rename the type, or use it outside '${decl.name}'`
+          ? `METHOD '${conflict.method}' of ${declarer} hides the type of its name, which '${decl.name}' uses, in C++; rename the type, or use it outside '${decl.name}'`
           : conflict.memberCollision === true
-            ? `METHOD '${conflict.method}' of '${decl.name}' has the C++ name a renamed member of '${decl.name}' takes, and cannot be renamed: library '${conflict.libraryOwner}' declares it under that name; rename the member or the METHOD`
-            : `METHOD '${conflict.method}' of '${decl.name}' is named like its block, which C++ cannot build, and cannot be renamed: library '${conflict.libraryOwner}' declares it under that name`,
+            ? `METHOD '${conflict.method}' of '${decl.name}' has the C++ name a renamed member of '${decl.name}' takes, and cannot be renamed: ${declarer} declares it under that name; rename the member or the METHOD`
+            : `METHOD '${conflict.method}' of '${decl.name}' is named like its block, which C++ cannot build, and cannot be renamed: ${declarer} declares it under that name`,
         at.startLine,
         at.startCol,
         at.file,
@@ -2811,10 +2820,16 @@ export class SemanticAnalyzer {
     // Own properties, then each base FB's (nearest wins)
     const provided = new Map<string, PropertyDeclaration>();
     const seen = new Set<string>();
+    /** `GET.P`, `SET.P`: an accessor may come from a level above the nearest PROPERTY. */
+    const providedAccessors = new Set<string>();
     const provide = (properties: readonly PropertyDeclaration[]): void => {
       for (const p of properties) {
         const key = p.name.toUpperCase();
-        if (!provided.has(key)) provided.set(key, p);
+        const nearest = !provided.has(key);
+        if (nearest) provided.set(key, p);
+        if (!nearest && (p.isAbstract || p.visibility !== "PUBLIC")) continue;
+        if (p.getter !== undefined) providedAccessors.add(`GET.${key}`);
+        if (p.setter !== undefined) providedAccessors.add(`SET.${key}`);
       }
     };
     let current: FunctionBlockDeclaration | undefined = fb;
@@ -2895,8 +2910,16 @@ export class SemanticAnalyzer {
           continue;
         }
         const accessors: [string, boolean, boolean][] = [
-          ["GET", req.getter !== undefined, property.getter !== undefined],
-          ["SET", req.setter !== undefined, property.setter !== undefined],
+          [
+            "GET",
+            req.getter !== undefined,
+            providedAccessors.has(`GET.${key}`),
+          ],
+          [
+            "SET",
+            req.setter !== undefined,
+            providedAccessors.has(`SET.${key}`),
+          ],
         ];
         for (const [accessor, wanted, has] of accessors) {
           if (!wanted || has) continue;
@@ -12794,6 +12817,23 @@ export class SemanticAnalyzer {
       case "VariableExpression":
         if (expr.enumType !== undefined) break;
         if (
+          expr.libraryQualified !== undefined &&
+          expr.globalList === undefined &&
+          !this.hasExternalCode &&
+          this.symbolTables.globalScope.lookup(expr.name.toUpperCase())
+            ?.kind === "function" &&
+          // Not the program's own FUNCTION of the C++ name of a library's global
+          this.symbolTables.globalScope.definedByLibrary(expr.name)
+        ) {
+          const { startLine, startCol, file } = expr.sourceSpan;
+          this.addError(
+            `'${expr.name}' of library ${expr.libraryQualified} names a function; call it with '(...)'`,
+            startLine,
+            startCol,
+            file,
+          );
+        }
+        if (
           expr.globalList === undefined &&
           expr.libraryQualified === undefined &&
           !this.listRefused.has(expr) &&
@@ -13980,6 +14020,52 @@ export class SemanticAnalyzer {
     this.typeNameErrors.add(this.errors[this.errors.length - 1]!);
   }
 
+  /** The block whose VAR_TEMP `upper` names in a METHOD or PROPERTY, which cannot reach it. */
+  private blockTempOwner(
+    upper: string,
+    scope: Scope,
+    ctx: UndeclaredVarContext,
+  ): string | undefined {
+    if (
+      ctx.fbName === undefined ||
+      ctx.valueless === "ACTION" ||
+      (ctx.methodName === undefined && ctx.propertyName === undefined) ||
+      ctx.methodName?.toUpperCase() === upper ||
+      ctx.propertyName?.toUpperCase() === upper
+    ) {
+      return undefined;
+    }
+    // A local of the METHOD or accessor; an accessor may be walked in the block's own scope
+    const local = scope.lookupLocal(upper);
+    if (
+      local !== undefined &&
+      local !== this.symbolTables.getFBScope(ctx.fbName)?.lookupLocal(upper)
+    ) {
+      return undefined;
+    }
+    const seen = new Set<FunctionBlockSymbol>();
+    let sym = this.symbolTables.lookupFunctionBlock(ctx.fbName);
+    while (sym !== undefined && !seen.has(sym)) {
+      seen.add(sym);
+      const block = sym.declaration.varBlocks.find((b) =>
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        ),
+      );
+      if (block !== undefined) {
+        return block.blockType === "VAR_TEMP" ? sym.name : undefined;
+      }
+      if (sym.temps?.some((v) => v.name.toUpperCase() === upper) === true) {
+        return sym.name;
+      }
+      if (declarationNamed(sym.declaration.properties, upper) !== undefined) {
+        return undefined;
+      }
+      sym = this.symbolTables.lookupFunctionBlockBase(sym);
+    }
+    return undefined;
+  }
+
   /**
    * Check whether a name is declared in the current scope chain or context.
    */
@@ -13993,6 +14079,16 @@ export class SemanticAnalyzer {
     if (this.namesValuelessPou(upper, scope, ctx)) {
       this.addError(
         `${ctx.valueless} '${name}' has no result: its name is no variable in its body`,
+        sourceSpan.startLine,
+        sourceSpan.startCol,
+        sourceSpan.file,
+      );
+      return;
+    }
+    const tempOwner = this.blockTempOwner(upper, scope, ctx);
+    if (tempOwner !== undefined) {
+      this.addError(
+        `'${name}' is a VAR_TEMP of FUNCTION_BLOCK '${tempOwner}': only the block's body and its ACTIONs reach it, not a METHOD or PROPERTY`,
         sourceSpan.startLine,
         sourceSpan.startCol,
         sourceSpan.file,

@@ -128,4 +128,19 @@ PROGRAM Main VAR t : TON := (PT := LTIME#1s); s : T_S; END_VAR END_PROGRAM`;
       ),
     ).toEqual([]);
   });
+
+  it("refuses the bare PT in the body of a derived timer, not a local of the name", () => {
+    const { errors } = compile(
+      `FUNCTION_BLOCK T2 EXTENDS TON VAR l : LTIME; END_VAR
+METHOD PUBLIC M VAR PT : LTIME; END_VAR PT := l; END_METHOD
+METHOD PUBLIC N PT := l; END_METHOD
+PT := l; END_FUNCTION_BLOCK
+PROGRAM Main VAR f : T2; END_VAR f(); END_PROGRAM`,
+      { libraries, ...TWINCAT_PROFILE },
+    );
+    expect(errors.map((e) => [e.line, e.message]).sort()).toEqual([
+      [3, refusal("TON")],
+      [4, refusal("TON")],
+    ]);
+  });
 });

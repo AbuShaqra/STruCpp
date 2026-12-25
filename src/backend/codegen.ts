@@ -6415,27 +6415,32 @@ export class CodeGenerator {
       for (const p of accessors) {
         const key = `.${p.name.toUpperCase()}`;
         if (adapted.has(p)) continue;
-        if (fb.properties.some((x) => `.${x.name.toUpperCase()}` === key)) {
-          continue;
-        }
-        const owner = ancestors.find((a) =>
-          a.properties.some((x) => `.${x.name.toUpperCase()}` === key),
-        );
-        const base = owner?.properties.find(
-          (x) => `.${x.name.toUpperCase()}` === key,
-        );
-        if (!owner || !base) continue;
+        // GET and SET may come from two levels
+        const source = (
+          has: "getter" | "setter",
+        ): { cppName: string; name: string } | undefined => {
+          const declares = (x: PropertyDeclaration): boolean =>
+            `.${x.name.toUpperCase()}` === key && x[has] !== undefined;
+          if (fb.properties.some(declares)) return undefined;
+          for (const a of ancestors) {
+            const base = a.properties.find(declares);
+            if (base) return { cppName: a.cppName, name: base.name };
+          }
+          return undefined;
+        };
         const type = this.mapTypeRefToCpp(p.type);
-        if (p.getter && base.getter && !done.has(`GET${key}`)) {
+        const getter = p.getter && source("getter");
+        if (getter && !done.has(`GET${key}`)) {
           done.add(`GET${key}`);
           lines.push(
-            `    ${type} get_${base.name}(${this.ownTypeParam("P", base.name, type, true)}) const override { return ${owner.cppName}::get_${base.name}(); }`,
+            `    ${type} get_${getter.name}(${this.ownTypeParam("P", getter.name, type, true)}) const override { return ${getter.cppName}::get_${getter.name}(); }`,
           );
         }
-        if (p.setter && base.setter && !done.has(`SET${key}`)) {
+        const setter = p.setter && source("setter");
+        if (setter && !done.has(`SET${key}`)) {
           done.add(`SET${key}`);
           lines.push(
-            `    void set_${base.name}(${type} ${base.name}) override { ${owner.cppName}::set_${base.name}(${base.name}); }`,
+            `    void set_${setter.name}(${type} ${setter.name}) override { ${setter.cppName}::set_${setter.name}(${setter.name}); }`,
           );
         }
       }
