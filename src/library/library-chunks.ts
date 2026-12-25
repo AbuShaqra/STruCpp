@@ -16,6 +16,7 @@
 
 import { externalCodeLines, inlineCMacros } from "../backend/c-macros.js";
 import { namedBitConstant, walkAST } from "../ast-utils.js";
+import { isRuntimeWord } from "./cpp-words.js";
 import { libraryGlobalsFbInitName } from "../semantic/fb-init.js";
 import type {
   ASTNode,
@@ -858,8 +859,9 @@ function typesNamedInCpp(
   for (const [, cast, word] of code.matchAll(
     /"(?:\\.|[^"\\])*"|\/\/.*|static_cast<(\w+)>|\b([A-Za-z_]\w*)\b/g,
   )) {
-    const named = (cast ?? word)?.toUpperCase();
-    if (named === undefined) continue;
+    const written = cast ?? word;
+    if (written === undefined || isRuntimeWord(written)) continue;
+    const named = written.toUpperCase();
     const type = named.startsWith("IEC_") ? named.slice(4) : named;
     if (cast === undefined && type === named && !type.includes("__")) continue;
     if (ownership.types.has(type)) names.add(type);

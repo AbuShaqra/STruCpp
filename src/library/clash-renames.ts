@@ -42,6 +42,7 @@ import type {
   LibraryManifest,
   StlibArchive,
 } from "./library-manifest.js";
+import { isRuntimeWord } from "./cpp-words.js";
 import { LibraryBlockResolver } from "./library-base.js";
 
 /** Each library's upper-cased declaration names to rename. */
@@ -729,6 +730,7 @@ function applyRenamings(
         for (const tok of `${chunk.header}\n${chunk.cpp}`.match(
           /[A-Za-z_][A-Za-z0-9_]*/g,
         ) ?? []) {
+          if (isRuntimeWord(tok)) continue;
           const out = names.get(tok.toUpperCase());
           if (out === undefined) continue;
           cppNames.set(tok, out);
