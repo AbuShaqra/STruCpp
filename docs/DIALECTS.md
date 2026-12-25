@@ -217,6 +217,8 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `accessor_access_specifiers`    | an access specifier on one accessor of a `PROPERTY`, `SET PROTECTED`, which replaces the `PROPERTY`'s for it ([below](#access-specifiers-of-get-and-set))                                                                                                                                                                                                                                                                                     |
 | `pou_access_specifiers`         | `PUBLIC`, `PRIVATE` and `PROTECTED` after `PROGRAM`, `FUNCTION`, `FUNCTION_BLOCK`, `INTERFACE` and `TYPE`, read without effect; `INTERNAL` there is IEC 61131-3's own (6.9.2) and needs no feature                                                                                                                                                                                                                                            |
 | `library_internal_access`       | a library that uses an `INTERNAL` declaration of another library builds, with a warning ([below](#internal-declarations-of-a-library)); a program's use is an error in every set                                                                                                                                                                                                                                                              |
+| `any_to_conversions`            | `ANY_TO_UDINT(x)` and the like, TwinCAT's other name of the overloaded conversions; IEC 61131-3 names them `TO_UDINT` (Table 22)                                                                                                                                                                                                                                                                                                              |
+| `empty_arrays`                  | an `ARRAY` whose upper bound is below its lower one, `ARRAY[1..0] OF INT`, has no element ([below](#arrays-without-elements)); without it the bounds are refused                                                                                                                                                                                                                                                                              |
 
 ### Query operators
 
@@ -657,6 +659,8 @@ When a feature is off the compile fails with an error at the construct's own lin
 | `SET PROTECTED ... END_SET` in a `PROPERTY` | `accessor_access_specifiers` | `Access specifier PROTECTED of SET needs the feature accessor_access_specifiers` |
 | `FUNCTION PUBLIC F` | `pou_access_specifiers` | `PUBLIC of a FUNCTION needs the feature pou_access_specifiers`; `INTERNAL` needs none |
 | `F()`, `INTERNAL` to another library, in a library | `library_internal_access` | `Library 'LibB' uses INTERNAL FUNCTION 'F' of library 'LibA', which is open to 'LibA' only` |
+| `ANY_TO_UDINT(x)` | `any_to_conversions` | `ANY_TO_UDINT needs the feature any_to_conversions; write TO_UDINT` |
+| `ARRAY[1..0] OF INT` | `empty_arrays` | `The upper bound 0 of an ARRAY dimension is below its lower bound 1; an ARRAY without elements needs the feature empty_arrays` |
 | `TO_DT(p)` of a `POINTER TO` | `pointer_time_conversions` | `'TO_DT' cannot convert an address, got POINTER TO BYTE: write '^' after the pointer to convert what it points to` |
 | `ARRAY[0..E1#B + 1]`, `V1 := E1#B + 1` (an operator on an enumeration in a constant) | `enum_integer_ops` | `'+' on the enumeration value 'E1#B' in a constant needs the feature enum_integer_ops`; an enumeration's own values may define its others, `White := Red OR Blue` |
 | `x := fb.M()`, `x := F()` of a METHOD or FUNCTION without a result | `void_call_results` | `METHOD 'M' returns no value: call it as a statement`; with the feature `x` gets its first `VAR_OUTPUT`, and one without any is refused with the same message, as is an ACTION |
@@ -1256,6 +1260,21 @@ by an older version refuses nothing until it is compiled again.
 The same holds for an `INTERNAL` `METHOD`, `PROPERTY`, `GET` or `SET` of a library's block (TwinCAT C0292, C0293), also in a block derived
 from it, bare or through `THIS^` and `SUPER^`: `Cannot call INTERNAL method 'M' of 'FB': it is open to library 'LibA' only.` A derived
 block outside the library cannot override it either. An archive of an older version has it as `PROTECTED`.
+
+### Arrays without elements
+
+With `empty_arrays` (TwinCAT set) an `ARRAY` whose upper bound is one below its lower one has no element: `ARRAY[1..0] OF INT`, or
+`ARRAY[1..N]` and `ARRAY[0..N - 1]` with a constant `N` of 0, as libraries declare what a parameter sizes. A loop over it runs no time, no
+`FB_init` runs, its `SIZEOF` is 0 and it takes no byte of a `STRUCT`, as in TwinCAT; an initial value for an element is an error.
+IEC 61131-3 speaks of a lower and an upper limit of an index range, so the other sets refuse it. An upper bound further below,
+`ARRAY[5..1]`, is an error in every set: TwinCAT 3.1.4026 refuses it (C0163), 3.1.4024 takes it.
+
+The size is that of the constant when the source is compiled: a library whose parameter a project raises is compiled again with the
+new value, as an archive keeps the sizes it was compiled with.
+
+A constant index outside the bounds of any `ARRAY` is an error in every set (IEC 61131-3, 6.4.4.5.1; TwinCAT C0049): `The index 5 is
+outside the bounds 1..3 of the ARRAY`. One known only at run time is a run-time fault. A conversion, standard function, `**` or bit operator of a named constant (`a[TO_INT(K)]`) and a
+constant of a CONFIGURATION or RESOURCE are not followed: such an index is checked at run time.
 
 ### Inputs left out of a call
 

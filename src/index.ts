@@ -202,6 +202,7 @@ import {
   libraryGroupDuplicateExportErrors,
   type LibraryGroupOwnership,
 } from "./library/library-ownership.js";
+import { lowerAnyConversions } from "./semantic/any-conversions.js";
 import { constantReads, type ConstantReads } from "./library/constant-reads.js";
 import { nativeLanguageFor } from "./library/native-sources.js";
 import { alignSignatureAliases } from "./semantic/interface-signature-aliases.js";
@@ -3846,6 +3847,45 @@ function runPipeline(
     );
     // Before the STRUCT default fold, which reads a `Ref(...)` call by name.
     rewriteAmbiguousRefCalls(ast, undefined, mergedOptions.libraries ?? []);
+    if ([...sourcesByFile.values()].some((text) => /\bANY_TO_/i.test(text))) {
+      const refused = !hasFeature(
+        dialect.features,
+        FEATURES.any_to_conversions,
+      );
+      const found = lowerAnyConversions(ast, {
+        isFunction: (upper) =>
+          (mergedOptions.libraries ?? []).some(({ manifest }) =>
+            manifest.functions.some((f) => f.name.toUpperCase() === upper),
+          ),
+        libraryBlock: (name, fromLibrary, fromBlock) => {
+          const fb = libraryFbFor(name, fromLibrary, fromBlock);
+          return fb === undefined
+            ? undefined
+            : {
+                names: [
+                  ...fb.inputs,
+                  ...fb.outputs,
+                  ...fb.inouts,
+                  ...(fb.locals ?? []),
+                  ...(fb.methods ?? []),
+                ].map((m) => m.name),
+                extends: fb.extends,
+                library: fb.library,
+              };
+        },
+        ...(refused
+          ? {
+              refusal: (construct: string): string =>
+                featureRefusalMessage(
+                  FEATURES.any_to_conversions,
+                  construct,
+                  profilesWithFeature(dialect, FEATURES.any_to_conversions),
+                ),
+            }
+          : {}),
+      });
+      (refused ? errors : warnings).push(...found);
+    }
     // Before a constant's value is folded into a STRUCT field's default
     inheritStructDefaults(
       ast,
@@ -3943,6 +3983,15 @@ function runPipeline(
           {
             libraries: mergedOptions.libraries,
             hiddenConstantIsError: iec3Rules || mergedOptions.strict === true,
+            ...(hasFeature(dialect.features, FEATURES.empty_arrays)
+              ? {}
+              : {
+                  emptyArrayRefusal: featureRefusalMessage(
+                    FEATURES.empty_arrays,
+                    "an ARRAY without elements",
+                    profilesWithFeature(dialect, FEATURES.empty_arrays),
+                  ),
+                }),
             namedGlobalLists: hasFeature(
               dialect.features,
               FEATURES.named_global_lists,
@@ -4767,7 +4816,7 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
       ) {
         arrays.set(key, {
           dims: t.arrayDimensions.map((d) =>
-            d.end >= d.start ? d.end - d.start + 1 : undefined,
+            d.end >= d.start - 1 ? d.end - d.start + 1 : undefined,
           ),
           element: t.elementTypeName.toUpperCase(),
         });

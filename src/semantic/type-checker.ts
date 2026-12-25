@@ -7846,6 +7846,7 @@ export class TypeChecker {
         const type = this.inferCallResultAccessType(expr, scope);
         if (this.errors.length === before) {
           this.checkSubscriptsBehindAddress(expr, scope);
+          this.checkConstantIndexes(expr, scope);
         }
         return type;
       }
@@ -9010,6 +9011,7 @@ export class TypeChecker {
     this.refuseInheritedPrivateProperty(expr, scope);
     this.refuseEnumValueSelection(expr, scope);
     this.checkSubscriptsBehindAddress(expr, scope);
+    this.checkConstantIndexes(expr, scope);
     // `E#a` names the enumeration E, also beside a variable named `e`
     if (expr.typedLiteral === true && expr.fieldAccess.length === 1) {
       const enumType = this.symbolTables.lookupType(expr.name)?.resolvedType;
@@ -9764,6 +9766,160 @@ export class TypeChecker {
       this.unknownMemberReported.add(key);
       this.refuseIndex(indexed, why, span);
       return;
+    }
+  }
+
+  /** The value of a constant index; undefined for one only known at run time or that leaves its type. */
+  private constantIndexValue(
+    index: Expression,
+    scope: Scope,
+  ): bigint | undefined {
+    const e = unparenthesized(index);
+    const folded = foldIntegerConstant(e, scope, true);
+    if (folded !== undefined) return folded;
+    if (e.kind !== "VariableExpression") {
+      return this.leavesItsType(e, scope)
+        ? undefined
+        : this.constantIntegerValue(e);
+    }
+    const member = this.ownConstant(e);
+    if (member !== undefined) {
+      return foldIntegerConstant(member.name, member.scope, true);
+    }
+    // Without enum_integer_ops an enumeration is no index: refuseEnumIndex
+    if (this.strict || !hasFeature(this.features, FEATURES.enum_integer_ops)) {
+      return undefined;
+    }
+    // An enumeration value, unless a variable, a constant or a PROPERTY has the name
+    const kind = scope.lookupStorage(e.name)?.kind;
+    if (
+      e.typedLiteral !== true &&
+      (kind === "variable" ||
+        kind === "constant" ||
+        (this.currentFBName !== undefined &&
+          this.fbPropertyType(this.currentFBName, e.name) !== undefined))
+    ) {
+      return undefined;
+    }
+    // A bare value is known by its type
+    if (e.fieldAccess.length === 0) this.resolveExprType(e, scope);
+    return this.namedLabelValue(e, scope);
+  }
+
+  /** Whether a calculation of constants in `e` has no value in the type it is computed in. */
+  private leavesItsType(e: Expression, scope: Scope): boolean {
+    const folds = (x: Expression): boolean =>
+      foldIntegerConstant(x, scope, true) !== undefined;
+    let leaves = false;
+    walkAST(e, (node): boolean | void => {
+      if (leaves) return false;
+      if (node.kind !== "BinaryExpression") return;
+      const { operator, left, right } = node as BinaryExpression;
+      leaves =
+        ["+", "-", "*", "/", "MOD"].includes(operator) &&
+        folds(left) &&
+        folds(right) &&
+        !folds(node as BinaryExpression);
+    });
+    return leaves;
+  }
+
+  /** The constant `THIS^.K` or `SUPER^.K` names: its plain name and the block scope to read it in. */
+  private ownConstant(
+    e: VariableExpression,
+  ): { name: VariableExpression; scope: Scope } | undefined {
+    const head = e.name.toUpperCase();
+    const member = e.fieldAccess[0];
+    if (
+      (head !== "THIS" && head !== "SUPER") ||
+      this.currentFBName === undefined ||
+      member === undefined ||
+      e.fieldAccess.length > 1 ||
+      e.subscripts.length > 0
+    ) {
+      return undefined;
+    }
+    const own = this.symbolTables.getFBScope(this.currentFBName);
+    const scope = head === "THIS" ? own : own?.baseScope;
+    if (scope?.lookupMember(member)?.kind !== "constant") return undefined;
+    const name: VariableExpression = {
+      ...e,
+      name: member,
+      accessChain: [],
+      fieldAccess: [],
+      subscripts: [],
+      isDereference: false,
+    };
+    return { name, scope };
+  }
+
+  /** The declared type `steps` of `expr` reach, of a constant too. */
+  private indexedType(
+    expr: VariableExpression | CallResultAccessExpression,
+    steps: readonly AccessStep[],
+    scope: Scope,
+  ): AccessType | undefined {
+    if (expr.kind === "CallResultAccessExpression") {
+      return this.callResultAccessType(expr, [...steps], scope);
+    }
+    const target: VariableExpression = {
+      ...expr,
+      accessChain: [...steps],
+      fieldAccess: steps.flatMap((s) => (s.kind === "field" ? [s.name] : [])),
+      subscripts: steps.flatMap((s) =>
+        s.kind === "subscript" ? s.indices : [],
+      ),
+    };
+    const root = scope.lookupStorage(expr.name);
+    const constant =
+      root?.kind === "constant" ? root.declaration?.type : undefined;
+    return constant === undefined
+      ? this.accessedDeclaredType(target, scope)
+      : resolveAccessType(constant, target, this.memberOrPropertyLookup);
+  }
+
+  /** A constant index outside the bounds of its ARRAY dimension (IEC 61131-3, 6.4.4.5.1; TwinCAT C0049). */
+  private checkConstantIndexes(
+    expr: VariableExpression | CallResultAccessExpression,
+    scope: Scope,
+  ): void {
+    const chain =
+      expr.accessChain ??
+      (expr.kind === "VariableExpression" && expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []);
+    for (const [i, step] of chain.entries()) {
+      if (step.kind !== "subscript") continue;
+      const values = step.indices.map((index) =>
+        this.constantIndexes.has(index)
+          ? undefined
+          : this.constantIndexValue(index, scope),
+      );
+      if (values.every((v) => v === undefined)) continue;
+      const declared = this.indexedType(expr, chain.slice(0, i), scope);
+      if (declared === undefined) continue;
+      let type = this.bitAliasTarget(declared);
+      if (type.referenceKind === "reference_to") {
+        type = this.bitAliasTarget(dereferenced(type));
+      }
+      if ((type.referenceKind ?? "none") !== "none") continue;
+      const shape = this.bindingShapeOf(type);
+      const dims = shape?.kind === "array" ? shape.dims : undefined;
+      if (dims?.length !== step.indices.length) continue;
+      for (const [d, value] of values.entries()) {
+        const { start, end } = dims[d]!;
+        if (value === undefined || (value >= start && value <= end)) continue;
+        const index = step.indices[d]!;
+        this.constantIndexes.add(index);
+        const { startLine, startCol, file } = index.sourceSpan;
+        this.addError(
+          `The index ${value} is outside the bounds ${start}..${end} of the ARRAY` +
+            (end < start ? ", which has no element" : ""),
+          startLine,
+          startCol,
+          file,
+        );
+      }
     }
   }
 
@@ -14877,6 +15033,9 @@ export class TypeChecker {
       this.markShiftChain(inArg, name);
     }
   }
+
+  /** The constant indexes reported as outside their ARRAY. */
+  private constantIndexes = new WeakSet<Expression>();
 
   private constantIntegerCache = new WeakMap<Expression, bigint | null>();
 
@@ -38088,6 +38247,7 @@ export class TypeChecker {
     let { elements } = list;
     for (const { start, end } of shape.dims.slice(1).reverse()) {
       const size = end - start + 1;
+      if (size <= 0) return;
       const rows: Expression[] = [];
       for (let i = 0; i < elements.length; i += size) {
         const row: ArrayLiteralExpression = {

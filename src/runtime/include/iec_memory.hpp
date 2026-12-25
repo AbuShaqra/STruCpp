@@ -22,13 +22,21 @@
 
 namespace strucpp {
 
+namespace detail {
+/** The bytes one object takes in an allocation: at least 1, as an ARRAY without elements has size 0. */
+template<typename T>
+struct iec_heap_size {
+    static constexpr std::size_t value = sizeof(T) == 0 ? 1 : sizeof(T);
+};
+}  // namespace detail
+
 /**
  * Allocate and construct a single object of type T.
  * Returns nullptr on allocation failure.
  */
 template<typename T>
 T* iec_new() {
-    void* mem = std::malloc(sizeof(T));
+    void* mem = std::malloc(detail::iec_heap_size<T>::value);
     if (!mem) return nullptr;
     return new (mem) T();  // Placement new for construction
 }
@@ -40,8 +48,8 @@ T* iec_new() {
  */
 template<typename T>
 T* iec_new_array(std::uint64_t count) {
-    if (count == 0 || count > static_cast<std::uint64_t>(PTRDIFF_MAX) / sizeof(T)) return nullptr;
-    void* mem = std::malloc(sizeof(T) * static_cast<std::size_t>(count));
+    if (count == 0 || count > static_cast<std::uint64_t>(PTRDIFF_MAX) / detail::iec_heap_size<T>::value) return nullptr;
+    void* mem = std::malloc(detail::iec_heap_size<T>::value * static_cast<std::size_t>(count));
     if (!mem) return nullptr;
     T* arr = static_cast<T*>(mem);
     for (std::uint64_t i = 0; i < count; ++i) {

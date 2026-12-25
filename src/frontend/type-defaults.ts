@@ -583,7 +583,7 @@ function valueArrayShape(
     }
     return {
       dims: type.arrayDimensions.map((d) =>
-        d.end >= d.start ? d.end - d.start + 1 : undefined,
+        d.end >= d.start - 1 ? d.end - d.start + 1 : undefined,
       ),
       element: type.elementTypeName,
     };
@@ -1216,7 +1216,7 @@ function typeArrayShape(
     }
     return {
       dims: t.arrayDimensions.map((d) =>
-        d.end >= d.start ? d.end - d.start + 1 : undefined,
+        d.end >= d.start - 1 ? d.end - d.start + 1 : undefined,
       ),
       element: t.elementTypeName.toUpperCase(),
     };

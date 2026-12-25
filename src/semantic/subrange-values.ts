@@ -13,7 +13,7 @@ import {
   INTEGER_TYPES,
   type IntegerType,
 } from "./calculation-type.js";
-import type { Scope } from "./symbol-table.js";
+import type { AnySymbol, Scope } from "./symbol-table.js";
 import { canonicalElementaryName } from "./type-utils.js";
 
 export interface SubrangeBounds {
@@ -209,7 +209,8 @@ function constantNamed(
   ) {
     return undefined;
   }
-  let symbol = scope.lookup(e.name);
+  // A base block's constant hides a global of its name
+  let symbol = scope.lookupStorage(e.name);
   // A VAR_EXTERNAL CONSTANT stands for the global of its name
   if (
     symbol?.kind === "constant" &&
@@ -232,18 +233,27 @@ function constantNamed(
     return undefined;
   }
   // A constant's value is read where the constant is declared
-  let declaring: Scope = scope;
-  while (
-    declaring.parent !== undefined &&
-    declaring.lookupLocal(e.name) !== symbol
-  ) {
-    declaring = declaring.parent;
-  }
   return {
     value,
-    scope: declaring.lookupLocal(e.name) === symbol ? declaring : scope,
+    scope: declaringScope(e.name, symbol, scope) ?? scope,
     declared: declaration?.type,
   };
+}
+
+/** The scope that declares `symbol`: `scope`, one around it or one of their base blocks. */
+function declaringScope(
+  name: string,
+  symbol: AnySymbol | undefined,
+  scope: Scope,
+): Scope | undefined {
+  for (let at: Scope | undefined = scope; at !== undefined; at = at.parent) {
+    let base: Scope | undefined = at;
+    for (let depth = 0; depth < 32 && base !== undefined; depth++) {
+      if (base.lookupLocal(name) === symbol) return base;
+      base = base.baseScope;
+    }
+  }
+  return undefined;
 }
 
 /** The integer type a constant is declared with; "other" for an ARRAY, a reference or any other type. */

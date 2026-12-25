@@ -434,7 +434,7 @@ export class TypeSizes {
     for (const dim of dims) {
       const start = this.value(dim.start);
       const end = this.value(dim.end);
-      if (start === undefined || end === undefined || end < start) {
+      if (start === undefined || end === undefined || end < start - 1) {
         return undefined;
       }
       count *= end - start + 1;

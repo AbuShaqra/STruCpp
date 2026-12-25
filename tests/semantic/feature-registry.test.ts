@@ -137,6 +137,8 @@ const EXPECTED_FEATURE_IDS = [
   "accessor_access_specifiers",
   "pou_access_specifiers",
   "library_internal_access",
+  "any_to_conversions",
+  "empty_arrays",
 ];
 
 const DEFAULT_FEATURE_IDS = [

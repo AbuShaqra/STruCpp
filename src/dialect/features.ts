@@ -701,6 +701,16 @@ export const FEATURES = Object.freeze(
       summary: "a library using another library's INTERNAL declaration",
       constructs: ["INTERNAL declaration of another library"],
     },
+    any_to_conversions: {
+      docs: "`ANY_TO_UDINT(x)` and the like, TwinCAT's other name of the overloaded conversions; IEC 61131-3 names them `TO_UDINT` (Table 22)",
+      summary: "ANY_TO_<type>(x) as another name of TO_<type>(x)",
+      constructs: ["ANY_TO_UDINT and the like"],
+    },
+    empty_arrays: {
+      docs: "an `ARRAY` whose upper bound is below its lower one, `ARRAY[1..0] OF INT`, has no element ([below](#arrays-without-elements)); without it the bounds are refused",
+      summary: "an ARRAY without elements, ARRAY[1..0]",
+      constructs: ["ARRAY without elements"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

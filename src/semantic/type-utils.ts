@@ -1046,7 +1046,7 @@ export function arrayListDepth(value: Expression): number {
 export function arrayDimSize(dim: ArrayDimExtent): number | undefined {
   if (!dim) return undefined;
   const size = dim.end - dim.start + 1;
-  return size > 0 ? size : undefined;
+  return size >= 0 ? size : undefined;
 }
 
 /** Total element count across every dimension, or undefined if any is unknown. */
