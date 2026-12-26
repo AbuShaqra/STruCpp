@@ -1652,6 +1652,97 @@ int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.C.get(); }`,
     120000,
   );
 
+  const PAIR =
+    "TYPE ST_P : STRUCT red : INT := 7; k : INT := 8; END_STRUCT END_TYPE ";
+  it.each(
+    (
+      [
+        [
+          "an inherited member",
+          "TYPE ST_B : STRUCT red : INT := 7; END_STRUCT END_TYPE TYPE ST_L EXTENDS ST_B : STRUCT k : INT := 8; END_STRUCT END_TYPE VAR_GLOBAL ld : ST_L; END_VAR",
+          "ld.red + ld.k * 10 + ld.x * 100",
+          "3087",
+        ],
+        [
+          "an alias",
+          `${PAIR}TYPE ST_L : ST_P; END_TYPE VAR_GLOBAL ld : ST_L; END_VAR`,
+          "ld.red + ld.k * 10 + ld.x * 100",
+          "3087",
+        ],
+        [
+          "a block",
+          "FUNCTION_BLOCK FB_L VAR_OUTPUT red : INT := 7; k : INT := 8; END_VAR END_FUNCTION_BLOCK VAR_GLOBAL ld : FB_L; END_VAR",
+          "ld.red + ld.k * 10 + ld.x * 100",
+          "3087",
+        ],
+        [
+          "a member named like a FUNCTION",
+          "TYPE ST_L : STRUCT F_LD : INT := 4; END_STRUCT END_TYPE VAR_GLOBAL ld : ST_L; END_VAR",
+          "LD.F_LD()",
+          "9",
+        ],
+        [
+          "the own list",
+          `${PAIR}VAR_GLOBAL ld : ST_P; END_VAR`,
+          "ld.red + LD.x",
+          "31",
+        ],
+      ] as const
+    ).flatMap(([what, lb, value, expected]) =>
+      (
+        [
+          ["LB", "LD LC"],
+          ["", "LC LD LB"],
+        ] as const
+      ).map(([loaded, order]) => ({
+        what,
+        lb,
+        value,
+        expected,
+        loaded,
+        order,
+      })),
+    ),
+  )(
+    "reads $what of a global ld beside a library LD: loaded '$loaded', group '$order'",
+    ({ what, lb, value, expected, loaded, order }) => {
+      const list = what === "the own list";
+      const sources = {
+        LB: lb,
+        LD: "VAR_GLOBAL red : INT := 100; x : INT := 30; END_VAR FUNCTION F_LD : INT F_LD := 9; END_FUNCTION",
+        LC: `${list ? "VAR_GLOBAL red : INT := 1; END_VAR " : ""}FUNCTION F_LC : INT F_LC := ${value}; END_FUNCTION`,
+      };
+      expect(
+        valueIn(
+          sources,
+          loaded,
+          order,
+          "F_LC()",
+          list ? { LC: "ld.st" } : {},
+        ) ?? expected,
+      ).toBe(expected);
+    },
+    120000,
+  );
+
+  it("reaches a library's list past a program's list of the library's name", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: "VAR_GLOBAL red : INT := 100; END_VAR",
+          fileName: "ld.st",
+        },
+      ],
+      { name: "LD", version: "1.0.0", namespace: "ld", ...TWINCAT_PROFILE },
+    );
+    const r = compile(
+      "VAR_GLOBAL red : INT := 7; END_VAR PROGRAM MAIN VAR a, b : INT; END_VAR a := LD.ld.red; b := ld.red; END_PROGRAM",
+      { ...TWINCAT_PROFILE, libraries: [lib.archive], fileName: "ld.st" },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    expect(r.cppCode).toMatch(/A = RED__LD;\s*B = RED;/);
+  });
+
   // The step of a FOR that is written out is a name of LD too
   it.each([
     ["LB", "LD LC", "LD.red"],
