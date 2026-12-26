@@ -76,18 +76,64 @@ END_FUNCTION
 | Group | Examples | Where it goes |
 |---|---|---|
 | Vendor functions | `MEMCPY`, `MEMSET`, `MEMMOVE`, `MEMCMP` | vendor library, first |
-| Vendor forms of standard functions | TwinCAT's `LEN(STR)`, `LEFT(STR, SIZE)`, two-input `CONCAT` | vendor library, later, after measuring |
-| Vendor forms of standard blocks | `CTU.RESET`, the first call of `F_TRIG` | vendor library, last |
+| Other names of standard functions | TwinCAT's `WLEN`, `WCONCAT`, ... | vendor library, as thin declarations |
+| Standard strings, timers, counters, triggers | `LEN`, `TON`, `CTU`, `R_TRIG` | stay ours, shared by all dialects ([scope](#scope)) |
 | IEC standard functions | `ABS`, `MAX`, `SEL`, `LIMIT`, `SHL`, the conversions | stay in the registry |
 | Operators | `ADR`, `SIZEOF`, `REF`, `__NEW` | stay in the compiler |
 
-The last two groups stay because they accept many types or a type name, and
+The IEC standard functions and the operators stay because they accept many types or a type name, and
 their result type depends on the arguments. A FUNCTION declaration cannot say
 that.
 
 Instructions such as Rockwell's `COP` take variables of any type and count
 elements. They can live in a dialect library only if its declaration can use
 generic in-out parameters; until then they need compiler support.
+
+## Scope
+
+Decided from a comparison of the vendors' libraries with ours (2026-12-26):
+**we do not reimplement `Tc2_Standard` or `SysMem`.** The dialect library holds
+only what is missing or has another signature. Everything else stays shared.
+
+### `Tc2_Standard`: 13 blocks and 18 functions
+
+The decoded library was run beside ours on the same inputs, with the TwinCAT
+profile. (Its functions store inside an IF condition; that was rewritten as two
+statements for the test.)
+
+| Part | Result |
+|---|---|
+| `TON`, `TOF`, `TP`, `LTON`, `LTOF`, `LTP` | `Q` and `ET` equal in 40,000 random scans |
+| `RS`, `SR`, `R_TRIG`, `F_TRIG`, `CTD` | equal in 3,000 random calls |
+| `CTU`, `CTUD` | **different:** ours stop at `PV`, TwinCAT counts on to 65535 |
+| `LEN`, `LEFT`, `RIGHT`, `MID`, `FIND`, `CONCAT` | equal in all cases tried, also positions below 1 and past the end |
+| `INSERT`, `DELETE`, `REPLACE` | equal for positions inside the string and lengths of 1 or more; some cases outside differ |
+| Texts past 255 characters | TwinCAT cuts them; ours do not (`LEN` of 300 characters is 300) |
+| `WLEN`, `WCONCAT`, ... (9) | missing without TC Toolkit's pack; `LEN`, `CONCAT`, ... already take a WSTRING |
+
+- Add the nine `W...` names as declarations that call our functions.
+- Do not copy the 255 limit or the results for positions outside the string.
+  CODESYS itself calls its result for [position 0 of `DELETE`][cds-delete] incorrect.
+- Do not copy the vendor's source. It is Beckhoff's code; ours must be our own.
+- The counters need a decision, see below.
+
+### `Tc2_System`
+
+Only `MEMCPY`, `MEMSET`, `MEMMOVE` and `MEMCMP`. The rest of it (files, ADS,
+the operating system) stays with TC Toolkit's pack.
+
+### CODESYS [`SysMem`][cds-sysmem]: 11 functions
+
+Nothing now, because there is no CODESYS profile. When there is one:
+
+| Functions | Plan |
+|---|---|
+| `SysMemCpy`, `SysMemMove`, `SysMemSet`, `SysMemCmp` | declare them over the runtime's functions, with the memory roles |
+| `SysMemSwap`, `SysMemForceSwap` | small, write them if a program needs them |
+| `SysMemAllocData`, `SysMemReallocData`, `SysMemFreeData`, `SysMemGetCurrentHeapSize`, `SysMemIsValidPointer` | leave out: they manage the CODESYS runtime's own memory |
+
+CODESYS `Standard` has the same nine string functions as `Tc2_Standard`, with
+the same parameter names, so that part can be shared.
 
 ## Design
 
@@ -185,14 +231,12 @@ Each phase is one PR and leaves every existing program compiling.
    remove the four functions from the registry. The feature `memory_builtins`
    keeps only the rule for `ADR` of a constant; its new name and what happens to
    profiles that list the old one are decided in this phase.
-4. **String functions.** First measure in XAE: `LEN` and `CONCAT` past 255
-   characters, two inputs or more, WSTRING. Then add TwinCAT's forms as a
-   library and drop their entries from `standard-parameter-names.ts`.
-5. **Standard blocks.** The same for counters, bistables and `F_TRIG`.
-6. **A second vendor.** A small CODESYS or B&R profile with its own memory copy
+4. **The nine `W...` names** of `Tc2_Standard`, as thin declarations. A loaded
+   pack of TC Toolkit that declares them wins, by the order under Design.
+5. **A second vendor.** A small CODESYS profile with the four `SysMem` functions
    proves that a new dialect needs no compiler change for its functions.
 
-Phases 1 to 3 give the benefit asked for. 4 to 6 can wait.
+Phases 1 to 3 give the benefit asked for. 4 is small. 5 can wait.
 
 **TC Toolkit has to follow at phase 3:** it calls the API and must pass the
 dialect libraries, and its bundle must contain them. Pinning a compiler with
@@ -215,17 +259,17 @@ phase 3 before that gives the missing-library error in every TwinCAT project.
   compiles, but the check is gone. Hence phase 2 comes before phase 3.
 - **API callers.** Any tool that calls `compile()` breaks at phase 3 unless it
   passes the libraries. The error must say what to do.
-- **String limits.** TwinCAT's `Tc2_Standard` functions work with
-  [strings of up to 255 characters][tc-strings]. Copying that limit would change
-  results that programs get today.
 
 ## Decisions needed
 
 1. **What does a program without a dialect get?** Recommended: keep the memory
    functions there, as today. The alternative, IEC functions only, is cleaner
    but refuses programs that compile now.
-2. **How far to go now?** Recommended: phases 1 to 3, then decide on the string
-   functions from the XAE measurements.
+2. **Where do `CTU` and `CTUD` stop?** Recommended: at the end of the type, in
+   every dialect. IEC 61131-3 Table 45 has `CV < PVmax`, and TwinCAT's code does
+   the same. Upstream stops at `PV` on purpose (`602b5dde`), because CODESYS
+   documents `PV` as the "[upper limit for incrementing][cds-ctu]"; that page
+   does not say that `CV` stops there. The change alters `CV` in running programs.
 3. **Where do vendor libraries live?** Recommended: bundled with the compiler,
    so a dialect works without an extra download. TC Toolkit could supply them
    instead, but then the command line alone could not compile TwinCAT code.
@@ -234,4 +278,6 @@ phase 3 before that gives the missing-library error in every TwinCAT project.
 [cds-memcpy]: https://help.plc.abb.com/Libraries/AB290/CODESYS%20-%20System/SysLibs/SysMem.library_Library/SysMemCpy.html
 [br-memcpy]: https://community.br-automation.com/t/working-with-large-strings/5239
 [ra-cop]: https://www.rockwellautomation.com/en-us/docs/studio-5000-logix-designer/38-01/contents-ditamap/instruction-set/array-file-misc-instructions/copy-synchronous-copy-file--cps-.html
-[tc-strings]: https://infosys.beckhoff.com/content/1033/tc3_plc_intro/12480219659.html
+[cds-sysmem]: https://help.plc.abb.com/Libraries/AB290/CODESYS%20-%20System/SysLibs/SysMem.library_Library/index.html
+[cds-delete]: https://content.helpme-codesys.com/en/libs/Standard/3.5.22.0/String-Functions/DELETE.html
+[cds-ctu]: https://content.helpme-codesys.com/en/libs/Standard/3.5.22.0/Counter/CTU.html
