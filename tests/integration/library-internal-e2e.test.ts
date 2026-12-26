@@ -1623,6 +1623,306 @@ int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.C.get(); }`,
     120000,
   );
 
+  // LB's STRUCT ld: its members first, LD's names past it, and in LD its own list
+  it.each(
+    [
+      ["LB", "LD LC"],
+      ["", "LC LD LB"],
+      ["", "LB LD LC"],
+    ].flatMap(([loaded, order]) => [
+      [loaded!, order!, "ld.st", "F_LD()", "230"],
+      [loaded!, order!, "k.st", "ld.red + ld.k * 10 + ld.x * 100", "3087"],
+    ]),
+  )(
+    "reads a STRUCT global ld, a library LD and its list: loaded '%s', group '%s', file %s, %s",
+    (loaded, order, file, value, expected) => {
+      const own =
+        file === "ld.st"
+          ? " FUNCTION F_LD : INT F_LD := ld.red + LD.ld.red + LD.ld.x; END_FUNCTION"
+          : "";
+      const sources = {
+        LB: "TYPE ST_L : STRUCT red : INT := 7; k : INT := 8; END_STRUCT END_TYPE VAR_GLOBAL ld : ST_L; END_VAR",
+        LD: `VAR_GLOBAL red : INT := 100; x : INT := 30; END_VAR${own}`,
+        LC: `FUNCTION F_LC : INT F_LC := ${value}; END_FUNCTION`,
+      };
+      expect(
+        valueIn(sources, loaded, order, "F_LC()", { LD: file }) ?? expected,
+      ).toBe(expected);
+    },
+    120000,
+  );
+
+  const PAIR =
+    "TYPE ST_P : STRUCT red : INT := 7; k : INT := 8; END_STRUCT END_TYPE ";
+  it.each(
+    (
+      [
+        [
+          "an inherited member",
+          "TYPE ST_B : STRUCT red : INT := 7; END_STRUCT END_TYPE TYPE ST_L EXTENDS ST_B : STRUCT k : INT := 8; END_STRUCT END_TYPE VAR_GLOBAL ld : ST_L; END_VAR",
+          "ld.red + ld.k * 10 + ld.x * 100",
+          "3087",
+        ],
+        [
+          "an alias",
+          `${PAIR}TYPE ST_L : ST_P; END_TYPE VAR_GLOBAL ld : ST_L; END_VAR`,
+          "ld.red + ld.k * 10 + ld.x * 100",
+          "3087",
+        ],
+        [
+          "a block",
+          "FUNCTION_BLOCK FB_L VAR_OUTPUT red : INT := 7; k : INT := 8; END_VAR END_FUNCTION_BLOCK VAR_GLOBAL ld : FB_L; END_VAR",
+          "ld.red + ld.k * 10 + ld.x * 100",
+          "3087",
+        ],
+        [
+          "a member named like a FUNCTION",
+          "TYPE ST_L : STRUCT F_LD : INT := 4; END_STRUCT END_TYPE VAR_GLOBAL ld : ST_L; END_VAR",
+          "LD.F_LD()",
+          "9",
+        ],
+        [
+          "the own list",
+          `${PAIR}VAR_GLOBAL ld : ST_P; END_VAR`,
+          "ld.red + LD.x",
+          "31",
+        ],
+      ] as const
+    ).flatMap(([what, lb, value, expected]) =>
+      (
+        [
+          ["LB", "LD LC"],
+          ["", "LC LD LB"],
+        ] as const
+      ).map(([loaded, order]) => ({
+        what,
+        lb,
+        value,
+        expected,
+        loaded,
+        order,
+      })),
+    ),
+  )(
+    "reads $what of a global ld beside a library LD: loaded '$loaded', group '$order'",
+    ({ what, lb, value, expected, loaded, order }) => {
+      const list = what === "the own list";
+      const sources = {
+        LB: lb,
+        LD: "VAR_GLOBAL red : INT := 100; x : INT := 30; END_VAR FUNCTION F_LD : INT F_LD := 9; END_FUNCTION",
+        LC: `${list ? "VAR_GLOBAL red : INT := 1; END_VAR " : ""}FUNCTION F_LC : INT F_LC := ${value}; END_FUNCTION`,
+      };
+      expect(
+        valueIn(
+          sources,
+          loaded,
+          order,
+          "F_LC()",
+          list ? { LC: "ld.st" } : {},
+        ) ?? expected,
+      ).toBe(expected);
+    },
+    120000,
+  );
+
+  it.each(
+    (
+      [
+        [
+          "a VAR of the block",
+          "FUNCTION_BLOCK FB_L VAR w : INT := 3; END_VAR END_FUNCTION_BLOCK VAR_GLOBAL ld : FB_L; END_VAR",
+          "LD.w",
+          "40",
+        ],
+        [
+          "a PRIVATE METHOD of the block",
+          "FUNCTION_BLOCK FB_L METHOD PRIVATE M : INT M := 70; END_METHOD END_FUNCTION_BLOCK VAR_GLOBAL ld : FB_L; END_VAR",
+          "LD.M()",
+          "9",
+        ],
+        [
+          "no member of an interface",
+          "INTERFACE I_L METHOD Z : INT END_METHOD END_INTERFACE VAR_GLOBAL ld : I_L; END_VAR",
+          "LD.M() + LD.w",
+          "49",
+        ],
+        [
+          "no element of an array",
+          "TYPE T_A : ARRAY[0..1] OF INT; END_TYPE VAR_GLOBAL ld : T_A; END_VAR",
+          "LD.w + ld[1]",
+          "40",
+        ],
+        [
+          "no member of a pointer",
+          "VAR_GLOBAL n : INT := 7; ld : POINTER TO INT := ADR(n); END_VAR",
+          "LD.w + ld^",
+          "47",
+        ],
+      ] as const
+    ).flatMap(([what, lb, value, expected]) =>
+      (
+        [
+          ["", "LB LD LC"],
+          ["LB", "LD LC"],
+        ] as const
+      ).map(([loaded, group]) => ({
+        what,
+        lb,
+        value,
+        expected,
+        loaded,
+        group,
+      })),
+    ),
+  )(
+    "takes LD's name where the global ld has $what: loaded '$loaded', group '$group'",
+    ({ lb, value, expected, loaded, group }) => {
+      const sources = {
+        LB: lb,
+        LD: "VAR_GLOBAL w : INT := 40; END_VAR FUNCTION M : INT M := 9; END_FUNCTION",
+        LC: `FUNCTION F_LC : INT F_LC := ${value}; END_FUNCTION`,
+      };
+      expect(valueIn(sources, loaded, group, "F_LC()") ?? expected).toBe(
+        expected,
+      );
+    },
+    120000,
+  );
+
+  it.each(
+    (
+      [
+        [
+          "a GET INTERNAL",
+          {
+            LB: "FUNCTION_BLOCK FB_L PROPERTY PRIVATE pp : INT GET INTERNAL pp := 80; END_GET END_PROPERTY END_FUNCTION_BLOCK VAR_GLOBAL ld : FB_L; END_VAR",
+            LD: "VAR_GLOBAL pp : INT := 4; END_VAR",
+            LC: "FUNCTION F_LC : INT F_LC := ld.pp; END_FUNCTION",
+          },
+          "80",
+          [
+            ["LB", "LD LC"],
+            ["", "LC LD LB"],
+          ],
+        ],
+        [
+          "a member of another library's type",
+          {
+            LE: "TYPE ST_P : STRUCT e : INT := 80; END_STRUCT END_TYPE",
+            LB: `${PAIR}VAR_GLOBAL ld : LE.ST_P; END_VAR`,
+            LD: "VAR_GLOBAL e : INT := 50; END_VAR",
+            LC: "FUNCTION F_LC : INT F_LC := ld.e; END_FUNCTION",
+          },
+          "80",
+          [
+            ["LE", "LB LD LC"],
+            ["", "LB LE LD LC"],
+          ],
+        ],
+        [
+          "LD's enumeration value beside two globals",
+          {
+            LE: "TYPE ST_P : STRUCT e : INT := 80; END_STRUCT END_TYPE VAR_GLOBAL ld : ST_P; END_VAR",
+            LB: "TYPE T_W : WORD; END_TYPE VAR_GLOBAL ld : T_W; END_VAR",
+            LD: "TYPE E_D : (e0, e1, e2); END_TYPE",
+            LC: "FUNCTION F_LC : INT F_LC := TO_INT(LD.e1); END_FUNCTION",
+          },
+          "1",
+          [
+            ["LE", "LB LD LC"],
+            ["", "LB LE LD LC"],
+            ["", "LC LD LE LB"],
+          ],
+        ],
+      ] as const
+    ).flatMap(([what, sources, expected, orders]) =>
+      orders.map(([loaded, group]) => ({
+        what,
+        sources,
+        expected,
+        loaded,
+        group,
+      })),
+    ),
+  )(
+    "reads $what: loaded '$loaded', group '$group'",
+    ({ sources, expected, loaded, group }) => {
+      expect(valueIn(sources, loaded, group, "F_LC()") ?? expected).toBe(
+        expected,
+      );
+    },
+    120000,
+  );
+
+  it.each(["LB LE LD LC", "LC LD LE LB"])(
+    "takes LD's names beside two libraries' globals ld in group '%s'",
+    (group) => {
+      const sources = {
+        LB: `${PAIR}VAR_GLOBAL ld : ST_P; END_VAR`,
+        LE: "TYPE ST_P : STRUCT e : INT := 80; END_STRUCT END_TYPE VAR_GLOBAL ld : ST_P; END_VAR",
+        LD: "VAR_GLOBAL x : INT := 30; END_VAR FUNCTION F_LD : INT F_LD := 9; END_FUNCTION",
+        LC: "FUNCTION F_LC : INT F_LC := LD.x + LD.F_LD(); END_FUNCTION",
+      };
+      expect(valueIn(sources, "", group, "F_LC()") ?? "39").toBe("39");
+    },
+    120000,
+  );
+
+  it("reaches a library's list past a program's list of the library's name", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: "VAR_GLOBAL red : INT := 100; END_VAR",
+          fileName: "ld.st",
+        },
+      ],
+      { name: "LD", version: "1.0.0", namespace: "ld", ...TWINCAT_PROFILE },
+    );
+    const r = compile(
+      "VAR_GLOBAL red : INT := 7; END_VAR PROGRAM MAIN VAR a, b : INT; END_VAR a := LD.ld.red; b := ld.red; END_PROGRAM",
+      { ...TWINCAT_PROFILE, libraries: [lib.archive], fileName: "ld.st" },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    expect(r.cppCode).toMatch(/A = RED__LD;\s*B = RED;/);
+  });
+
+  // The step of a FOR that is written out is a name of LD too
+  it.each([
+    ["LB", "LD LC", "LD.red"],
+    ["", "LB LD LC", "LD.red"],
+    ["LB", "LD LC", "s.v"],
+  ])(
+    "steps a FOR by `LD.st` beside a global ld: loaded '%s', group '%s', over %s",
+    (loaded, order, target) => {
+      const sources = {
+        LB: "VAR_GLOBAL ld : WORD; END_VAR",
+        LD: "TYPE ST_T : STRUCT v : INT; END_STRUCT END_TYPE VAR_GLOBAL red : INT; st : INT := -1; ends : INT := 4; END_VAR",
+        LC: `FUNCTION F_LC : INT VAR n : INT; s : LD.ST_T; END_VAR FOR ${target} := LD.ends TO 1 BY LD.st DO n := n + 100; END_FOR F_LC := n; END_FUNCTION`,
+      };
+      expect(valueIn(sources, loaded, order, "F_LC()") ?? "400").toBe("400");
+    },
+    120000,
+  );
+
+  // A block of another library named like the runtime's function
+  it.each([
+    ["LB", "LC"],
+    ["", "LB LC"],
+    ["", "LC LB"],
+  ])(
+    "calls MAX and SEL beside a block max and a type sel: loaded '%s', group '%s'",
+    (loaded, order) => {
+      const sources = {
+        LB: "TYPE sel : (x1, x2); END_TYPE FUNCTION_BLOCK max VAR_OUTPUT q : INT := 3; END_VAR END_FUNCTION_BLOCK VAR_GLOBAL gm : max; END_VAR FUNCTION F_LB : INT gm(); F_LB := gm.q; END_FUNCTION",
+        LC: "FUNCTION F_LC : INT F_LC := MAX(1, 2) * 10 + SEL(TRUE, 1, 2); END_FUNCTION",
+      };
+      expect(valueIn(sources, loaded, order, "F_LC() + F_LB()") ?? "25").toBe(
+        "25",
+      );
+    },
+    120000,
+  );
+
   // A constant named like a member is no bit of the global ld
   it.each([
     ["LB", "LD LC"],

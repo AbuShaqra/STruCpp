@@ -571,6 +571,44 @@ PROPERTY P : INT GET PRIVATE P := v; END_GET SET INTERNAL v := P; END_SET END_PR
       ]);
     });
 
+    it("do not hide a PRIVATE one between in a library", () => {
+      const la = built(`FUNCTION_BLOCK FB_T
+PROPERTY P : INT GET INTERNAL P := 1; END_GET END_PROPERTY END_FUNCTION_BLOCK`);
+      const lb = compileStlib(
+        [
+          {
+            source: `FUNCTION_BLOCK FB_M EXTENDS FB_T PROPERTY P : INT GET PRIVATE P := 1; END_GET END_PROPERTY END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_B EXTENDS FB_M PROPERTY P : INT GET P := 1; END_GET END_PROPERTY END_FUNCTION_BLOCK`,
+            fileName: "lb.st",
+          },
+        ],
+        {
+          name: "lb",
+          version: "1.0.0",
+          namespace: "lb",
+          dependencies: [la.archive],
+          ...TWINCAT_PROFILE,
+        },
+      );
+      expect(lb.errors.map((e) => e.message)).toEqual([
+        "GET of property 'P' of FUNCTION_BLOCK 'FB_B' cannot override the one of 'FB_M', which is PRIVATE to it",
+      ]);
+    });
+
+    it("are told once below a PRIVATE one between", () => {
+      const la = built(`FUNCTION_BLOCK FB_T VAR v : INT; END_VAR
+PROPERTY P : INT SET INTERNAL v := P; END_SET END_PROPERTY END_FUNCTION_BLOCK`);
+      const r = compile(
+        `FUNCTION_BLOCK FB_M EXTENDS FB_T PROPERTY PRIVATE P : INT SET END_SET END_PROPERTY END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_B EXTENDS FB_M PROPERTY P : INT SET PROTECTED END_SET END_PROPERTY END_FUNCTION_BLOCK
+PROGRAM MAIN VAR f : FB_B; END_VAR f(); END_PROGRAM`,
+        { ...TWINCAT_PROFILE, libraries: [la.archive] },
+      );
+      expect(r.errors.filter((e) => e.message.includes("'FB_B'"))).toHaveLength(
+        1,
+      );
+    });
+
     it("of a derived block are a warning in a library", () => {
       const r =
         built(`${I_P}FUNCTION_BLOCK FB_T IMPLEMENTS I_A VAR v : INT; END_VAR

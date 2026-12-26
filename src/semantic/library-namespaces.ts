@@ -53,6 +53,12 @@ import { walkAST } from "../ast-utils.js";
 import { isElementaryType } from "./type-registry.js";
 import { INTEGER_TYPES } from "./calculation-type.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
+import { MemberLookup, type MemberNames } from "./library-member-names.js";
+import {
+  libraryDeclaredListOf,
+  libraryDeclaredNameOf,
+  libraryDeclaredNamesOf,
+} from "../library/library-shared-declarations.js";
 import { resolveFieldDeclaration } from "./type-utils.js";
 import {
   addClashRename,
@@ -532,6 +538,9 @@ export function lowerLibraryNamespaces(
   const nonFunctionNames = new Set<string>();
   /** Of these, the names that may have members: more than a global of an elementary type. */
   const membersOf = new Set<string>();
+  /** Of these, each global and its members, those of all libraries' together; undefined: not all are known. */
+  const structMembers = new Map<string, MemberNames | undefined>();
+  const memberLookup = new MemberLookup(undefined, archives);
   /** Upper-cased integer constants of the archives: `g.K` is the bit K of a global g. */
   const constants = new Set<string>();
   /** Upper-cased globals of the archives that have bits. */
@@ -551,13 +560,27 @@ export function lowerLibraryNamespaces(
     ]) {
       const upper = d.name.toUpperCase();
       nonFunctionNames.add(upper);
-      if (!("type" in d)) membersOf.add(upper);
+      if (!("type" in d)) {
+        membersOf.add(upper);
+        structMembers.set(upper, undefined);
+      }
     }
     for (const g of m.globals ?? []) {
       const upper = g.name.toUpperCase();
       const type = elementaryTypeOfGlobal(g, m, typeNamed);
-      if (type === undefined) membersOf.add(upper);
-      else if (INTEGER_TYPES[type] !== undefined) {
+      if (type === undefined) {
+        membersOf.add(upper);
+        const members = memberLookup.ofGlobal(g, m);
+        const before = structMembers.has(upper)
+          ? structMembers.get(upper)
+          : new Map<string, boolean>();
+        structMembers.set(
+          upper,
+          members === undefined || before === undefined
+            ? undefined
+            : new Map([...before, ...members]),
+        );
+      } else if (INTEGER_TYPES[type] !== undefined) {
         withBits.add(upper);
         if (g.constant === true) constants.add(upper);
       }
@@ -821,6 +844,78 @@ export function lowerLibraryNamespaces(
     }
     return names;
   };
+  /** The globals of the group's sources that have members, as {@link structMembers}. */
+  const groupStructs = new Map<string, MemberNames>();
+  if (groupMode) {
+    /** `LIBRARY:T` as declared → the name now, of each type two libraries declare. */
+    const renamedTypes = new Map<string, string>();
+    for (const t of [...ast.types, ...ast.functionBlocks, ...ast.interfaces]) {
+      const written = libraryDeclaredNameOf(t);
+      const library = ownerOfSpan(t.sourceSpan);
+      if (written === undefined || library === undefined) continue;
+      renamedTypes.set(`${library}:${written.toUpperCase()}`, t.name);
+    }
+    const lookup = new MemberLookup(ast, archives, (name) => {
+      const [space, type] = name.toUpperCase().split(".").slice(-2);
+      if (type === undefined) return undefined;
+      const library = namespaces.get(space!)?.library.toUpperCase();
+      return renamedTypes.get(`${library}:${type}`);
+    });
+    for (const d of ast.globalVarBlocks.flatMap((b) => b.declarations)) {
+      const members = lookup.ofReference(d.type);
+      if (members === undefined) continue;
+      for (const n of d.names) {
+        const upper = n.toUpperCase();
+        groupStructs.set(
+          upper,
+          new Map([...(groupStructs.get(upper) ?? []), ...members]),
+        );
+      }
+    }
+  }
+  const declaredOutsideLists = sourceDeclaredNames(ast, false);
+  /** `LIBRARY:LIST.x` as declared, of each list of the sources → the list and variable now. */
+  const listVariables = new Map<string, [string, string]>();
+  const libraryKey = (span: SourceSpan): string =>
+    groupMode ? (ownerOfSpan(span) ?? "") : "";
+  for (const b of ast.globalVarBlocks) {
+    if (b.globalListName === undefined) continue;
+    const list = libraryDeclaredListOf(b) ?? b.globalListName;
+    for (const d of b.declarations) {
+      for (const [i, name] of d.names.entries()) {
+        const declared =
+          libraryDeclaredNamesOf(d)?.[i] ??
+          d.listRenames?.[name.toUpperCase()] ??
+          name;
+        const library = libraryKey(d.sourceSpan);
+        // A group's list accesses may be renamed already
+        for (const known of [
+          `${list}.${declared}`,
+          `${b.globalListName}.${name}`,
+        ]) {
+          listVariables.set(`${library}:${known}`.toUpperCase(), [
+            b.globalListName,
+            name,
+          ]);
+        }
+      }
+    }
+  }
+  /** Whether the library or program at `span` declares `name` other than as a list. */
+  const declaresBesideLists = (name: string, span: SourceSpan): boolean => {
+    if (!groupMode) return declaredOutsideLists.has(name);
+    const library = ownerOfSpan(span);
+    return [...namespaces.values()].some(
+      (n) => n.library.toUpperCase() === library && n.names.has(name),
+    );
+  };
+  /** `list.member` of a list of the library or program at `span`, by the names it has now. */
+  const ownListVariable = (
+    list: string,
+    member: string,
+    span: SourceSpan,
+  ): [string, string] | undefined =>
+    listVariables.get(`${libraryKey(span)}:${list}.${member}`.toUpperCase());
   const formNames = bundledFormNames(archives, options.bundledForms ?? {});
   /** What the bundled library's `name` is lowered to: a counter's form with WORD values, say. */
   const bundledName = (name: string): string =>
@@ -914,37 +1009,89 @@ export function lowerLibraryNamespaces(
     locals: ReadonlySet<string>,
     /** What follows it. */
     member: string,
+    /** `ns.member(...)`: no variable of an elementary type is called. */
+    called = false,
   ): boolean =>
     !throughOuter.has(span) &&
     (locals.has(ns) ||
       // `g.0` is a bit, and names nothing of a library
       /^\d/.test(member) ||
+      siblingMember(ns, member.toUpperCase(), span, called) ||
       (takenForSpan(span).has(ns) &&
-        !reachesPastValue(ns, member.toUpperCase(), span)));
-  const bitsWarned = new WeakSet<SourceSpan>();
-  /**
-   * `ns.member` where only a library's global of an elementary type is called
-   * `ns` too: it has no members, so the library's declaration is meant.
-   */
-  const reachesPastValue = (
+        !pastOwnList(ns, member.toUpperCase(), span) &&
+        !reachesPastValue(ns, member.toUpperCase(), span, called)));
+  /** Whether only the own list is called `ns` too, and `member` is the library's. */
+  const pastOwnList = (
     ns: string,
     member: string,
     span: SourceSpan,
   ): boolean => {
     const info = namespaces.get(ns);
-    if (
-      info === undefined ||
-      !options.enabled ||
-      !nonFunctionNames.has(ns) ||
-      membersOf.has(ns)
-    ) {
+    return (
+      options.enabled &&
+      info !== undefined &&
+      (info.names.has(member) || info.lists?.has(member) === true) &&
+      !nonFunctionNames.has(ns) &&
+      !declaresBesideLists(ns, span) &&
+      ownListVariable(ns, member, span) === undefined
+    );
+  };
+  /** Whether `member`, or a call of it, is certainly none of `members`. */
+  const pastMembers = (
+    members: MemberNames | undefined,
+    member: string,
+    called: boolean,
+  ): boolean =>
+    members !== undefined &&
+    (!members.has(member) || (called && members.get(member) === false));
+  /** Whether `ns.member` is a member of another group library's STRUCT global `ns`. */
+  const siblingMember = (
+    ns: string,
+    member: string,
+    span: SourceSpan,
+    called: boolean,
+  ): boolean => {
+    const found = groupStructs.get(ns)?.get(member);
+    if (found === undefined || (called && !found)) return false;
+    const info = namespaces.get(ns);
+    return (
+      info?.library.toUpperCase() !== ownerOfSpan(span) ||
+      !(
+        info?.names.has(member) ||
+        ownListVariable(ns, member, span) !== undefined
+      )
+    );
+  };
+  const bitsWarned = new WeakSet<SourceSpan>();
+  /**
+   * `ns.member` where only a library's global is called `ns` too, and it is of
+   * an elementary type or a STRUCT without that member, or `ns` is the own
+   * library's list: the library's declaration is meant.
+   */
+  const reachesPastValue = (
+    ns: string,
+    member: string,
+    span: SourceSpan,
+    called: boolean,
+  ): boolean => {
+    const info = namespaces.get(ns);
+    if (info === undefined || !options.enabled || !nonFunctionNames.has(ns)) {
       return false;
     }
     const isOwn = groupMode
       ? info.library.toUpperCase() === ownerOfSpan(span)
       : ns === ownNamespace;
+    if (
+      membersOf.has(ns) &&
+      !pastMembers(structMembers.get(ns), member, called) &&
+      !(isOwn && info.lists?.get(ns)?.variables.has(member) === true)
+    ) {
+      return false;
+    }
     // A list of the library's own name is no declaration of it
-    if ((isOwn ? info.names : declaredForSpan(span)).has(ns)) return false;
+    if (isOwn ? info.names.has(ns) : declaresBesideLists(ns, span)) {
+      return false;
+    }
     const enumValue = [...info.enumMembers].some(
       ([type, members]) =>
         members.has(member) && !info.qualifiedOnlyEnums.has(type),
@@ -988,6 +1135,24 @@ export function lowerLibraryNamespaces(
     if (first === undefined || second === undefined) return undefined;
     const upper = first.toUpperCase();
     const member = second.toUpperCase();
+    // The own list comes before another library's global of its name
+    if (
+      options.enabled &&
+      options.globalLists?.enabled !== false &&
+      !locals.has(upper) &&
+      (groupNames.has(upper) || nonFunctionNames.has(upper)) &&
+      !declaresBesideLists(upper, span) &&
+      (groupMode
+        ? namespaces.get(upper)?.library.toUpperCase() !== ownerOfSpan(span)
+        : upper !== ownNamespace) &&
+      ownListVariable(upper, member, span) !== undefined
+    ) {
+      return {
+        path: [...ownListVariable(upper, member, span)!, ...path.slice(2)],
+        settled: true,
+        hiddenList: true,
+      };
+    }
     if (hidden(upper, span, locals, second) || collidedNamespaces.has(upper)) {
       return undefined;
     }
@@ -1285,7 +1450,7 @@ export function lowerLibraryNamespaces(
     if (
       info === undefined ||
       collidedNamespaces.has(nsUpper) ||
-      hidden(nsUpper, span, locals, declaredName)
+      hidden(nsUpper, span, locals, declaredName, expected === "call")
     ) {
       return undefined;
     }
@@ -2129,7 +2294,7 @@ export function lowerLibraryNamespaces(
             const info = namespaces.get(nsUpper);
             if (
               info !== undefined &&
-              !hidden(nsUpper, call.sourceSpan, locals, called)
+              !hidden(nsUpper, call.sourceSpan, locals, called, true)
             ) {
               call.namespaceLibrary = info.library;
             }

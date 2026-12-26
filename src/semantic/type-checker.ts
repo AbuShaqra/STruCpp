@@ -16005,12 +16005,14 @@ export class TypeChecker {
   }
 
   /**
-   * The target and the end of a FOR written out with the names its condition
-   * has now: a library's namespace or list is replaced there only.
+   * The target, the end and the step of a FOR written out with the names its
+   * condition and its last statement have now: a library's namespace or list is
+   * replaced there only.
    */
   private refreshForHeader(
     header: NonNullable<WhileStatement["forLoop"]>,
     comparison: BinaryExpression | undefined,
+    advance: Statement | undefined,
   ): void {
     if (comparison === undefined) return;
     const namesOf = (e: Expression): string => {
@@ -16030,12 +16032,28 @@ export class TypeChecker {
       header.written ??= forTargetText(header.target);
       header.target = structuredClone(left);
     }
-    const end =
-      right.kind === "ParenthesizedExpression" && right.made === "node"
-        ? right.expression
-        : right;
+    const ungrouped = (e: Expression): Expression =>
+      e.kind === "ParenthesizedExpression" && e.made === "node"
+        ? e.expression
+        : e;
+    const end = ungrouped(right);
     if (namesOf(end) !== namesOf(header.end)) {
       header.end = { ...structuredClone(end), made: "copy" };
+    }
+    const store =
+      advance?.kind === "IfStatement" && advance.forAdvance === true
+        ? advance.thenStatements[0]
+        : undefined;
+    if (
+      header.step === undefined ||
+      store?.kind !== "AssignmentStatement" ||
+      store.value.kind !== "BinaryExpression"
+    ) {
+      return;
+    }
+    const step = ungrouped(store.value.right);
+    if (namesOf(step) !== namesOf(header.step)) {
+      header.step = { ...structuredClone(step), made: "copy" };
     }
   }
 
@@ -30884,7 +30902,7 @@ export class TypeChecker {
         const start = this.lastForStart;
         const beforeCondition = this.reportedSoFar();
         if (stmt.forLoop !== undefined) {
-          this.refreshForHeader(stmt.forLoop, comparisons[0]);
+          this.refreshForHeader(stmt.forLoop, comparisons[0], stmt.body.at(-1));
           if (!this.checkForTarget(stmt, scope)) {
             // The test and the step would repeat the error of the target
             const { end, step } = stmt.forLoop;

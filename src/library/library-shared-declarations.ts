@@ -52,6 +52,10 @@ import type {
 import { clashRenamedName } from "./clash-renames.js";
 import { listQualifiedName } from "../semantic/global-lists.js";
 import {
+  MemberLookup,
+  type MemberNames,
+} from "../semantic/library-member-names.js";
+import {
   elementaryTypeOfGlobal,
   libraryTypeLookup,
   libraryStNamespace,
@@ -733,6 +737,108 @@ export function applySharedDeclarationNames(
     }
     for (const g of globals) globalNames.add(g.name.toUpperCase());
   }
+  /** Each group library's globals and their members, before any is renamed; undefined: not known. */
+  const globalMembers = new Map<string, MemberNames | undefined>();
+  /** Upper-cased library -> the names it declares. */
+  const declaredBy = new Map<string, Set<string>>();
+  if (options.namespaces === true) {
+    const declare = (library: string | undefined, name: string): void => {
+      if (library === undefined) return;
+      const names = declaredBy.get(library.toUpperCase()) ?? new Set<string>();
+      names.add(name.toUpperCase());
+      declaredBy.set(library.toUpperCase(), names);
+    };
+    for (const d of [
+      ...ast.functions,
+      ...ast.functionBlocks,
+      ...ast.interfaces,
+      ...ast.types,
+    ]) {
+      declare(libraryOf(d), d.name);
+      if (
+        d.kind === "TypeDeclaration" &&
+        d.definition.kind === "EnumDefinition" &&
+        d.qualifiedOnly !== true
+      ) {
+        for (const value of d.definition.members) {
+          declare(libraryOf(d), value.name);
+        }
+      }
+    }
+    const lookups = new Map<string, MemberLookup>();
+    /** Two libraries may have a type of one name: the global's own library's comes first. */
+    const lookupOf = (library: string): MemberLookup => {
+      const known = lookups.get(library);
+      if (known !== undefined) return known;
+      const ownFirst = <T extends ASTNode>(nodes: readonly T[]): T[] => [
+        ...nodes.filter((n) => libraryOf(n) === library),
+        ...nodes.filter((n) => libraryOf(n) !== library),
+      ];
+      const lookup = new MemberLookup(
+        {
+          types: ownFirst(ast.types),
+          interfaces: ownFirst(ast.interfaces),
+          functionBlocks: ownFirst(ast.functionBlocks),
+        },
+        dependencies,
+      );
+      lookups.set(library, lookup);
+      return lookup;
+    };
+    const spaces = new Set(
+      metadata.libraries.map((l) => (l.stNamespace ?? l.name).toUpperCase()),
+    );
+    for (const block of ast.globalVarBlocks) {
+      const library = libraryOf(block);
+      if (library === undefined) continue;
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          declare(library, name);
+          if (!spaces.has(name.toUpperCase())) continue;
+          // `LE.T` is LE's, also where this library has a T
+          const space = decl.type.name.includes(".")
+            ? decl.type.name.split(".").at(-2)!.toUpperCase()
+            : undefined;
+          const typeOwner = metadata.libraries.find(
+            (l) => (l.stNamespace ?? l.name).toUpperCase() === space,
+          )?.name;
+          globalMembers.set(
+            `${library}:${name}`.toUpperCase(),
+            lookupOf(typeOwner ?? library).ofReference(decl.type),
+          );
+        }
+      }
+    }
+  }
+  /** Whether `head.member` is a library's declaration, not a member of another library's global `head`. */
+  const pastBorrowedGlobal = (
+    head: string,
+    member: string | undefined,
+    called: boolean,
+    ctx: Pick<VisitContext, "map" | "library">,
+  ): boolean => {
+    const upper = head.toUpperCase();
+    const global = ctx.map?.get(upper)?.globals;
+    const own = ctx.library?.toUpperCase() ?? "";
+    if (
+      global === undefined ||
+      member === undefined ||
+      plan.byLibrary.get(own)?.get(upper)?.globals !== undefined
+    ) {
+      return false;
+    }
+    const space = [...namespaceOf].find(([, ns]) => ns === upper)?.[0];
+    if (space === undefined) return false;
+    const name = member.toUpperCase();
+    const members = globalMembers.get(
+      `${global.library}:${upper}`.toUpperCase(),
+    );
+    return (
+      members !== undefined &&
+      (!members.has(name) || (called && members.get(name) === false)) &&
+      declaredBy.get(space)?.has(name) === true
+    );
+  };
   /** Whether `first` names no list in `own`: another library's global hides neither its list nor a namespace. */
   const isNoList = (first: string, own: string): boolean =>
     notLists.has(first) ||
@@ -1217,7 +1323,8 @@ export function applySharedDeclarationNames(
             call.functionName = path.join(".");
           } else if (
             instance?.globals !== undefined &&
-            (parts.length > 1 || instance.functions === undefined)
+            (parts.length > 1 || instance.functions === undefined) &&
+            !pastBorrowedGlobal(head, parts[1], parts.length === 2, ctx)
           ) {
             parts[0] = instance.globals.emittedName;
             call.functionName = parts.join(".");
@@ -1288,7 +1395,9 @@ export function applySharedDeclarationNames(
             if (typeContext) {
               v.name = entry.types!.emittedName;
             } else if (entry.globals !== undefined) {
-              v.name = entry.globals.emittedName;
+              if (!pastBorrowedGlobal(upper, fieldName, false, ctx)) {
+                v.name = entry.globals.emittedName;
+              }
             } else if (ctx.selfFunction?.original === upper) {
               v.name = ctx.selfFunction.emitted;
             } else if (
