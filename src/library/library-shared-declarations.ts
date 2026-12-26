@@ -51,7 +51,10 @@ import type {
 } from "./library-manifest.js";
 import { clashRenamedName } from "./clash-renames.js";
 import { listQualifiedName } from "../semantic/global-lists.js";
-import { libraryStNamespace } from "../semantic/library-namespaces.js";
+import {
+  isMemberlessGlobal,
+  libraryStNamespace,
+} from "../semantic/library-namespaces.js";
 import {
   assignLibraryGroupOwnership,
   LibraryOwnershipIndex,
@@ -202,7 +205,7 @@ export function planSharedDeclarationNames(
       const owners = listOwners.get(upper) ?? new Set<string>();
       owners.add(declaration.library.toUpperCase());
       listOwners.set(upper, owners);
-    } else {
+    } else if (declaration.kind !== "global") {
       otherNames.add(declaration.name.toUpperCase());
     }
     if (!EXPORT_KINDS.has(declaration.kind)) continue;
@@ -313,7 +316,7 @@ export function planSharedDeclarationNames(
       }
       names.set(upper, plan);
     }
-    // Each library has its own list of a name, unless the name is another declaration's
+    // Each library has its own list of a name, unless the name is a POU's or type's
     for (const { kind, name, library: owner } of ownership.declarations) {
       if (kind !== "globalList" || owner.toUpperCase() !== libUpper) continue;
       const upper = name.toUpperCase();
@@ -337,7 +340,7 @@ export function planSharedDeclarationNames(
         stNamespace: library.stNamespace ?? library.name,
         name,
       });
-      names.set(upper, { lists });
+      names.set(upper, { ...names.get(upper), lists });
     }
     // A library with a duplicate name not in EXPORT_KINDS keeps no entries.
     if (names.size > 0) byLibrary.set(libUpper, names);
@@ -717,10 +720,22 @@ export function applySharedDeclarationNames(
       ...ast.configurations,
     ].map((d) => d.name.toUpperCase()),
   );
-  for (const n of varNames(ast.globalVarBlocks)) notLists.add(n);
+  const globalNames = new Set(varNames(ast.globalVarBlocks));
   for (const { manifest } of dependencies) {
-    for (const n of manifestNames(manifest)) notLists.add(n);
+    const globals = manifest.globals ?? [];
+    const hiding = globals.filter((g) => !isMemberlessGlobal(g));
+    for (const n of manifestNames({ ...manifest, globals: hiding })) {
+      notLists.add(n);
+    }
+    for (const g of globals) globalNames.add(g.name.toUpperCase());
   }
+  /** Whether `first` names no list in `own`: another library's global hides neither its list nor a namespace. */
+  const isNoList = (first: string, own: string): boolean =>
+    notLists.has(first) ||
+    (globalNames.has(first) &&
+      (globalsOf.get(own)?.has(first) === true ||
+        (listVariables.get(own)?.has(first) !== true &&
+          ![...namespaceOf.values()].includes(first))));
   /**
    * The path `LIST.x...` or `NS.LIST.x...` with the emitted names of the list
    * and its variable, the namespace dropped; undefined for any other path.
@@ -731,7 +746,8 @@ export function applySharedDeclarationNames(
     span: SourceSpan,
   ): string[] | undefined => {
     const [first, second, third] = path.map((p) => p.toUpperCase());
-    if (first === undefined || second === undefined || notLists.has(first)) {
+    const own = ctx.library?.toUpperCase() ?? "";
+    if (first === undefined || second === undefined || isNoList(first, own)) {
       return undefined;
     }
     const resolved = (
@@ -751,7 +767,6 @@ export function applySharedDeclarationNames(
         ...path.slice(at + 1),
       ];
     };
-    const own = ctx.library?.toUpperCase() ?? "";
     const spaceOf = [...namespaceOf].find(([, ns]) => ns === first)?.[0];
     // Of the library's own global x, `NS.x.y` stays for the namespace lowering
     const isGlobal =
@@ -764,7 +779,13 @@ export function applySharedDeclarationNames(
     ) {
       // A list named like its library: `LA.g` is lowered as the library's g
       if (third === undefined || isGlobal) return undefined;
-      if (second === first) return path.slice(1);
+      if (
+        second === first &&
+        !globalNames.has(second) &&
+        plan.byLibrary.get(spaceOf)?.get(second)?.lists === undefined
+      ) {
+        return path.slice(1);
+      }
       return listVariables.get(spaceOf)?.has(second) === true
         ? resolved(spaceOf, second, 2)
         : undefined;
@@ -804,7 +825,8 @@ export function applySharedDeclarationNames(
   ): void => {
     const list = written[1]?.toUpperCase();
     if (path.length >= written.length || list === undefined) return;
-    if (!shadow.has(list) && !notLists.has(list)) return;
+    if (!shadow.has(list) && !notLists.has(list) && !globalNames.has(list))
+      return;
     node.globalDot = node.sourceSpan;
     node.namesList = true;
   };

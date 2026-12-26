@@ -8944,7 +8944,8 @@ export class SemanticAnalyzer {
 
   /**
    * True when `upper` names an FB or PROGRAM instance of the body being
-   * walked: a local, a member of its block or of one of the block's bases.
+   * walked: a local, a member of its block or of one of the block's bases,
+   * or a global.
    */
   private isVisibleVariable(
     upper: string,
@@ -8987,7 +8988,11 @@ export class SemanticAnalyzer {
       }
       fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
-    return false;
+    // A global instance hides the standard function of its name too
+    const global = this.symbolTables.globalScope.lookup(upper);
+    if (global?.kind !== "variable") return false;
+    const type = (global.declaration as VarDeclaration | undefined)?.type;
+    return type?.arrayDimensions === undefined && isBlock(type);
   }
 
   /** The PROGRAM or FUNCTION_BLOCK whose bodies validateExpressions walks. */

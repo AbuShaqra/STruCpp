@@ -1163,14 +1163,17 @@ describe("libraries of a group that share names, in each order", () => {
     loaded: string,
     order: string,
     call: string,
+    files: Sources = {},
   ): string | undefined => {
+    const fileOf = (name: string): string =>
+      files[name] === undefined ? `G${name}.st` : `${name}/${files[name]}`;
     const dependencies =
       loaded === ""
         ? []
         : [
             reloaded(
               compileStlib(
-                [{ source: sources[loaded]!, fileName: `G${loaded}.st` }],
+                [{ source: sources[loaded]!, fileName: fileOf(loaded) }],
                 {
                   name: loaded,
                   version: "1.0.0",
@@ -1183,10 +1186,10 @@ describe("libraries of a group that share names, in each order", () => {
           ];
     const names = order.split(" ");
     const r = compileLibraries(
-      { libraries: names.map((name) => ({ name, files: [`G${name}.st`] })) },
+      { libraries: names.map((name) => ({ name, files: [fileOf(name)] })) },
       names.map((library) => ({
         library,
-        fileName: `G${library}.st`,
+        fileName: fileOf(library),
         source: sources[library]!,
       })),
       { ...TWINCAT_PROFILE, dependencies },
@@ -1483,7 +1486,9 @@ int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.C.get(); }`,
       "PROGRAM MAIN VAR c, shr_, shr__lb : INT; END_VAR c := LB.shr; END_PROGRAM",
       { libraries: [reloaded(lb)], ...TWINCAT_PROFILE },
     );
-    expect(r.errors[0]?.message).toMatch(/whose C\+\+ name SHR_ another/);
+    expect(r.errors[0]?.message).toMatch(
+      /'shr__lb' is the name the compiler gives/,
+    );
   });
 
   it.each([
@@ -1504,4 +1509,189 @@ int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.C.get(); }`,
     },
     120000,
   );
+
+  it.each([
+    ["LB", "LC"],
+    ["", "LB LC"],
+    ["", "LC LB"],
+  ])(
+    "calls an instance named like a standard function: loaded '%s', group '%s'",
+    (loaded, order) => {
+      const sources = {
+        LB: FB + "VAR_GLOBAL sel : FB_T; END_VAR",
+        LC: "FUNCTION F_LC : INT LB.sel(i := 1); sel(i := 2); F_LC := LB.sel.q; END_FUNCTION",
+      };
+      const value = valueIn(sources, loaded, order, "F_LC()");
+      expect(value ?? "3").toBe("3");
+    },
+    120000,
+  );
+
+  it.each(["LB", ""])(
+    "calls such an instance beside a variable of its C++ name: loaded '%s'",
+    (loaded) => {
+      const sources = {
+        LB:
+          FB +
+          "TYPE T_FB : FB_T; END_TYPE VAR_GLOBAL sel : FB_T; mux : T_FB; END_VAR",
+        LC: "FUNCTION F_LC : INT VAR sel_, mux_ : INT := 5; END_VAR sel(i := 2); mux(i := 3); F_LC := sel.q + mux.q * 10 + sel_ * 100; END_FUNCTION",
+      };
+      const order = loaded === "" ? "LC LB" : "LC";
+      expect(valueIn(sources, loaded, order, "F_LC()") ?? "532").toBe("532");
+    },
+    120000,
+  );
+
+  it("keeps a standard function's call beside an instance of its name refused, as TwinCAT does", () => {
+    const r = compile(
+      FB +
+        "VAR_GLOBAL len : FB_T; END_VAR PROGRAM MAIN VAR c : INT; END_VAR len(i := 1); c := LEN('abc'); END_PROGRAM",
+      { ...TWINCAT_PROFILE },
+    );
+    expect(r.errors[0]?.message).toBe(
+      "'len' is a FUNCTION_BLOCK instance: its call has no value",
+    );
+  });
+
+  it.each([
+    ["LB", "LD LC"],
+    ["LB", "LC LD"],
+    ["", "LB LD LC"],
+  ])(
+    "reads `LD.v` past a local v, a list and a global d: loaded '%s', group '%s'",
+    (loaded, order) => {
+      const lib = (v: number): string =>
+        `VAR_GLOBAL d : ST_T; v : INT := ${v}; END_VAR `;
+      // The list has the file's name
+      const sources = {
+        LB: "TYPE ST_T : STRUCT w : INT := 6; END_STRUCT END_TYPE " + lib(30),
+        LD:
+          lib(70) +
+          "FUNCTION F_LD : INT VAR v : INT := 1; END_VAR F_LD := LD.v + v; END_FUNCTION",
+        LC: "FUNCTION F_LC : INT VAR v : INT := 1; END_VAR F_LC := LD.v * 100 + F_LD() + v; END_FUNCTION",
+      };
+      expect(
+        valueIn(sources, loaded, order, "F_LC()", { LD: "d.st" }) ?? "7072",
+      ).toBe("7072");
+    },
+    120000,
+  );
+
+  // lb.red 11, ld.red 100
+  it.each([
+    ["LB", "LD LC", "", "LB.ld.red"],
+    ["", "LB LD LC", "", "LB.ld.red"],
+    ["", "LC LD LB", "", "LB.ld.red"],
+    ["LB", "LD LC", " ld : INT := 4;", "LB.red"],
+    ["", "LB LD LC", " ld : INT := 4;", "LB.red"],
+    ["", "LC LD LB", " ld : INT := 4;", "LB.red"],
+  ])(
+    "tells apart two lists named like a library: loaded '%s', group '%s', beside '%s'",
+    (loaded, order, global, red) => {
+      const sources = {
+        LB: `VAR_GLOBAL red : INT := 11;${global} END_VAR`,
+        LD: "VAR_GLOBAL red : INT := 100; END_VAR FUNCTION F_LD : INT F_LD := LD.red + LD.ld.red + ld.red; END_FUNCTION",
+        LC: `FUNCTION F_LC : INT F_LC := ${red} * 1000 + LD.red + LD.ld.red + F_LD(); END_FUNCTION`,
+      };
+      expect(
+        valueIn(sources, loaded, order, "F_LC()", {
+          LB: "ld.st",
+          LD: "LD.st",
+        }) ?? "11500",
+      ).toBe("11500");
+    },
+    120000,
+  );
+
+  // The WORD ld of LB beside a library LD: its bits, and LD's own names
+  it.each([
+    ["LB", "LD LC"],
+    ["LD", "LC LB"],
+    ["", "LC LD LB"],
+  ])(
+    "reads bits of a global named like a library: loaded '%s', group '%s'",
+    (loaded, order) => {
+      const sources = {
+        LB: "VAR_GLOBAL ld : WORD := 16#0A; END_VAR",
+        LD: "VAR_GLOBAL red : INT := 7; END_VAR",
+        LC: "FUNCTION F_LC : INT F_LC := LD.red * 100 + BOOL_TO_INT(ld.0) * 10 + BOOL_TO_INT(ld.3); END_FUNCTION",
+      };
+      const call =
+        "F_LC() + LD.red * 100 + BOOL_TO_INT(ld.0) * 10 + BOOL_TO_INT(ld.3)";
+      expect(valueIn(sources, loaded, order, call) ?? "1402").toBe("1402");
+    },
+    120000,
+  );
+
+  // A constant named like a member is no bit of the global ld
+  it.each([
+    ["LB", "LD LC"],
+    ["", "LC LD LB"],
+  ])(
+    "reads `LD.x` beside a global ld of another library: loaded '%s', group '%s'",
+    (loaded, order) => {
+      const sources = {
+        LB: "VAR_GLOBAL ld : INT := 6; END_VAR VAR_GLOBAL CONSTANT red : INT := 1; END_VAR",
+        LD: "VAR_GLOBAL red : INT := 100; END_VAR VAR_GLOBAL CONSTANT cst : INT := 2; END_VAR TYPE E_L : (e1 := 4, e2 := 9); END_TYPE",
+        LC: "FUNCTION F_LC : INT LD.red := LD.red + 1; F_LC := LD.red * 100 + LD.cst * 10 + LD.e2; END_FUNCTION",
+      };
+      expect(valueIn(sources, loaded, order, "F_LC()") ?? "10129").toBe(
+        "10129",
+      );
+    },
+    120000,
+  );
+
+  it.each([
+    ["LB", "LC", "FB_T"],
+    ["", "LC LB", "FB_T"],
+    ["LB", "LC", "REFERENCE TO FB_T REF= f0"],
+  ])(
+    "links an instance only called by namespace: loaded '%s', group '%s', %s",
+    (loaded, order, type) => {
+      const sources = {
+        LB: `${FB}VAR_GLOBAL f0 : FB_T; sel : ${type}; END_VAR`,
+        LC: "FUNCTION F_LC : INT LB.sel(i := 1); F_LC := 5; END_FUNCTION",
+      };
+      expect(valueIn(sources, loaded, order, "F_LC()") ?? "5").toBe("5");
+    },
+    120000,
+  );
+
+  it.each(["LB", ""])(
+    "calls a REFERENCE TO an instance named like a standard function: loaded '%s'",
+    (loaded) => {
+      const sources = {
+        LB:
+          FB + "VAR_GLOBAL f0 : FB_T; mux : REFERENCE TO FB_T REF= f0; END_VAR",
+        LC: "FUNCTION F_LC : INT mux(i := 1); LB.mux(i := 2); F_LC := f0.q * 10 + mux.q; END_FUNCTION",
+      };
+      const order = loaded === "" ? "LC LB" : "LC";
+      expect(valueIn(sources, loaded, order, "F_LC()") ?? "33").toBe("33");
+    },
+    120000,
+  );
+
+  it("refuses a variable of the name a library's declaration takes", () => {
+    const lb = compileStlib(
+      [{ source: "VAR_GLOBAL red : INT := 1; END_VAR", fileName: "GLB.st" }],
+      {
+        name: "LB",
+        version: "1.0.0",
+        namespace: "lb",
+        stNamespace: "LB",
+        ...TWINCAT_PROFILE,
+      },
+    ).archive;
+    const messages = (name: string): string[] =>
+      compile(
+        `PROGRAM MAIN VAR ${name} : INT; END_VAR ${name} := red; END_PROGRAM`,
+        { libraries: [reloaded(lb)], ...TWINCAT_PROFILE },
+      ).errors.map((e) => e.message);
+    expect(messages("red__lb")).toEqual([
+      "'red__lb' is the name the compiler gives the 'red' of library LB; rename the variable: a name may not contain two consecutive underscores",
+    ]);
+    expect(messages("blue__lb")).toEqual([]);
+    expect(messages("red__lc")).toEqual([]);
+  });
 });

@@ -22286,6 +22286,16 @@ export class CodeGenerator {
     );
   }
 
+  /** `name`, whose C++ name is `emitted`, is such a global and no variable in scope. */
+  private isRenamedReferenceGlobal(name: string, emitted: string): boolean {
+    const upper = name.toUpperCase();
+    return (
+      emitted.toUpperCase() !== upper &&
+      !this.currentScopeVarTypeRefs.has(upper) &&
+      this.isGlobalReferenceRoot(upper)
+    );
+  }
+
   /**
    * A base of the current FB declares a member `upper`: a base of this unit,
    * or a library base whose archive lists it. A library base whose archive
@@ -30458,7 +30468,9 @@ export class CodeGenerator {
             : this.scopeRefKind(rawName.toUpperCase()) === "reference_to" ||
                 this.scopeRefKind(call.functionName.toUpperCase()) ===
                   "reference_to" ||
-                this.isGlobalReferenceRoot(rawName.toUpperCase())
+                this.isGlobalReferenceRoot(rawName.toUpperCase()) ||
+                // A global with a C++ name of its own (`mux`, `MUX_`)
+                this.isRenamedReferenceGlobal(call.functionName, rawName)
               ? this.refTarget(
                   this.programExternals.has(rawName.toUpperCase())
                     ? this.sharedReferenceBinding(rawName)
