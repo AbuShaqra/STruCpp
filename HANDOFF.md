@@ -15,11 +15,10 @@ This file is the summary; that file is the detail.
   declares it. The built-in had `DEST`/`SRC`, was a ULINT and gave the destination address, so a call with TwinCAT's names was refused
   ("missing parameter 'DEST'"). `DEST`/`SRC` are refused now, as in TwinCAT (`tests/integration/memcpy-parameters-e2e.test.ts`).
   A library that uses the result of MEMCPY as an address must be rebuilt: its archive builds without a message and gets the count.
-- **Vendor functions as libraries (asked by the user 2026-12-26, not decided, nothing started).** The question: should standard functions
-  come from a library the dialect loads, since vendors differ? The memory copy alone: TwinCAT `MEMCPY(destAddr, srcAddr, n)` in
-  `Tc2_System`, CODESYS `SysMemCpy(pDest, pSrc, udiCount)` in `SysMem`, B&R `brsmemcpy` in `AsBrStr`, Rockwell the instruction
-  `COP(Source, Dest, Length)`, whose length counts elements. Proposal: MEMCPY, MEMSET, MEMMOVE and MEMCMP first, then the string functions;
-  operators and overloaded functions (ADD, MAX, SEL, conversions, SIZEOF, ADR) stay in the compiler.
+- **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): planned, nothing started.** The plan is
+  [docs/DIALECT_LIBRARIES_PLAN.md](docs/DIALECT_LIBRARIES_PLAN.md): six phases, three decisions the user still has to make. A prototype showed that a
+  library FUNCTION `MEMCPY` with an `{external}` body already replaces the built-in, but the special memory checks do not run for it.
+  Found with it, older: `Tc2_System.MEMCPY(...)` is refused beside a loaded `Tc2_System` without it (`STANDARD_LIBRARIES`, `library-namespaces.ts`).
 - **ABSTRACT members passed on, and a library whose base is not loaded (2026-12-26).** An ABSTRACT block that inherits an ABSTRACT
   member and implements an interface declaring it again gets a pure override (`emitInheritedInterfaceOverrides`, `codegen.ts`), not a
   call of the base's, which has no body (`tests/integration/abstract-members-passed-on-e2e.test.ts`). A source block that extends a

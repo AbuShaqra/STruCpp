@@ -10,4 +10,5 @@
 - **[Dialect Feature Registry](DIALECT_FEATURES.md)** -- Every switchable feature id a dialect profile can select
 - **[Adding a Flavour](ADDING_A_FLAVOR.md)** -- Contributor guide for adding a dialect, feature or keyword
 - **[Dialect Capability Plan](DIALECT_CAPABILITY_PLAN.md)** -- Future profile-declared features and typed semantics
+- **[Dialect Libraries Plan](DIALECT_LIBRARIES_PLAN.md)** -- Future vendor function libraries loaded by the selected dialect
 - **[PLCopen SoftMotion Plan](PLCOPEN_SOFTMOTION_ETHERCAT_PLAN.md)** -- CODESYS SoftMotion compatibility and EtherCAT mapping notes
