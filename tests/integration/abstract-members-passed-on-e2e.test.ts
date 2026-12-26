@@ -188,6 +188,43 @@ END_PROGRAM
 `,
     "6",
   ],
+  [
+    "a METHOD named as the library block that has it, provided again below",
+    [
+      `
+INTERFACE I_P
+METHOD FB_B : INT
+VAR_INPUT i : INT; END_VAR
+END_METHOD
+END_INTERFACE
+`,
+      `
+FUNCTION_BLOCK FB_B
+METHOD FB_B : INT
+VAR_INPUT i : INT; END_VAR
+FB_B := i;
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+      `
+FUNCTION_BLOCK FB_D EXTENDS FB_B IMPLEMENTS I_P
+END_FUNCTION_BLOCK
+`,
+    ],
+    `
+FUNCTION_BLOCK FB_E EXTENDS FB_D
+METHOD FB_B : INT
+VAR_INPUT i : INT; END_VAR
+FB_B := i + 10;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d : FB_D; e : FB_E; p : I_P; r : ARRAY[0..1] OF DINT; END_VAR
+p := d; r[0] := p.FB_B(1); p := e; r[1] := p.FB_B(1);
+END_PROGRAM
+`,
+    "1 11",
+  ],
 ];
 
 const librariesOf = (sources: readonly string[]): StlibArchive[] => {

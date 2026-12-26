@@ -6410,11 +6410,12 @@ export class CodeGenerator {
             this.forwardingMethod(
               m,
               owner,
-              !base.isAbstract
-                ? `${a.cppName}::${target}`
-                : target === this.methodCppName(owner, m.name)
+              // Under another C++ name a derived block overrides that one
+              target !== this.methodCppName(owner, m.name)
+                ? `this->${target}`
+                : base.isAbstract
                   ? undefined
-                  : `this->${target}`,
+                  : `${a.cppName}::${target}`,
             ),
           );
           break;

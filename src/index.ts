@@ -1340,11 +1340,11 @@ function cppNameClashes(
     .map(([cppName, decls]) => ({ cppName, decls }));
 }
 
-/** A library-wide error, at no source position. */
 /** The text of {@link needsUnloaded} in an error. */
 const NEEDS_UNLOADED =
   /needs '[^']*' of library '[^']*', which is not loaded: /;
 
+/** A library-wide error, at no source position. */
 function libraryError(message: string): CompileError {
   return { message, line: 0, column: 0, severity: "error" };
 }

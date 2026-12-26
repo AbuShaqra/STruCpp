@@ -93,6 +93,7 @@ import {
   displayInlineTypes,
   settleTestInlineMembers,
 } from "../frontend/lower-inline-types.js";
+import { declaredBeside } from "../library/clash-renames.js";
 import {
   libraryDeclarationsIn,
   needsUnloaded,
@@ -7288,22 +7289,25 @@ export class SemanticAnalyzer {
     fb: FunctionBlockDeclaration,
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
   ): boolean {
-    const last = this.baseBlocks(fb, fbMap).at(-1);
-    if (last?.libraryOwner === undefined || last.extends === undefined) {
-      return false;
-    }
-    const library = this.symbolTables.lookupLibraryFunctionBlock(
-      last.libraryOwner,
-      last.name,
-    )?.libraryBaseUnloaded;
-    if (library === undefined) return false;
+    let library: string | undefined;
+    // The blocks after it are others of the name of its base
+    const last = this.baseBlocks(fb, fbMap).find((base) => {
+      if (base.libraryOwner === undefined) return false;
+      library = this.symbolTables.lookupLibraryFunctionBlock(
+        base.libraryOwner,
+        base.name,
+      )?.libraryBaseUnloaded;
+      return library !== undefined;
+    });
+    if (library === undefined || last?.extends === undefined) return false;
     if (this.unloadedBaseReported.has(fb)) return true;
     this.unloadedBaseReported.add(fb);
-    const declared = fbMap.has(last.extends.toUpperCase());
+    const needed = declaredBeside(last.extends, library);
+    const declared = fbMap.has(needed.toUpperCase());
     this.addError(
-      `Library '${last.libraryOwner}', whose '${last.name}' FUNCTION_BLOCK '${fb.name}' extends, ${needsUnloaded(last.extends, library)}` +
+      `Library '${last.libraryOwner}', whose '${last.name}' FUNCTION_BLOCK '${fb.name}' extends, ${needsUnloaded(needed, library)}` +
         (declared
-          ? `the '${last.extends}' declared here cannot take its place; load '${library}' instead of compiling it, or compile '${last.libraryOwner}' with it`
+          ? `the '${needed}' declared here cannot take its place; load '${library}' instead of compiling it, or compile '${last.libraryOwner}' with it`
           : `load '${library}' too`),
       fb.sourceSpan.startLine,
       fb.sourceSpan.startCol,
@@ -7428,7 +7432,8 @@ export class SemanticAnalyzer {
       if (
         prop.isOverride === true &&
         inherited === undefined &&
-        this.libraryBaseMethods(fb, fbMap) !== undefined
+        this.libraryBaseMethods(fb, fbMap) !== undefined &&
+        !this.reportUnloadedBase(fb, fbMap)
       ) {
         refuse(
           fb.extends === undefined

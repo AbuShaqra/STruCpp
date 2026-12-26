@@ -87,6 +87,76 @@ describe("a library block whose base is compiled in the same run", () => {
     ]);
   });
 
+  it("a PROPERTY marked OVERRIDE gets it too", () => {
+    const sources = sourcesOf(PROPERTY);
+    const b = archivesOf(sources)[1]!;
+    const own = {
+      ...sources,
+      C: `FUNCTION_BLOCK FB_C EXTENDS FB_B
+${PROPERTY.replace("PROPERTY ", "PROPERTY OVERRIDE ")}END_FUNCTION_BLOCK
+`,
+    };
+    const { errors } = group(own, ["A", "C"], [b]);
+    expect(errors.map((e) => e.message)).toEqual([
+      expect.stringMatching(NEEDS),
+    ]);
+  });
+
+  /** A program with the loaded libraries and `FB_C` over the last one's `FB_B`. */
+  const errorsOf = (libraries: StlibArchive[]): string[] =>
+    compile(
+      `INTERFACE I_C
+${METHOD}END_INTERFACE
+FUNCTION_BLOCK FB_C EXTENDS FB_B IMPLEMENTS I_C
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR c : FB_C; END_VAR
+END_PROGRAM
+`,
+      { ...TWINCAT_PROFILE, libraries },
+    ).errors.map((e) => e.message);
+  const OTHER =
+    "FUNCTION_BLOCK FB_A\nVAR z : INT; END_VAR\nEND_FUNCTION_BLOCK\n";
+  const BASE = `FUNCTION_BLOCK FB_A\n${METHOD}END_FUNCTION_BLOCK\n`;
+
+  it("is not taken for another loaded library's block of the name", () => {
+    const { archives, errors } = group(
+      { A: BASE, B: "FUNCTION_BLOCK FB_B EXTENDS FB_A\nEND_FUNCTION_BLOCK\n" },
+      ["A", "B"],
+    );
+    expect(errors).toEqual([]);
+    const other = group({ O: OTHER }, ["O"]).archives[0]!;
+    expect(errorsOf([other, archives[1]!])).toEqual([
+      expect.stringMatching(NEEDS),
+    ]);
+  });
+
+  it("is not taken for the library's own block of the name", () => {
+    const { archives, errors } = group(
+      {
+        A: BASE,
+        B: `${OTHER}FUNCTION_BLOCK FB_B EXTENDS A.FB_A\nEND_FUNCTION_BLOCK\n`,
+      },
+      ["A", "B"],
+    );
+    expect(errors).toEqual([]);
+    expect(errorsOf([archives[1]!])).toEqual([expect.stringMatching(NEEDS)]);
+  });
+
+  it("is told by its declared name, once", () => {
+    const a = group({ A3: OTHER }, ["A3"]).archives[0]!;
+    const base = group({ A: BASE }, ["A"]).archives[0]!;
+    const { archives, errors } = group(
+      {
+        B: "FUNCTION_BLOCK FB_B EXTENDS A.FB_A\nVAR x : A3.FB_A; END_VAR\nEND_FUNCTION_BLOCK\n",
+      },
+      ["B"],
+      [a, base],
+    );
+    expect(errors).toEqual([]);
+    expect(errorsOf([a, archives[0]!])).toEqual([expect.stringMatching(NEEDS)]);
+  });
+
   it("one library of both sources gets it too", () => {
     const sources = sourcesOf(PROPERTY);
     const b = archivesOf(sources)[1]!;
