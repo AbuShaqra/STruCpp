@@ -11,6 +11,13 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-22)
 
+- **ABSTRACT members passed on, and a library whose base is not loaded (2026-12-26).** An ABSTRACT block that inherits an ABSTRACT
+  member and implements an interface declaring it again gets a pure override (`emitInheritedInterfaceOverrides`, `codegen.ts`), not a
+  call of the base's, which has no body (`tests/integration/abstract-members-passed-on-e2e.test.ts`). A source block that extends a
+  loaded library's block whose own base is in a library that is not loaded gets one error naming both (`reportUnloadedBase`,
+  `analyzer.ts`) in place of "does not provide" and "no method exists in parent"
+  (`tests/library/library-of-an-unloaded-base.test.ts`). The walk does not go on into the sources of the run on purpose: the archive
+  may have been built from another version of them. The same mixture still compiles where neither check needs the unknown members.
 - **Names shared between libraries, open (recorded 2026-12-26 after #672, none started).** All rare; LA, LB, LC are libraries, LD is a
   library whose namespace `LD` is also the name `ld` of something else. "Group" is `compileLibraries` (`--compile-libs`). Order: the
   silent ones first.

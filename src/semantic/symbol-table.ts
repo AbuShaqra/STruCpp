@@ -206,6 +206,8 @@ export interface FunctionBlockSymbol extends BaseSymbol {
    * scope would take another loaded library's block of that name.
    */
   libraryBaseLibrary?: string;
+  /** The library of that block when it is recorded but not loaded. */
+  libraryBaseUnloaded?: string;
   /** The VAR_INST variables of a library FB's methods, as `METHOD.VARIABLE`. */
   methodVariables?: VariableSymbol[];
   /** The archive lists the library FB's own VAR members (`locals`), none included. */

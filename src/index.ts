@@ -63,7 +63,10 @@ import {
   updateAccumulatorTypes,
   type ProjectModel,
 } from "./project-model.js";
-import { libraryDeclarationsIn } from "./semantic/library-declarations.js";
+import {
+  libraryDeclarationsIn,
+  needsUnloaded,
+} from "./semantic/library-declarations.js";
 import { SymbolTables } from "./semantic/symbol-table.js";
 import { ELEMENTARY_TYPES } from "./semantic/type-utils.js";
 import {
@@ -267,6 +270,7 @@ import {
   makeTypeRef,
   registerLibrarySymbols,
   settleLibraryAliases,
+  unloadedBaseLibraries,
 } from "./library/library-loader.js";
 import { headerSubrangeLow } from "./library/library-utils.js";
 import { libraryInterfaceDeclaration } from "./library/library-methods.js";
@@ -1337,6 +1341,10 @@ function cppNameClashes(
 }
 
 /** A library-wide error, at no source position. */
+/** The text of {@link needsUnloaded} in an error. */
+const NEEDS_UNLOADED =
+  /needs '[^']*' of library '[^']*', which is not loaded: /;
+
 function libraryError(message: string): CompileError {
   return { message, line: 0, column: 0, severity: "error" };
 }
@@ -1804,7 +1812,7 @@ function libraryShadowErrors(
     ? []
     : [...missing].map(([library, { name, needer: by, standIn }]) => {
         const written = declaredBeside(name, library);
-        const needs = `Library '${by}', which this program uses, needs '${written}' of library '${library}', which is not loaded: `;
+        const needs = `Library '${by}', which this program uses, ${needsUnloaded(written, library)}`;
         if (standIn === undefined) {
           return libraryError(`${needs}load '${library}' too`);
         }
@@ -4590,6 +4598,16 @@ function runPipeline(
           libraryBaseLibraries(archive, archivesByName),
           archive.dependencies,
         );
+        for (const [block, library] of unloadedBaseLibraries(
+          archive,
+          archivesByName,
+        )) {
+          const symbol = tables.lookupLibraryFunctionBlock(
+            archive.manifest.name,
+            block,
+          );
+          if (symbol !== undefined) symbol.libraryBaseUnloaded = library;
+        }
       }
       settleLibraryAliases(tables);
     }
@@ -4720,6 +4738,14 @@ function runPipeline(
     mergedOptions.testFiles,
     libraryConstantReads,
   )) {
+    // Told already at the block that extends one of the library's
+    const unloaded = found.message.match(NEEDS_UNLOADED)?.[0];
+    if (
+      unloaded !== undefined &&
+      errors.some((e) => e.line > 0 && e.message.includes(unloaded))
+    ) {
+      continue;
+    }
     (found.severity === "warning" ? warnings : errors).push(found);
   }
   warnings.push(
