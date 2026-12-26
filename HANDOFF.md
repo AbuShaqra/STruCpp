@@ -15,10 +15,10 @@ This file is the summary; that file is the detail.
   declares it. The built-in had `DEST`/`SRC`, was a ULINT and gave the destination address, so a call with TwinCAT's names was refused
   ("missing parameter 'DEST'"). `DEST`/`SRC` are refused now, as in TwinCAT (`tests/integration/memcpy-parameters-e2e.test.ts`).
   A library that uses the result of MEMCPY as an address must be rebuilt: its archive builds without a message and gets the count.
-- **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): phases 1 to 3 of 5 done.** The plan is
+- **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): phases 1 to 4 of 5 done.** The plan is
   [docs/DIALECT_LIBRARIES_PLAN.md](docs/DIALECT_LIBRARIES_PLAN.md): five phases. The user decided on 2026-12-26: the full
   `Tc2_Standard` (13 blocks, 18 functions, our own code) as `twincat3-standard`, the memory functions as `twincat3-memory` (names are the same in every
-  dialect, its id in front); both bundled; a program without a dialect keeps the memory functions. Done: the profile key `libraries`,
+  dialect, its id in front); a program without a dialect keeps the memory functions. Done: the profile key `libraries`,
   `loadDialectLibraries` (`src/node/library-loader.ts`, from `-L`, `libs/dialects/` or `libs/`) in every CLI mode; `compile()` reads them through
   `dialectIO.libraries` (`nodeDialectIO` has it), else its error names them (`src/library/dialect-libraries.ts`; `tests/cli/cli-dialect-libraries.test.ts`).
   **`twincat3` loads `twincat3-standard`** (`libs/sources/dialects/twincat3-standard/`, built into `libs/dialects/`; manifest `standsFor: ["Tc2_Standard"]`).
@@ -30,7 +30,8 @@ This file is the summary; that file is the detail.
   load the library all its names are such, so it only serves archives built with it. Open: the
   warnings for a constant position 0 or a negative length (`MID(s, 1, 0)`, `warnStringCounts` in type-checker.ts) are given
   for the built-in functions only, not for those of `twincat3-standard`; without a dialect, a library compiled with `iec_standard_fb.CTU`
-  beside another library's unlike `CTU` is refused in the program ("replaces with a declaration it cannot use"), as before; in a group, `Tc2_Standard.TON` beside a sibling
+  beside another library's unlike `CTU` is refused in the program ("replaces with a declaration it cannot use"), as before; a library naming `iec_standard_fb.TON`,
+  compiled beside another library's `TON` without the dialect library, gives C++ that g++ rejects (older); in a group, `Tc2_Standard.TON` beside a sibling
   that declares `TON` is refused ("sibling library ... declares"); a wrong pointer argument (`LEN(q)`) gives two errors, as any FUNCTION with a STRING input.
   `word_counters`, `standard_parameter_names` and `no_first_falling_edge` stay for a profile without the library and old archives; tests of them use
   `TWINCAT_WITHOUT_LIBRARIES` (`tests/support/twincat-profile.ts`). Tests: `tests/integration/twincat3-standard-e2e.test.ts`.
@@ -39,12 +40,16 @@ This file is the summary; that file is the detail.
   same checks as `MEMCPY` (docs/ARCHITECTURE.md "Function roles"; `tests/library/function-roles.test.ts`). Not covered: the functions of the library being compiled
   and of its group siblings (their roles are known only once built). Open, older, found with it: a pointer sum as an `__XWORD` argument of a library's function
   (`F(p + 2, ...)`) and `THIS` as an integer argument pass the checks and g++ rejects the C++; a global whose initial value calls a library's function is created after
-  those that do not, whatever their order (`g1 : INT := F(); g2 : INT := 5;`), so a store into `g2` by `F` stays. Next: phase 4, `twincat3-memory`.
+  those that do not, whatever their order (`g1 : INT := F(); g2 : INT := 5;`), so a store into `g2` by `F` stays.
+  Phase 4: `twincat3-memory` only declares the runtime's four functions
+  (`src/library/runtime-library.ts`), so it is part of the compiler and needs no file; the feature `memory_builtins` loads it (`FeatureDef.library`); archives record
+  no dependency on it. New with it: `Tc2_System.MEMCPY(...)` works, a WORD count and a BYTE fill are accepted, a BOOL count is a warning,
+  an enum value as the count is accepted as for any UDINT input (`tests/library/runtime-library.test.ts`). An `iec-std-functions.stlib` of an older build still lists the
+  four functions; the compiler leaves them out (`withoutRuntimeFunctions`). Phase 5, a CODESYS profile, can wait.
   `docs/DIALECT_FEATURES.md` is a matrix of `iec-3`, no dialect and each profile in `dialects/`: `npm run docs:dialect` generates it, the check compares it.
   `CTU` and `CTUD` count past `PV` to the end of their type since 2026-12-26 (user's decision; TwinCAT and IEC Table 45; upstream stopped at `PV` on
   purpose, `602b5dde`: keep ours when merging upstream). A prototype showed that a
   library FUNCTION `MEMCPY` with an `{external}` body already replaces the built-in, but the special memory checks do not run for it.
-  Found with it, older: `Tc2_System.MEMCPY(...)` is refused beside a loaded `Tc2_System` without it (`STANDARD_LIBRARIES`, `library-namespaces.ts`).
 - **ABSTRACT members passed on, and a library whose base is not loaded (2026-12-26).** An ABSTRACT block that inherits an ABSTRACT
   member and implements an interface declaring it again gets a pure override (`emitInheritedInterfaceOverrides`, `codegen.ts`), not a
   call of the base's, which has no body (`tests/integration/abstract-members-passed-on-e2e.test.ts`). A source block that extends a

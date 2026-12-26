@@ -173,7 +173,7 @@ with the dialect's id in front. The vendor's own library name is not used for ou
   "id": "twincat3",
   "extends": "iec-3",
   "features": ["..."],
-  "libraries": ["twincat3-standard", "twincat3-memory"]
+  "libraries": ["twincat3-standard"]
 }
 ```
 
@@ -182,8 +182,8 @@ with the dialect's id in front. The vendor's own library name is not used for ou
 - `ResolvedDialect` gets `libraries: string[]`, and `--print-dialect` shows it.
 - An archive that cannot be found is an error that names the profile and the
   library. It is never skipped silently.
-- `iec-3` names no vendor library. The default set (no dialect selected) names
-  `twincat3-memory`, because it has `memory_builtins` today and existing
+- `iec-3` names no vendor library. The default set (no dialect selected) loads
+  `twincat3-memory`, because it has `memory_builtins` and existing
   programs must keep compiling. It keeps our own strings and blocks.
 
 ### 2. Loading
@@ -196,13 +196,19 @@ with the dialect's id in front. The vendor's own library name is not used for ou
   (`nodeDialectIO` has them), or the caller passes what `loadDialectLibraries(dialect)`
   returns.
 - If `compile()` gets a dialect whose libraries were not passed, it gives an
-  error that names them. Without it, every `MEMCPY` would be an unexplained
-  "undeclared function".
+  error that names them. Without it, every `TON` would be an unexplained
+  "undeclared" name.
 - `--compile-lib` and `--compile-libs` load the dialect's libraries too, and
   record them as dependencies in the archive.
 - `--no-default-libs` leaves dialect libraries in; they are part of the
   language. A profile without the name leaves one out.
 - A library of that name in a `-L` folder replaces the bundled one.
+
+- `twincat3-memory` is different: the runtime already defines its functions, so
+  the library only declares them and is part of the compiler. A caller of
+  `compile()` without a `dialectIO` has it too, and nothing has to ship a file.
+  The feature `memory_builtins` loads it (`FeatureDef.library`), so existing
+  profiles and `--feature -memory_builtins` keep their meaning.
 
 ### 3. The vendor's library name still works
 
@@ -267,15 +273,11 @@ Each phase is one PR and leaves every existing program compiling.
 3. **Roles. Done.** The memory checks read the role, the built-ins' from
    `BUILTIN_ROLES`, so behaviour does not change. This phase is separate
    because a lost check gives no message.
-4. **Move the memory functions.** Add `twincat3-memory`, and
-   remove the four functions from the registry. The feature `memory_builtins`
-   keeps only the rule for `ADR` of a constant; its new name and what happens to
-   profiles that list the old one are decided in this phase.
-   `rebuild-libs.mjs` builds the two TwinCAT libraries as one group, and
-   `compileNativeEntries` (`library-compiler.ts`) must pass its dialect on: it
-   compiles with the default set, which names `twincat3-memory` from here.
-   A STRUCT field's default may call a built-in but no library function
-   (`n : UDINT := MEMCPY(...)`): it must keep compiling.
+4. **Move the memory functions. Done.** `src/library/runtime-library.ts` declares
+   `twincat3-memory`; the four functions are no longer in the registry. The
+   feature `memory_builtins` keeps its name and loads the library. Archives do not
+   record a dependency on it, so an `iec-3` program can use a library compiled
+   with it.
 5. **A second vendor.** A small CODESYS profile proves that a new dialect needs
    no compiler change for its functions.
 

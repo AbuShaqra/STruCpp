@@ -58,10 +58,10 @@ describe("MEMCPY's parameters", () => {
         options,
       );
       expect(r.errors.map((e) => e.message)).toEqual(
-        expect.arrayContaining([
-          "Function 'MEMCPY' is missing parameter 'DESTADDR'",
-          "Function 'MEMCPY' is missing parameter 'SRCADDR'",
-        ]),
+        ["DEST", "SRC"].map(
+          (name) =>
+            `Function 'MEMCPY' has no parameter named '${name}' (the FUNCTION of library twincat3-memory; its parameters: DESTADDR, SRCADDR, N)`,
+        ),
       );
     });
   }

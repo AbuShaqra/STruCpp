@@ -343,11 +343,7 @@ import {
 } from "./initial-value-order.js";
 import { orderedInputs } from "../library/block-parameter-order.js";
 import { bitConversionOf } from "../semantic/bit-conversions.js";
-import {
-  BUILTIN_ROLES,
-  memoryEffects,
-  recordedRole,
-} from "../semantic/memory-roles.js";
+import { memoryEffects, recordedRole } from "../semantic/memory-roles.js";
 
 // =============================================================================
 // Located Variable Support
@@ -14638,7 +14634,7 @@ export class CodeGenerator {
     }
     if (this.stdRegistry.resolveConversion(upper)) return none;
     if (this.stdRegistry.lookup(upper)) {
-      return memoryEffects(BUILTIN_ROLES.get(upper)) ?? none;
+      return none;
     }
     const func = declarationNamed(this.ast?.functions, upper);
     if (func) {

@@ -64,6 +64,7 @@ import {
   typeName,
 } from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
+import { isRuntimeLibrary } from "../library/runtime-library.js";
 
 /** The global variables a field default may name, by upper-case name. */
 interface Globals {
@@ -1169,6 +1170,7 @@ export function foldStructFieldDefaults(
     functions: new Set([
       ...unit.functions.map((f) => f.name.toUpperCase()),
       ...libraries
+        .filter((a) => !isRuntimeLibrary(a))
         .flatMap((a) =>
           a.manifest.functions
             .filter((f) => !isTable36Value(a.manifest.name, f))

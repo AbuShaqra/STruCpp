@@ -66,9 +66,7 @@ describe("Global type/value namespace separation: library global sharing a type/
       (c) => c.kind === "inlineGlobal" && c.name === "E_MODE",
     );
     expect(typeChunk?.header).toContain("enum class E_MODE");
-    expect(globalChunk?.header).toContain(
-      "inline IEC_E_MODE E_MODE_{};",
-    );
+    expect(globalChunk?.header).toContain("inline IEC_E_MODE E_MODE_{};");
     const fbChunk = chunks.find(
       (c) => c.kind === "functionBlock" && c.name === "FB_PANEL",
     );

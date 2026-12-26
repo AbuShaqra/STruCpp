@@ -53,11 +53,7 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
-import {
-  builtinMemoryFunction,
-  writtenAddresses,
-  type MemoryFunction,
-} from "./memory-roles.js";
+import { writtenAddresses, type MemoryFunction } from "./memory-roles.js";
 import {
   type GlobalAccess,
   accessPath,
@@ -2269,8 +2265,7 @@ export class CallReadTracer {
       if (f !== undefined) this.runFunction(unit, f);
       // MEMCPY and its like store into what their destination address points to
       else {
-        const memory =
-          this.ast.memoryFunctions?.get(name) ?? builtinMemoryFunction(name);
+        const memory = this.ast.memoryFunctions?.get(name);
         if (memory !== undefined) this.memoryStore(c, memory, ctx, unit);
       }
       return;

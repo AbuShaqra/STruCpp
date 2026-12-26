@@ -774,7 +774,7 @@ describe("Standard FB Library", () => {
       ).toBe(true);
     });
 
-    it("should not include resolvedLibraries when no libraries are provided", () => {
+    it("names only the library of the default set when no libraries are provided", () => {
       const source = `
         PROGRAM Main
           VAR x : INT; END_VAR
@@ -783,7 +783,12 @@ describe("Standard FB Library", () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(true);
-      expect(result.resolvedLibraries).toBeUndefined();
+      expect(result.resolvedLibraries?.map((l) => l.manifest.name)).toEqual([
+        "twincat3-memory",
+      ]);
+      expect(
+        compile(source, { dialect: "iec-3" }).resolvedLibraries,
+      ).toBeUndefined();
     });
 
     it("should fail to compile program using stdlib FBs without library path", () => {

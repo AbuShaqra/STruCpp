@@ -133,6 +133,7 @@ describe("--print-dialect", () => {
         "var_inst",
         "void_call_results",
       ],
+      libraries: ["twincat3-memory"],
     });
   });
 
@@ -272,6 +273,7 @@ describe("bad dialect input", () => {
           "var_inst",
           "void_call_results",
         ],
+        libraries: ["twincat3-memory"],
       });
       for (const line of r.err.trimEnd().split("\n")) {
         expect(line).toMatch(

@@ -89,6 +89,10 @@ import {
 import type { MemberManglingContext } from "../backend/member-mangling.js";
 import { methodRenamingOf } from "../semantic/method-mangling.js";
 import { dependenciesOf } from "./own-library-references.js";
+import {
+  isRuntimeLibrary,
+  withoutRuntimeFunctions,
+} from "./runtime-library.js";
 import { usesOf } from "./used-declarations.js";
 import { recordedCppRenames } from "./clash-renames.js";
 import { giveRoles, type FunctionRole } from "../semantic/memory-roles.js";
@@ -2641,7 +2645,7 @@ function withDialectDependencies<
     if (e instanceof DialectError) return options;
     throw e;
   }
-  const given = options.dependencies ?? [];
+  const given = withoutRuntimeFunctions(options.dependencies ?? []);
   const { archives } = missingDialectLibraries(
     dialect,
     given,
@@ -3157,10 +3161,12 @@ export function compileStlib(
     ),
     manifest,
     chunks: libResult.chunks ?? [],
-    dependencies: dependencies.map((d) => ({
-      name: d.manifest.name,
-      version: d.manifest.version,
-    })),
+    dependencies: dependencies
+      .filter((d) => !isRuntimeLibrary(d))
+      .map((d) => ({
+        name: d.manifest.name,
+        version: d.manifest.version,
+      })),
   };
   if (libResult.uses !== undefined) archive.uses = libResult.uses;
   // `noSource` is closed-source distribution: drop the ST, whose symbols are

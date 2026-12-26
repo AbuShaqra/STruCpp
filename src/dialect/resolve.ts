@@ -6,7 +6,7 @@
  * `readFile`/`listDir` (`strucpp/node` exports `nodeDialectIO`). See docs/DIALECTS.md.
  */
 
-import { KNOWN_FEATURES, type FeatureId } from "./features.js";
+import { FEATURES, KNOWN_FEATURES, type FeatureId } from "./features.js";
 import type { FeatureDef } from "./types.js";
 import { DEFAULT_FEATURES, DEFAULT_PROFILE, IEC_PROFILE } from "./profiles.js";
 import type {
@@ -434,11 +434,16 @@ export function resolveDialect(
         libraries: [...(DEFAULT_PROFILE.libraries ?? [])],
       };
   applyFeatureOverrides(features, req.features ?? []);
+  const ofFeatures = Object.values<FeatureDef>(FEATURES).flatMap((f) =>
+    f.library !== undefined && features.has(f.id as FeatureId)
+      ? [f.library]
+      : [],
+  );
 
   return {
     id: selected ? selected.id : null,
     features,
-    libraries,
+    libraries: uniqueLibraries([...libraries, ...ofFeatures]),
     loaded,
     warnings,
   };

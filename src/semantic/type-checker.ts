@@ -15,14 +15,14 @@ import { bitRuns } from "../backend/bit-runs.js";
 import { escapingAddresses } from "./escaping-addresses.js";
 import {
   addressInputs,
-  builtinMemoryFunction,
+  BUILTIN_ROLES,
   libraryMemoryFunction,
   numericInputs,
   readAddresses,
   writtenAddresses,
   type FunctionRole,
-  type MemoryFunction,
 } from "./memory-roles.js";
+import { MEMORY_LIBRARY } from "../library/runtime-library.js";
 import { declaredBeside } from "../library/clash-renames.js";
 import { isBundledFormOf } from "../library/dialect-precedence.js";
 import {
@@ -1593,6 +1593,10 @@ const ADDRESS_VALUE_FUNCTIONS: ReadonlySet<string> = new Set([
   "LT",
   "LE",
 ]);
+
+/** The general checks' errors for a value that is no address. */
+const NO_ADDRESS_ERROR =
+  /^Cannot assign | is not an address; |^An integer cannot be passed to the POINTER TO |, which the \w+ input '\w+' cannot take; pass its address/;
 
 /** Standard functions with no overload for an ARRAY operand. */
 const ARRAY_REFUSING_FUNCTIONS: ReadonlySet<string> = new Set([
@@ -8139,17 +8143,6 @@ export class TypeChecker {
     return type;
   }
 
-  /** The memory function `upper` names: a library's FUNCTION with a role, or a built-in one. */
-  private memoryFunctionNamed(
-    upper: string,
-  ): (MemoryFunction & { builtin: boolean }) | undefined {
-    const declared = this.symbolTables.lookupFunction(upper);
-    const library = libraryMemoryFunction(declared);
-    if (library !== undefined) return { ...library, builtin: false };
-    const builtin = builtinMemoryFunction(upper);
-    return builtin === undefined ? undefined : { ...builtin, builtin: true };
-  }
-
   /** The arguments of a call of a memory function bound to its parameter names. */
   private memoryCallBindings(
     expr: FunctionCallExpression,
@@ -8158,21 +8151,15 @@ export class TypeChecker {
     | {
         fn: string;
         role: FunctionRole;
-        builtin: boolean;
         bound: Map<string, Argument>;
       }
     | undefined {
     const fn = expr.functionName.toUpperCase();
-    const memory = this.memoryFunctionNamed(fn);
-    if (
-      memory === undefined ||
-      (memory.builtin
-        ? !this.isStandardFunctionCall(expr, scope)
-        : this.callsOwnDeclaration(expr, scope))
-    ) {
+    const memory = libraryMemoryFunction(this.symbolTables.lookupFunction(fn));
+    if (memory === undefined || this.callsOwnDeclaration(expr, scope)) {
       return undefined;
     }
-    const { role, builtin, inputs: params } = memory;
+    const { role, inputs: params } = memory;
     const args = stripEnEno([...expr.arguments]);
     const claimed = new Set(
       args.flatMap((a) => (a.name === undefined ? [] : [a.name.toUpperCase()])),
@@ -8191,7 +8178,7 @@ export class TypeChecker {
       }
       if (param !== undefined) bound.set(param, arg);
     }
-    return { fn, role, builtin, bound };
+    return { fn, role, bound };
   }
 
   /** `MEMCPY(p, THIS, n)`: a bare THIS as an address input is the own instance's address. */
@@ -8232,36 +8219,65 @@ export class TypeChecker {
     CompileError[]
   >();
 
-  /** Leaves out the general checks' errors for the arguments of `expr` a memory check refused; `from`: the first error of the call. */
+  /** Those of an argument whose type is unknown. */
+  private readonly untypedRefusals = new WeakSet<CompileError>();
+
+  /** Leaves out the general check's type errors for the arguments of `expr` a memory check refused; `from`: the first error of the call. */
   private keepMemoryRefusals(expr: FunctionCallExpression, from: number): void {
     const refusals = this.memoryRefusals.get(expr);
     if (refusals === undefined) return;
     this.memoryRefusals.delete(expr);
     const own = this.errors.splice(from);
+    const samePlace = (a: CompileError, b: CompileError): boolean =>
+      a.line === b.line && a.column === b.column && a.file === b.file;
+    // Of an argument without a type, the general error says what is wrong
+    const kept = refusals.filter(
+      (r) =>
+        !this.untypedRefusals.has(r) ||
+        !own.some((e) => !refusals.includes(e) && samePlace(e, r)),
+    );
     this.errors.push(
-      ...own.filter(
-        (e) =>
-          refusals.includes(e) ||
-          !refusals.some(
-            (r) =>
-              r.line === e.line && r.column === e.column && r.file === e.file,
-          ),
+      ...own.filter((e) =>
+        refusals.includes(e)
+          ? kept.includes(e)
+          : !NO_ADDRESS_ERROR.test(e.message) ||
+            !kept.some((r) => samePlace(e, r)),
       ),
     );
   }
 
-  /** Arguments of a library's memory function that {@link validateMemoryArguments} checks in place of the general check. */
+  /** Refuses MEMCPY and its like while memory_builtins, which loads their library, is off. */
+  private refuseMemoryBuiltin(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): boolean {
+    const fn = expr.functionName.toUpperCase();
+    if (
+      hasFeature(this.features, FEATURES.memory_builtins) ||
+      !BUILTIN_ROLES.has(fn) ||
+      this.callsOwnDeclaration(expr, scope)
+    ) {
+      return false;
+    }
+    const library = this.symbolTables.lookupFunction(fn)?.libraryName;
+    if (library !== undefined && library !== MEMORY_LIBRARY) return false;
+    this.refuseVendorCall(expr, FEATURES.memory_builtins, fn);
+    return true;
+  }
+
+  /** Arguments of a memory function that {@link validateMemoryArguments} checks in place of the general check. */
   private readonly memoryArguments = new WeakSet<Argument>();
 
   /**
    * Memory functions take addresses and byte counts: refuse a REFERENCE TO
    * value (it passes the referent's value, not its address) and non-address
-   * values, and check the byte size and fill byte conversions.
+   * values, and a REAL count or fill byte.
    */
   private validateMemoryArguments(
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
+    if (this.refuseMemoryBuiltin(expr, scope)) return;
     const before = this.errors.length;
     this.checkMemoryArguments(expr, scope);
     if (this.errors.length > before) {
@@ -8275,18 +8291,23 @@ export class TypeChecker {
   ): void {
     const memory = this.memoryCallBindings(expr, scope);
     if (memory === undefined) return;
-    const { fn, role, builtin, bound } = memory;
-    if (builtin && !hasFeature(this.features, FEATURES.memory_builtins)) {
-      this.refuseVendorCall(expr, FEATURES.memory_builtins, fn);
-      return;
-    }
+    const { fn, role, bound } = memory;
     for (const param of addressInputs(role)) {
       const arg = bound.get(param);
       if (arg === undefined) continue;
-      if (!builtin) this.memoryArguments.add(arg);
+      this.memoryArguments.add(arg);
       const value = arg.value;
       const inner = unparenthesized(value);
       if (inner.kind === "LiteralExpression" && inner.literalType === "NULL") {
+        continue;
+      }
+      if (inner.kind === "ArrayLiteralExpression") {
+        this.addError(
+          `'${fn}' cannot take an array literal; store it in an array variable first`,
+          value.sourceSpan.startLine,
+          value.sourceSpan.startCol,
+          value.sourceSpan.file,
+        );
         continue;
       }
       const declared = this.declaredReferenceShape(value, scope);
@@ -8333,83 +8354,24 @@ export class TypeChecker {
         value.sourceSpan.startCol,
         value.sourceSpan.file,
       );
+      const refusal = this.errors.at(-1);
+      if (valueType === undefined && refusal !== undefined) {
+        this.untypedRefusals.add(refusal);
+      }
     }
-    for (const [param, targetName] of numericInputs(role)) {
+    for (const param of numericInputs(role)) {
       const arg = bound.get(param);
       if (arg === undefined) continue;
-      if (!builtin) {
-        // Its declared type has the general check, which lets a REAL pass
-        const kind = this.operandElementaryName(arg.value, scope);
-        if (kind === "REAL" || kind === "LREAL") {
-          this.memoryArguments.add(arg);
-          this.addError(
-            `Argument '${param}' of '${fn}' expects ANY_INT, got ${kind}`,
-            arg.value.sourceSpan.startLine,
-            arg.value.sourceSpan.startCol,
-            arg.value.sourceSpan.file,
-          );
-        }
-        continue;
-      }
-      const targetType = this.elementaryTypes[targetName];
-      if (targetType === undefined) continue;
-      const value = arg.value;
-      if (this.untypedConstantKind(value) === "INT") {
-        const v = this.constantIntegerValue(value);
-        const range = integerTypeRange(targetName);
-        if (v === undefined || range === undefined) continue;
-        if (v >= range.min && v <= range.max) continue;
-        if (this.strict || this.inOutErrors) {
-          this.addError(
-            `Cannot assign INT to ${targetName}`,
-            value.sourceSpan.startLine,
-            value.sourceSpan.startCol,
-            value.sourceSpan.file,
-          );
-        } else {
-          this.warnConstantOverflow(targetType, value);
-        }
-        continue;
-      }
-      const argType = value.resolvedType ?? this.resolveExprType(value, scope);
-      if (argType?.typeKind !== "elementary") continue;
-      const argName = this.subrangeBase(
-        this.aliasBase((argType as ElementaryType).name),
+      // Its declared type has the general check, which lets a REAL pass
+      const kind = this.operandElementaryName(arg.value, scope);
+      if (kind !== "REAL" && kind !== "LREAL") continue;
+      this.memoryArguments.add(arg);
+      this.addError(
+        `Argument '${param}' of '${fn}' expects ANY_INT, got ${kind}`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
       );
-      if (argName.toUpperCase() === targetName) continue;
-      if (_isAssignable(targetType, argType)) continue;
-      const { startLine, startCol, file } = value.sourceSpan;
-      if (isNarrowingConversion(targetName, argName)) {
-        if (this.strict || this.inOutErrors) {
-          this.addError(
-            `Implicit conversion from ${argName} to ${targetName} is not allowed; use ${argName}_TO_${targetName}`,
-            startLine,
-            startCol,
-            file,
-          );
-        } else {
-          this.addWarning(
-            `Implicit narrowing conversion from ${argName} to ${targetName}`,
-            startLine,
-            startCol,
-            file,
-          );
-        }
-      } else if (this.strict || this.inOutErrors) {
-        this.addError(
-          `Implicit conversion from ${argName} to ${targetName} is not allowed; use ${argName}_TO_${targetName}`,
-          startLine,
-          startCol,
-          file,
-        );
-      } else {
-        this.addWarning(
-          `Cannot pass ${argName} to an input of type ${targetName} without a conversion; use ${argName}_TO_${targetName}`,
-          startLine,
-          startCol,
-          file,
-        );
-      }
     }
   }
 
@@ -8427,8 +8389,7 @@ export class TypeChecker {
   ): void {
     const memory = this.memoryCallBindings(expr, scope);
     if (memory === undefined) return;
-    const { fn, role, builtin, bound } = memory;
-    if (builtin && !hasFeature(this.features, FEATURES.memory_builtins)) return;
+    const { fn, role, bound } = memory;
     const [written] = writtenAddresses(role);
     if (written === undefined) return;
     const [read] = readAddresses(role);
@@ -21779,13 +21740,18 @@ export class TypeChecker {
     }
   }
 
+  private namesMemoryFunction(name: string): boolean {
+    return (
+      BUILTIN_ROLES.has(name.toUpperCase()) ||
+      this.symbolTables.lookupFunction(name)?.memoryRole !== undefined
+    );
+  }
+
   /** Checks and binds the outermost calls of a memory built-in in `value`. */
   private resolveMemoryCalls(value: ASTNode, scope: Scope): void {
     if (
       value.kind === "FunctionCallExpression" &&
-      this.memoryFunctionNamed(
-        (value as FunctionCallExpression).functionName.toUpperCase(),
-      ) !== undefined
+      this.namesMemoryFunction((value as FunctionCallExpression).functionName)
     ) {
       this.resolveExprType(value as FunctionCallExpression, scope);
       return;
@@ -40278,12 +40244,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const memory = this.memoryCallBindings(expr, scope);
-    if (
-      memory === undefined ||
-      (memory.builtin && !hasFeature(this.features, FEATURES.memory_builtins))
-    ) {
-      return;
-    }
+    if (memory === undefined) return;
     for (const param of readAddresses(memory.role)) {
       const arg = memory.bound.get(param);
       if (arg === undefined) continue;
@@ -55546,7 +55507,7 @@ export class TypeChecker {
     if (scope.lookup(call.functionName)?.kind === "variable") return;
     if (this.calledInstance(call.functionName, scope)) return;
     const fn = this.symbolTables.lookupFunction(call.functionName);
-    if (!fn?.returnType) return;
+    if (!fn?.returnType || fn.libraryName === MEMORY_LIBRARY) return;
     this.addStrictErrorAt(
       `The result of ${call.functionName} is not used; assign it or use it in an expression`,
       call.sourceSpan,

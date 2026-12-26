@@ -73,17 +73,14 @@ export function memoryEffects(
     : { reads: true, writes: writtenAddresses(role).length > 0 };
 }
 
-/** The inputs of `role` that take a number, each with its built-in's type. */
-export function numericInputs(role: FunctionRole): Array<[string, string]> {
-  return [
-    ...named(role, ["fill"]).map((n): [string, string] => [n, "USINT"]),
-    ...named(role, ["count"]).map((n): [string, string] => [n, "UDINT"]),
-  ];
+/** The inputs of `role` that take a number, upper-cased. */
+export function numericInputs(role: FunctionRole): string[] {
+  return named(role, ["fill", "count"]);
 }
 
 const copy = { destination: "DESTADDR", source: "SRCADDR", count: "N" };
 
-/** The roles of the built-in functions, by upper-cased name. */
+/** The roles of the runtime's functions, which library/runtime-library.ts declares, by upper-cased name. */
 export const BUILTIN_ROLES: ReadonlyMap<string, FunctionRole> = new Map<
   string,
   FunctionRole
@@ -110,16 +107,6 @@ export const BUILTIN_ROLES: ReadonlyMap<string, FunctionRole> = new Map<
 export interface MemoryFunction {
   role: FunctionRole;
   inputs: readonly string[];
-}
-
-/** The built-in `upper` as a {@link MemoryFunction}. */
-export function builtinMemoryFunction(
-  upper: string,
-): MemoryFunction | undefined {
-  const role = BUILTIN_ROLES.get(upper);
-  return role === undefined
-    ? undefined
-    : { role, inputs: Object.values(role.parameters) };
 }
 
 /** The library FUNCTION `symbol` as one, where its manifest gives it a role. */
@@ -183,6 +170,12 @@ export function giveRoles(
       continue;
     }
     given.add(fn);
+    const names = Object.values(role.parameters).map((p) => p.toUpperCase());
+    const twice = names.find((p, i) => names.indexOf(p) !== i);
+    if (twice !== undefined) {
+      problems.push(`roles: '${name}' gives '${twice}' twice`);
+      continue;
+    }
     const addresses = addressInputs(role);
     const noAddress = fn.parameters.find(
       (p) =>

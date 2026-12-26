@@ -27,6 +27,10 @@ import {
 import { withYieldedFunctions } from "./library/yield-library.js";
 import { missingDialectLibraries } from "./library/dialect-libraries.js";
 import {
+  MEMORY_LIBRARY,
+  withoutRuntimeFunctions,
+} from "./library/runtime-library.js";
+import {
   dialectRenames,
   withDialectLibraries,
   withRenamedOfDialects,
@@ -2776,7 +2780,7 @@ function runPipeline(
   if (mergedOptions.libraries !== undefined || missing.archives.length > 0) {
     const named = withRecordedCppNames(
       dedupeStlibArchives([
-        ...(mergedOptions.libraries ?? []),
+        ...withoutRuntimeFunctions(mergedOptions.libraries ?? []),
         ...missing.archives,
       ]),
     );
@@ -4612,6 +4616,8 @@ function runPipeline(
   );
   allArchives.push(...overridden.archives);
   for (const o of overridden.overrides) {
+    // A library's own MEMCPY has always been taken without a word
+    if (o.bundled === MEMORY_LIBRARY) continue;
     warnings.push({
       message: overrideWarning(o),
       line: 0,
