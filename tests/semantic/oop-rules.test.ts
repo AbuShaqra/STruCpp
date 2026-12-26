@@ -755,6 +755,87 @@ ${main("y : FB;")}`;
     }
   });
 
+  const chain = (...properties: string[]): string =>
+    `${properties
+      .map(
+        (p, i) =>
+          `FUNCTION_BLOCK F${i}${i === 0 ? "" : ` EXTENDS F${i - 1}`} ${p} END_PROPERTY END_FUNCTION_BLOCK`,
+      )
+      .join("\n")}\n${main(`y : F${properties.length - 1};`)}`;
+  const GET = "GET P := 1; END_GET";
+  const SET = "SET END_SET";
+
+  it("of a PROPERTY is compared with the nearest GET and SET", () => {
+    const other = (what: string, own: string, base: string): string =>
+      `${what} is ${own}, the one of ${base}: give both the same access specifier`;
+    // OVERRIDE on a PROPERTY that shares no accessor
+    expect(
+      errorsOf(
+        chain(
+          `PROPERTY PROTECTED P : INT ${SET}`,
+          `PROPERTY OVERRIDE P : INT ${GET}`,
+        ),
+        TC,
+      ),
+    ).toEqual([]);
+    // The SET comes from two levels above
+    expect(
+      errorsOf(
+        chain(
+          `PROPERTY PROTECTED P : INT ${SET}`,
+          `PROPERTY P : INT ${GET}`,
+          `PROPERTY P : INT ${GET} ${SET}`,
+        ),
+        TC,
+      ),
+    ).toEqual([
+      other(
+        "Property 'P' of FUNCTION_BLOCK 'F2'",
+        "PUBLIC",
+        "'F0' it overrides is PROTECTED",
+      ),
+    ]);
+    // Only the block in the middle differs from its base
+    expect(
+      errorsOf(
+        chain(
+          `PROPERTY P : INT ${GET}`,
+          "PROPERTY P : INT GET PROTECTED P := 1; END_GET",
+          `PROPERTY PROTECTED P : INT ${GET}`,
+        ),
+        TC,
+      ),
+    ).toEqual([
+      other(
+        "GET of property 'P' of FUNCTION_BLOCK 'F1'",
+        "PROTECTED",
+        "'F0' it overrides is PUBLIC",
+      ),
+    ]);
+  });
+
+  it("is a warning for GET PRIVATE over a PUBLIC one", () => {
+    const source = (base: string, own: string): string =>
+      chain(
+        `PROPERTY ${base} P : INT ${GET}`,
+        `PROPERTY P : INT GET ${own} P := 1; END_GET`,
+      );
+    expect(errorsOf(source("", "PRIVATE"), TC)).toEqual([]);
+    expect(warningsOf(source("", "PRIVATE"), TC)).toHaveLength(1);
+    expect(errorsOf(source("PROTECTED", "PRIVATE"), TC)).toHaveLength(1);
+    expect(errorsOf(source("PROTECTED", "PROTECTED"), TC)).toEqual([]);
+  });
+
+  it("is an error against a library's METHOD that is not PUBLIC", () => {
+    const lib = library(
+      "FUNCTION_BLOCK FA\nMETHOD PROTECTED M : INT\nM := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\n",
+    );
+    const source = `FUNCTION_BLOCK FB EXTENDS FA\nMETHOD M : INT\nM := 2;\nEND_METHOD\nEND_FUNCTION_BLOCK\n${main("y : FB;")}`;
+    expect(errorsOf(source, { ...TC, libraries: [lib] })).toEqual([
+      message("PUBLIC", "PROTECTED"),
+    ]);
+  });
+
   it.each(VENDOR)("holds for a PROPERTY (%s)", (_name, options) => {
     const prop = (head: string): string =>
       `PROPERTY ${head} P : INT\nGET\nP := 1;\nEND_GET\nEND_PROPERTY`;

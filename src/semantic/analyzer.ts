@@ -7079,10 +7079,11 @@ export class SemanticAnalyzer {
           this.iec3Rules,
           new Set(internal.map((o) => o.own)),
           // A loaded library may not record the access its source had
-          (from) =>
+          (from, access) =>
             this.profileSelected() &&
-            fbMap.has(from.toUpperCase()) &&
-            !libraryMayCloseMembers(fb, this.symbolTables.internalAccess),
+            (access !== "PUBLIC" || fbMap.has(from.toUpperCase())) &&
+            this.symbolTables.internalAccess.library === undefined &&
+            fb.libraryOwner === undefined,
         ),
         ...internal,
       ]);

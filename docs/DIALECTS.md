@@ -510,8 +510,8 @@ block (`Cannot call PROTECTED method 'M' of 'B' from 'PROGRAM' ...`) and its use
 A METHOD that replaces an inherited one needs `OVERRIDE` (`Method 'M' of FUNCTION_BLOCK 'C' replaces the one it
 inherits from 'B': IEC 61131-3 requires OVERRIDE`) and the access specifier of the base's. With no dialect flag it is
 PUBLIC, `OVERRIDE` may be left out, and another specifier than the base's is a warning. The TwinCAT set refuses it, with or without
-`OVERRIDE` and for a `PROPERTY` too (C0286); it stays a warning for `PRIVATE` over `PUBLIC`, which TwinCAT accepts, in a library that is
-compiled, and against the member of a loaded library, whose archive may not record the access.
+`OVERRIDE` and for a `PROPERTY` too (C0286), each `GET` and `SET` against the nearest one it replaces; it stays a warning for `PRIVATE` over `PUBLIC`, which TwinCAT accepts,
+in a library that is compiled, and against a loaded library's `PUBLIC` member, whose archive may not record the access.
 
 **Underscores in numeric literals** (Ed. 3, Table 5; Table 8 for durations). Under `--dialect iec-3`, and
 under `--strict` in any dialect (as the AND, OR, XOR and NOT refusals above), an underscore in a numeric
