@@ -814,6 +814,32 @@ ${main("y : FB;")}`;
     ]);
   });
 
+  it("cannot reach a PRIVATE PROPERTY by OVERRIDE without a shared accessor", () => {
+    expect(
+      errorsOf(
+        chain(
+          `PROPERTY PRIVATE P : INT ${SET}`,
+          `PROPERTY OVERRIDE P : INT ${GET}`,
+        ),
+        TC,
+      ),
+    ).toEqual([
+      "Property 'P' of FUNCTION_BLOCK 'F1' cannot override the one of 'F0', which is PRIVATE to it",
+    ]);
+  });
+
+  it("is an error for a SET of the sources beside a GET of a library", () => {
+    const lib = library(
+      `FUNCTION_BLOCK FL PROPERTY P : INT ${GET} ${SET} END_PROPERTY END_FUNCTION_BLOCK\n`,
+    );
+    const source = `FUNCTION_BLOCK FM EXTENDS FL PROPERTY P : INT ${SET} END_PROPERTY END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FM PROPERTY PROTECTED P : INT ${GET} ${SET} END_PROPERTY END_FUNCTION_BLOCK
+${main("y : FB;")}`;
+    expect(errorsOf(source, { ...TC, libraries: [lib] })).toEqual([
+      "Property 'P' of FUNCTION_BLOCK 'FB' is PROTECTED, the one of 'FM' it overrides is PUBLIC: give both the same access specifier",
+    ]);
+  });
+
   it("is a warning for GET PRIVATE over a PUBLIC one", () => {
     const source = (base: string, own: string): string =>
       chain(

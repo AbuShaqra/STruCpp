@@ -547,6 +547,30 @@ FUNCTION_BLOCK ABSTRACT FB_B EXTENDS FB_T PROPERTY ${access} P : INT ${BODY} END
       },
     );
 
+    it("do not hide the PRIVATE accessor beside an INTERNAL one", () => {
+      const la = built(`FUNCTION_BLOCK FB_T VAR v : INT; END_VAR
+PROPERTY P : INT GET PRIVATE P := v; END_GET SET INTERNAL v := P; END_SET END_PROPERTY END_FUNCTION_BLOCK`);
+      const lb = compileStlib(
+        [
+          {
+            source:
+              "FUNCTION_BLOCK FB_B EXTENDS FB_T PROPERTY P : INT GET P := 1; END_GET SET END_SET END_PROPERTY END_FUNCTION_BLOCK",
+            fileName: "lb.st",
+          },
+        ],
+        {
+          name: "lb",
+          version: "1.0.0",
+          namespace: "lb",
+          dependencies: [la.archive],
+          ...TWINCAT_PROFILE,
+        },
+      );
+      expect(lb.errors.map((e) => e.message)).toEqual([
+        "GET of property 'P' of FUNCTION_BLOCK 'FB_B' cannot override the one of 'FB_T', which is PRIVATE to it",
+      ]);
+    });
+
     it("of a derived block are a warning in a library", () => {
       const r =
         built(`${I_P}FUNCTION_BLOCK FB_T IMPLEMENTS I_A VAR v : INT; END_VAR

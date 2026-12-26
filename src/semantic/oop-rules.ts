@@ -211,8 +211,7 @@ export function overrideAccessProblems(
   const pairs: Overridden[] = redeclaredMethods(fb, bases);
   const accessors: OopProblem[] = [];
   for (const own of fb.properties) {
-    if (told.has(own)) continue;
-    const found = accessorOverrides(fb, own, bases, grade);
+    const found = accessorOverrides(fb, own, bases, grade, told.has(own));
     pairs.push(...found.pairs);
     accessors.push(...found.problems);
   }
@@ -256,6 +255,8 @@ function accessorOverrides(
   own: PropertyDeclaration,
   bases: readonly FunctionBlockDeclaration[],
   grade: (own: string, base: string, from: string) => typeof error,
+  /** Only what a PRIVATE accessor refuses is still to be told. */
+  privateOnly: boolean,
 ): { problems: OopProblem[]; pairs: Overridden[] } {
   const problems: OopProblem[] = [];
   const pairs: Overridden[] = [];
@@ -269,7 +270,7 @@ function accessorOverrides(
     if (from === undefined || base === undefined) continue;
     const specifier = accessor === "getter" ? "getterAccess" : "setterAccess";
     if (own[specifier] === undefined && base[specifier] === undefined) {
-      if (!pairs.some((p) => accessText(p.base) === accessText(base))) {
+      if (!pairs.some((p) => p.from === from.name)) {
         pairs.push({ own, base, from: from.name });
       }
       continue;
@@ -286,7 +287,7 @@ function accessorOverrides(
           at,
         ),
       );
-    } else if (ownText !== baseText) {
+    } else if (ownText !== baseText && !privateOnly) {
       problems.push(
         grade(
           ownText,
@@ -297,6 +298,16 @@ function accessorOverrides(
           at,
         ),
       );
+    }
+  }
+  // OVERRIDE names the PROPERTY itself, also where no accessor is shared
+  if (own.isOverride === true && pairs.length + problems.length === 0) {
+    const named = (p: PropertyDeclaration): boolean =>
+      p.name.toUpperCase() === own.name.toUpperCase();
+    const from = bases.find((b) => b.properties.some(named));
+    const base = from?.properties.find(named);
+    if (from !== undefined && base?.visibility === "PRIVATE") {
+      pairs.push({ own, base, from: from.name });
     }
   }
   return { problems, pairs };
