@@ -266,19 +266,63 @@ TEST 'CTUD ignores simultaneous rising edges on CU and CD'
   ASSERT_EQ(cv_after_both_mid, 1);
 END_TEST
 
-TEST 'CTU stops at PV, the upper limit for incrementing'
+TEST 'CTU counts on past PV'
   VAR c : CTU; cv_at_pv, cv_extra : INT; q_at_pv : BOOL; END_VAR
   c(CU := FALSE, R := TRUE, PV := 1);
   c(CU := TRUE, R := FALSE, PV := 1);
   cv_at_pv := c.CV;
   q_at_pv := c.Q;
-  (* Further rising edges must not push CV past PV *)
+  (* Further rising edges count on, Q stays TRUE *)
   c(CU := FALSE, R := FALSE, PV := 1);
   c(CU := TRUE, R := FALSE, PV := 1);
   cv_extra := c.CV;
   ASSERT_EQ(cv_at_pv, 1);
-  ASSERT_EQ(cv_extra, 1);
+  ASSERT_EQ(cv_extra, 2);
   ASSERT_TRUE(q_at_pv);
+  ASSERT_TRUE(c.Q);
+END_TEST
+
+TEST 'CTUD counts on past PV'
+  VAR c : CTUD; i : INT; END_VAR
+  c(CU := FALSE, R := TRUE, PV := 1);
+  FOR i := 1 TO 3 DO
+    c(CU := TRUE, R := FALSE, PV := 1);
+    c(CU := FALSE);
+  END_FOR
+  ASSERT_EQ(c.CV, 3);
+  ASSERT_TRUE(c.QU);
+END_TEST
+
+TEST 'the counters stop at the end of their type'
+  VAR
+    u : CTU; ud : CTUD; di : CTU_DINT; li : CTU_LINT; udi : CTU_UDINT; uli : CTU_ULINT;
+    dd : CTUD_DINT; dl : CTUD_LINT; dud : CTUD_UDINT; dul : CTUD_ULINT; i : INT;
+    pu : POINTER TO INT; pdi : POINTER TO DINT; pli : POINTER TO LINT;
+    pudi : POINTER TO UDINT; puli : POINTER TO ULINT;
+  END_VAR
+  (* CV is an output: CTUD loads its start value, CTU gets it by address *)
+  pu := ADR(u.CV); pu^ := 32766;
+  pdi := ADR(di.CV); pdi^ := 2147483646;
+  pli := ADR(li.CV); pli^ := 9223372036854775806;
+  pudi := ADR(udi.CV); pudi^ := 4294967294;
+  puli := ADR(uli.CV); puli^ := 18446744073709551614;
+  ud(LD := TRUE, PV := 32766); ud(LD := FALSE);
+  dd(LD := TRUE, PV := 2147483646); dd(LD := FALSE);
+  dl(LD := TRUE, PV := 9223372036854775806); dl(LD := FALSE);
+  dud(LD := TRUE, PV := 4294967294); dud(LD := FALSE);
+  dul(LD := TRUE, PV := 18446744073709551614); dul(LD := FALSE);
+  FOR i := 1 TO 3 DO
+    u(CU := TRUE, PV := 5); u(CU := FALSE); ud(CU := TRUE, PV := 5); ud(CU := FALSE);
+    di(CU := TRUE, PV := 5); di(CU := FALSE); dd(CU := TRUE, PV := 5); dd(CU := FALSE);
+    li(CU := TRUE, PV := 5); li(CU := FALSE); dl(CU := TRUE, PV := 5); dl(CU := FALSE);
+    udi(CU := TRUE, PV := 5); udi(CU := FALSE); dud(CU := TRUE, PV := 5); dud(CU := FALSE);
+    uli(CU := TRUE, PV := 5); uli(CU := FALSE); dul(CU := TRUE, PV := 5); dul(CU := FALSE);
+  END_FOR
+  ASSERT_EQ(u.CV, 32767); ASSERT_EQ(ud.CV, 32767);
+  ASSERT_EQ(di.CV, 2147483647); ASSERT_EQ(dd.CV, 2147483647);
+  ASSERT_EQ(li.CV, 9223372036854775807); ASSERT_EQ(dl.CV, 9223372036854775807);
+  ASSERT_EQ(udi.CV, 4294967295); ASSERT_EQ(dud.CV, 4294967295);
+  ASSERT_EQ(uli.CV, 18446744073709551615); ASSERT_EQ(dul.CV, 18446744073709551615);
 END_TEST
 
 TEST 'CTUD typed variants ignore simultaneous rising edges on CU and CD'

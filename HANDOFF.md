@@ -15,11 +15,12 @@ This file is the summary; that file is the detail.
   declares it. The built-in had `DEST`/`SRC`, was a ULINT and gave the destination address, so a call with TwinCAT's names was refused
   ("missing parameter 'DEST'"). `DEST`/`SRC` are refused now, as in TwinCAT (`tests/integration/memcpy-parameters-e2e.test.ts`).
   A library that uses the result of MEMCPY as an address must be rebuilt: its archive builds without a message and gets the count.
-- **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): planned, nothing started.** The plan is
-  [docs/DIALECT_LIBRARIES_PLAN.md](docs/DIALECT_LIBRARIES_PLAN.md): five phases, three decisions the user still has to make. Scope (decided
-  2026-12-26): `Tc2_Standard` and `SysMem` are not reimplemented, ours stay shared; the vendor library holds only what is missing or has another signature.
-  **Open, wrong against TwinCAT and IEC Table 45:** `CTU` and `CTUD` stop at `PV` (`counter.st`, `CV < PV`), TwinCAT counts to 65535; upstream chose it on
-  purpose (`602b5dde`), so it waits for the user's decision. A prototype showed that a
+- **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): decided, loading not started.** The plan is
+  [docs/DIALECT_LIBRARIES_PLAN.md](docs/DIALECT_LIBRARIES_PLAN.md): five phases. The user decided on 2026-12-26: the full
+  `Tc2_Standard` (13 blocks, 18 functions, our own code) as `twincat3-standard`, the memory functions as `twincat3-memory` (names are the same in every
+  dialect, its id in front); both bundled; a program without a dialect keeps the memory functions. Next: phase 1, the `libraries` key and loading.
+  `CTU` and `CTUD` count past `PV` to the end of their type since 2026-12-26 (user's decision; TwinCAT and IEC Table 45; upstream stopped at `PV` on
+  purpose, `602b5dde`: keep ours when merging upstream). A prototype showed that a
   library FUNCTION `MEMCPY` with an `{external}` body already replaces the built-in, but the special memory checks do not run for it.
   Found with it, older: `Tc2_System.MEMCPY(...)` is refused beside a loaded `Tc2_System` without it (`STANDARD_LIBRARIES`, `library-namespaces.ts`).
 - **ABSTRACT members passed on, and a library whose base is not loaded (2026-12-26).** An ABSTRACT block that inherits an ABSTRACT

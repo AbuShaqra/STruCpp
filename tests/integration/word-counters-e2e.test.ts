@@ -251,13 +251,26 @@ ud(LD := TRUE, PV := TOP); ud(LD := FALSE); FOR i := 1 TO 3 DO ud(CU := TRUE); u
 w[8] := ud.CV; ud(R := TRUE); ud(R := FALSE); ud(CD := TRUE); w[9] := ud.CV;`,
   );
 
-  it("stops at PV and at 0 without wrapping, in both types", () => {
+  it("stops at the end of the type and at 0 without wrapping, in both types", () => {
     const at = (top: number): number[] => [top, 1, top, 0, 1, 0, 0, 1, top, 0];
     expect(run(LIMITS.replaceAll("TOP", "65535"), 10)).toEqual(at(65535));
     for (const dialect of [INT, { dialect: "iec-3" }]) {
       expect(run(LIMITS.replaceAll("TOP", "32767"), 10, dialect)).toEqual(
         at(32767),
       );
+    }
+  });
+
+  it("counts on past PV, in both types", () => {
+    const source = main(
+      "u : CTU; ud : CTUD; i : DINT;",
+      `FOR i := 1 TO 5 DO
+  u(CU := TRUE, PV := 2); u(CU := FALSE); ud(CU := TRUE, PV := 2); ud(CU := FALSE);
+END_FOR
+w[0] := u.CV; w[1] := BOOL_TO_DINT(u.Q); w[2] := ud.CV; w[3] := BOOL_TO_DINT(ud.QU);`,
+    );
+    for (const dialect of [WORD, INT, { dialect: "iec-3" }]) {
+      expect(run(source, 4, dialect)).toEqual([5, 1, 5, 1]);
     }
   });
 

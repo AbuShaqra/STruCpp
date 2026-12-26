@@ -252,12 +252,10 @@ Both counting inputs are sampled on the rising edge, as IEC 61131-3 declares the
 (`CU : BOOL R_EDGE`, `CD : BOOL R_EDGE`). A count is registered on the scan where
 the input goes FALSE to TRUE, for `CD` exactly as for `CU`.
 
-The counting range follows CODESYS rather than the standard's `PVmin`/`PVmax`:
-counting up stops at `PV`, which CODESYS documents as the "upper limit for
-incrementing", and counting down stops at 0, which it decrements towards "as long
-as `CV` is greater than 0". CODESYS reaches that range by typing `CV` and `PV` as
-`WORD`, a deviation from IEC that it documents; these blocks keep the IEC types
-and express the same range through the `PV` and 0 guards.
+Counting up goes on past `PV` and stops at the largest value of the counter's type,
+the `PVmax` of the standard: 32767 for `CTU` and `CTUD`, 65535 where the
+feature that types them as `WORD` is on, and the limit of `DINT`, `LINT`, `UDINT` or `ULINT`
+for the typed blocks. Counting down stops at 0.
 
 TwinCAT's parameter names are accepted beside the IEC ones with the feature `standard_parameter_names` (refused under `--dialect iec-3`), in a call, on an instance (`c.RESET := x`) and in an
 initializer: `RESET` for `R` and `LOAD` for `LD` on the counters, `SET1` and `RESET` on `SR`, `SET` and `RESET1` on
