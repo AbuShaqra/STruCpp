@@ -1642,6 +1642,64 @@ int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.C.get(); }`,
     120000,
   );
 
+  // An alias or a subrange of an integer has bits as the integer does
+  it.each(
+    ["T_W", "T_R"].flatMap((type) => [
+      [type, "LB", "LD LC"],
+      [type, "", "LC LD LB"],
+    ]),
+  )(
+    "reads and steps `LD.x` beside a global ld : %s: loaded '%s', group '%s'",
+    (type, loaded, order) => {
+      const sources = {
+        LB: `TYPE T_W : WORD; T_R : INT(0..100); END_TYPE VAR_GLOBAL ld : ${type}; END_VAR VAR_GLOBAL CONSTANT red : T_R := 1; END_VAR`,
+        LD: "VAR_GLOBAL red : INT := 100; END_VAR VAR_GLOBAL CONSTANT cst : INT := 2; END_VAR",
+        LC: "FUNCTION F_LC : INT VAR n : INT; END_VAR n := LD.red; FOR LD.red := 1 TO LD.cst + 1 DO n := n + LD.red; END_FOR F_LC := n * 10 + LD.red; END_FUNCTION",
+      };
+      expect(valueIn(sources, loaded, order, "F_LC()") ?? "1064").toBe("1064");
+    },
+    120000,
+  );
+
+  // Only a value can be taken for a bit, and only of a global that has bits
+  it.each([
+    ["WORD", 2],
+    ["STRING", 0],
+  ])("warns of `LD.x` beside a global ld : %s %i times", (type, count) => {
+    const libraryOf = (name: string, source: string, deps: StlibArchive[]) => {
+      const r = compileStlib([{ source, fileName: `${name}.st` }], {
+        name,
+        version: "1.0.0",
+        namespace: name.toLowerCase(),
+        stNamespace: name,
+        dependencies: deps,
+        ...TWINCAT_PROFILE,
+      });
+      expect(r.errors.map((e) => e.message)).toEqual([]);
+      return r;
+    };
+    const names = ["cst", "e2", "f", "st_l", "f_ld"];
+    const lb = libraryOf(
+      "LB",
+      `VAR_GLOBAL ld : ${type}; END_VAR VAR_GLOBAL CONSTANT ${names.map((n) => `${n} : INT := 1;`).join(" ")} END_VAR`,
+      [],
+    ).archive;
+    const ld = libraryOf(
+      "LD",
+      `${FB}VAR_GLOBAL f : FB_T; END_VAR VAR_GLOBAL CONSTANT cst : INT := 2; END_VAR TYPE E_L : (e1 := 4, e2 := 9); END_TYPE
+TYPE ST_L : STRUCT v : INT; END_STRUCT END_TYPE FUNCTION F_LD : INT F_LD := 1; END_FUNCTION`,
+      [],
+    ).archive;
+    const lc = libraryOf(
+      "LC",
+      "FUNCTION F_LC : INT VAR s : LD.ST_L; END_VAR LD.f(i := 2); F_LC := LD.f.q + LD.F_LD() + s.v + LD.cst + LD.e2; END_FUNCTION",
+      [lb, ld],
+    );
+    expect(
+      lc.warnings.filter((w) => w.message.includes("not a bit of")),
+    ).toHaveLength(count);
+  });
+
   it.each([
     ["LB", "LC", "FB_T"],
     ["", "LC LB", "FB_T"],
