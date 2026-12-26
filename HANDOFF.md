@@ -16,7 +16,10 @@ This file is the summary; that file is the detail.
   ("missing parameter 'DEST'"). `DEST`/`SRC` are refused now, as in TwinCAT (`tests/integration/memcpy-parameters-e2e.test.ts`).
   A library that uses the result of MEMCPY as an address must be rebuilt: its archive builds without a message and gets the count.
 - **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): planned, nothing started.** The plan is
-  [docs/DIALECT_LIBRARIES_PLAN.md](docs/DIALECT_LIBRARIES_PLAN.md): six phases, three decisions the user still has to make. A prototype showed that a
+  [docs/DIALECT_LIBRARIES_PLAN.md](docs/DIALECT_LIBRARIES_PLAN.md): five phases, three decisions the user still has to make. Scope (decided
+  2026-12-26): `Tc2_Standard` and `SysMem` are not reimplemented, ours stay shared; the vendor library holds only what is missing or has another signature.
+  **Open, wrong against TwinCAT and IEC Table 45:** `CTU` and `CTUD` stop at `PV` (`counter.st`, `CV < PV`), TwinCAT counts to 65535; upstream chose it on
+  purpose (`602b5dde`), so it waits for the user's decision. A prototype showed that a
   library FUNCTION `MEMCPY` with an `{external}` body already replaces the built-in, but the special memory checks do not run for it.
   Found with it, older: `Tc2_System.MEMCPY(...)` is refused beside a loaded `Tc2_System` without it (`STANDARD_LIBRARIES`, `library-namespaces.ts`).
 - **ABSTRACT members passed on, and a library whose base is not loaded (2026-12-26).** An ABSTRACT block that inherits an ABSTRACT
