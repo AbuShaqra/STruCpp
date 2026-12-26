@@ -42,7 +42,12 @@ export type NamePosition = "type" | "call" | "value" | "path";
 /** What a use of a library's name is told. */
 export interface NameRule {
   /** The message for a bare use of the upper-cased name. */
-  bare(upper: string, position: NamePosition): string | undefined;
+  bare(
+    upper: string,
+    position: NamePosition,
+    /** Of the position "call", where it is one written in ST. */
+    call?: FunctionCallExpression,
+  ): string | undefined;
   /** The message for `NS.NAME`, both upper-cased. */
   qualified?(
     namespace: string,
@@ -117,9 +122,10 @@ export class UseCollector {
     position: NamePosition,
     /** The span starts before the name: find it there. */
     within = false,
+    call?: FunctionCallExpression,
   ): void {
     const upper = written.toUpperCase();
-    const message = this.rule.bare(upper, position);
+    const message = this.rule.bare(upper, position, call);
     if (message === undefined) return;
     // A variable does not hide a type where a type is written
     if (
@@ -222,6 +228,8 @@ export class UseCollector {
             call.sourceSpan,
             locals,
             parts.length > 1 ? "path" : "call",
+            false,
+            call,
           );
           this.atHead(call, parts[0]!, locals);
           break;

@@ -331,6 +331,7 @@ import {
   adapterName,
   planSignatures,
   type AdaptedMember,
+  type ProvidedAccessor,
   type BlockAncestor,
   type SignaturePlan,
 } from "./signature-adapters.js";
@@ -6184,18 +6185,24 @@ export class CodeGenerator {
           ).map((n) => n.toUpperCase()),
         ]);
         if (member.kind === "property") {
-          const { wanted, provided } = member;
+          const { wanted, getter, setter } = member;
           const type = this.mapTypeRefToCpp(wanted.type);
-          const own = this.mapTypeRefToCpp(provided.type);
-          const { from } = member;
           // Of one C++ type the base's is overridden here: a virtual call comes back
-          const direct =
+          const directly = (
+            { provided, from }: ProvidedAccessor,
+            own: string,
+          ): string | undefined =>
             adapter.onBlock === true &&
             from.name.toUpperCase() !== fb.name.toUpperCase() &&
             provided.isAbstract !== true
               ? `std::is_same<${type}, ${own}>::value`
               : undefined;
-          if (wanted.getter) {
+          if (getter) {
+            const { provided, from } = getter;
+            const direct = directly(
+              getter,
+              this.mapTypeRefToCpp(provided.type),
+            );
             const get = `static_cast<const ${fb.name}&>(*this).get_${provided.name}()`;
             add(
               `${type} get_${wanted.name}(${this.ownTypeParam("P", wanted.name, type, false)})`,
@@ -6203,7 +6210,10 @@ export class CodeGenerator {
               `return static_cast<${type}>(${direct === undefined ? get : `${direct} ? ${from.cppName}::get_${provided.name}() : ${get}`});`,
             );
           }
-          if (wanted.setter) {
+          if (setter) {
+            const { provided, from } = setter;
+            const own = this.mapTypeRefToCpp(provided.type);
+            const direct = directly(setter, own);
             add(
               `void set_${wanted.name}(${type} ${wanted.name})`,
               "",
@@ -6322,17 +6332,42 @@ export class CodeGenerator {
       fb.name.toUpperCase(),
     ) ?? []) {
       for (const { member } of adapter.members) {
-        const { from, provided } = member;
-        if (from.name.toUpperCase() === fb.name.toUpperCase()) continue;
+        const inherited = (from: { name: string }): boolean =>
+          from.name.toUpperCase() !== fb.name.toUpperCase();
         if (member.kind === "method") {
+          const { from, provided } = member;
+          if (!inherited(from)) continue;
           names.add(
             `${from.cppName}::${this.methodCppName(from.name, provided.name)}`,
           );
           continue;
         }
-        const { getter, setter } = member.provided;
-        if (getter) names.add(`${from.cppName}::get_${provided.name}`);
-        if (setter) names.add(`${from.cppName}::set_${provided.name}`);
+        for (const [prefix, accessor] of [
+          ["get", member.getter],
+          ["set", member.setter],
+        ] as const) {
+          if (accessor === undefined || !inherited(accessor.from)) continue;
+          names.add(
+            `${accessor.from.cppName}::${prefix}_${accessor.provided.name}`,
+          );
+        }
+      }
+    }
+    // An own METHOD would hide a base's of another ST name and its C++ name
+    for (const own of fb.methods) {
+      const cppName = this.methodCppName(fb.name, own.name);
+      for (const a of this.blockAncestors(fb)) {
+        if (
+          a.methods.some(
+            (m) =>
+              m.name.toUpperCase() !== own.name.toUpperCase() &&
+              this.methodCppName(a.name, m.name).toUpperCase() ===
+                cppName.toUpperCase(),
+          )
+        ) {
+          names.add(`${a.cppName}::${cppName}`);
+          break;
+        }
       }
     }
     for (const name of names) this.emitHeader(`    using ${name};`);

@@ -48,7 +48,11 @@ This file is the summary; that file is the detail.
   6. LC calls the standard function beside LB's FUNCTION `max` with arguments that do not fit LB's: `MAX(1, 2, 3)`. One by one, LC's C++ is
      right (`MAX(1, 2, 3)`), and the program's build turns it into `MAX__L(`: g++ stops, or for `MAX(IN1 := 1, IN2 := 2)` LB's runs. In a
      group with only LB it is refused ("Too many arguments"). Suspected: `clash-renames.ts` (not checked further).
+  7. `ld.w` where LB's `ld` is a block with an internal VAR `w` and LE's `ld` a STRUCT with `w`: LE's is read, with the warning of
+     `ambiguous-global-members.ts`, one by one and in a group (before #677 a group read LB's). Kept: an internal VAR is no member from outside.
   Refused although it should work:
+  8. A METHOD `FB_Base_` for a library's INTERFACE in a block whose base has a METHOD `FB_Base` with as many parameters: it would override that
+     one in C++. With another number both keep their names (`takesInheritedName`, `method-mangling.ts`). As one group it works.
   2. `LB.ld.red` where LB has a list `ld` and an elementary global `ld`.
   3. Two libraries of one group that both have a list `ld` (file `ld.st`), usually `Global variable list 'ld' is declared in both ...`; one
      by one it works.

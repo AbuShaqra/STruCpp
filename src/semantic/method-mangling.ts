@@ -34,7 +34,7 @@
  * manifests keep the name as written.
  */
 
-import type { CompilationUnit } from "../frontend/ast.js";
+import type { CompilationUnit, VarBlock } from "../frontend/ast.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import type {
   LibraryFBEntry,
@@ -50,6 +50,25 @@ import {
   declarationsNamed,
 } from "../frontend/declaration-index.js";
 
+/** A METHOD, of the sources or a library. */
+interface OwnedMethod {
+  name: string;
+  cppName?: string | undefined;
+  /** A source's; `parameters` is a library's. */
+  varBlocks?: readonly VarBlock[];
+  parameters?: readonly unknown[];
+}
+
+const PARAMETER_BLOCKS = new Set(["VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"]);
+
+/** The number of its C++ parameters. */
+const parameterCount = (m: OwnedMethod): number =>
+  m.parameters?.length ??
+  (m.varBlocks ?? [])
+    .filter((b) => PARAMETER_BLOCKS.has(b.blockType))
+    .flatMap((b) => b.declarations)
+    .reduce((n, d) => n + d.names.length, 0);
+
 /** A block or interface, as far as its methods' C++ names go. */
 export interface MethodOwner {
   /** The ST name. */
@@ -63,7 +82,7 @@ export interface MethodOwner {
   /** Declared by a library: its methods' C++ names are fixed. */
   library: boolean;
   /** Its own METHODs, with the C++ name a library recorded where it differs. */
-  methods: ReadonlyArray<{ name: string; cppName?: string | undefined }>;
+  methods: ReadonlyArray<OwnedMethod>;
   /** What it EXTENDS and IMPLEMENTS (an interface: the interfaces it EXTENDS). */
   bases: readonly string[];
   /** A block's EXTENDS, when it has one. */
@@ -157,9 +176,9 @@ export class MethodRenaming {
     for (let round = 0; round < 8; round++) {
       let grew = false;
       for (const owner of locals) {
-        for (const { name } of owner.methods) {
-          if (!this.takesInheritedName(owner, name)) continue;
-          this.force(owner.name, name);
+        for (const method of owner.methods) {
+          if (!this.takesInheritedName(owner, method)) continue;
+          this.force(owner.name, method.name);
           grew = true;
         }
       }
@@ -182,10 +201,10 @@ export class MethodRenaming {
     for (const r of found) roots.set(ownerKey(r), r);
   }
 
-  /** Whether METHOD `name` of `owner` is written as the C++ name of another METHOD its bases have. */
-  private takesInheritedName(owner: MethodOwner, name: string): boolean {
+  /** Whether `method` of `owner` is written as the C++ name of another METHOD its bases have. */
+  private takesInheritedName(owner: MethodOwner, method: OwnedMethod): boolean {
     if (owner.extends === undefined) return false;
-    const upper = name.toUpperCase();
+    const upper = method.name.toUpperCase();
     if (
       this.forcedPairs.some(
         (p) => p.owner === bare(owner.name) && p.method === upper,
@@ -193,13 +212,22 @@ export class MethodRenaming {
     ) {
       return false;
     }
-    return this.blockChain(owner)
+    const chain = this.blockChain(owner);
+    // A library's interface fixes the name: with other parameters both stay, as C++ overloads
+    const isFixed = this.declarers(owner, upper).some(
+      (d) =>
+        d.owner.library &&
+        !chain.includes(d.owner) &&
+        (d.cppName ?? d.name).toUpperCase() === upper,
+    );
+    return chain
       .slice(1)
       .some((base) =>
         base.methods.some(
           (m) =>
             m.name.toUpperCase() !== upper &&
             upper.startsWith(m.name.toUpperCase()) &&
+            !(isFixed && parameterCount(m) !== parameterCount(method)) &&
             this.cppName(base.name, m.name, m.name, base).toUpperCase() ===
               upper,
         ),

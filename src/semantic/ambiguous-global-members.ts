@@ -50,6 +50,25 @@ export interface GroupUnits {
 
 type Declarers = ReadonlyMap<string, readonly Declarer[]>;
 
+/** Upper-cased global constants, which `w.BIT` may name a bit of `w` with. */
+function constantNames(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+): ReadonlySet<string> {
+  return new Set(
+    [
+      ...ast.globalVarBlocks
+        .filter((b) => b.isConstant)
+        .flatMap((b) => b.declarations.flatMap((d) => d.names)),
+      ...archives.flatMap((a) =>
+        (a.manifest.globals ?? [])
+          .filter((g) => g.constant === true)
+          .map((g) => g.name),
+      ),
+    ].map((n) => n.toUpperCase()),
+  );
+}
+
 /** Each upper-cased name of a global → the libraries declaring the name, the first used first. */
 function declarersOf(
   ast: CompilationUnit,
@@ -186,6 +205,7 @@ class MemberChooser {
 
   constructor(
     private readonly declarers: Declarers,
+    private readonly constants: ReadonlySet<string>,
     private readonly declared: SourceNames,
     /** Upper-cased library whose unit it is, its namespace and its lists. */
     private readonly own?: {
@@ -234,6 +254,13 @@ class MemberChooser {
       (d) => d.library.toUpperCase() !== this.own?.library,
     );
     if (first === undefined || has(first) !== false) return;
+    const bit = member.toUpperCase();
+    if (
+      first.members?.()?.size === 0 &&
+      (this.constants.has(bit) || locals.has(bit) || this.declared.all.has(bit))
+    ) {
+      return;
+    }
     const meant = others.find((d) => has(d) === true);
     if (meant === undefined) return;
     const space = meant.namespace.toUpperCase();
@@ -290,30 +317,42 @@ export function chooseGlobalsByMember(
 ): CompileError[] {
   const declarers = declarersOf(ast, archives, group);
   if (declarers.size === 0) return [];
+  const constants = constantNames(ast, archives);
   const choosers: MemberChooser[] = [];
   const listNames = (unit: CompilationUnit): string[] =>
     unit.globalVarBlocks.flatMap((b) => b.globalListName?.toUpperCase() ?? []);
   if (group === undefined) {
-    const chooser = new MemberChooser(declarers, declaredNames(ast), {
-      library: "",
-      hidden: new Set(listNames(ast)),
-    });
+    const chooser = new MemberChooser(
+      declarers,
+      constants,
+      declaredNames(ast),
+      {
+        library: "",
+        hidden: new Set(listNames(ast)),
+      },
+    );
     collectUses(chooser.collector(), ast, ast, archives);
     choosers.push(chooser);
   }
   for (const { name, stNamespace } of group?.siblings ?? []) {
     const library = name.toUpperCase();
     const view = ownedBy(ast, library, group!.ownerOf);
-    const chooser = new MemberChooser(declarers, declaredNames(view), {
-      library,
-      hidden: new Set([stNamespace.toUpperCase(), ...listNames(view)]),
-    });
+    const chooser = new MemberChooser(
+      declarers,
+      constants,
+      declaredNames(view),
+      {
+        library,
+        hidden: new Set([stNamespace.toUpperCase(), ...listNames(view)]),
+      },
+    );
     collectUses(chooser.collector(), view, ast, archives);
     choosers.push(chooser);
   }
   for (const testFile of testFiles) {
     const chooser = new MemberChooser(
       declarers,
+      constants,
       testFileDeclaredNames(testFile, ast),
       { library: "", hidden: new Set(listNames(ast)) },
     );

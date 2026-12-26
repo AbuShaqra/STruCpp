@@ -57,6 +57,64 @@ const E = "FB_E EXTENDS FB_D";
 
 /** Title, libraries (each may use the ones before it), program, printed `r`. */
 const RUNS: Array<[string, string[], string, string]> = [
+  ...(
+    [
+      ["GET", "GET\nP := v + 100;\nEND_GET\n", "101 102 103 103"],
+      ["SET", "SET\nv := P + 1;\nEND_SET\n", "2 3 4 4"],
+    ] as const
+  ).flatMap(([accessor, body, expected]) =>
+    [
+      ["DINT", "INT"],
+      ["BYTE", "USINT"],
+    ].map(([wanted, own]): [string, string[], string, string] => [
+      `a PROPERTY ${own} for a ${wanted}, the block overrides ${accessor} alone`,
+      [],
+      typed(wanted!, wanted!) +
+        INHERITS.replace(
+          "IMPLEMENTS I_Q\n",
+          `IMPLEMENTS I_Q\n${property("", own!, body)}`,
+        ).replace(/: INT\b/g, `: ${own}`) +
+        READ,
+      expected,
+    ]),
+  ),
+  [
+    "an ABSTRACT PROPERTY of another type, GET and SET from two blocks",
+    [],
+    typed("DINT", "DINT") +
+      block(
+        "ABSTRACT FB_Base",
+        `VAR v : INT; END_VAR\n${property("ABSTRACT", "INT", GET + SET)}`,
+      ) +
+      block(
+        "ABSTRACT FB_D0 EXTENDS FB_Base",
+        property("", "INT", "GET\nP := v;\nEND_GET\n"),
+      ) +
+      block("ABSTRACT FB_D1 EXTENDS FB_D0 IMPLEMENTS I_Q", "") +
+      block(
+        "FB_D EXTENDS FB_D1 IMPLEMENTS I_P",
+        property("", "INT", "SET\nv := P;\nEND_SET\n"),
+      ) +
+      READ,
+    "1 2 3 3",
+  ],
+  [
+    "a library's interface has the C++ name of the base's METHOD, with other inputs",
+    [
+      "INTERFACE I_U\nMETHOD FB_Base_ : INT\nEND_METHOD\nEND_INTERFACE\n",
+      block("FB_Base", ONE),
+    ],
+    block(
+      "FB_D EXTENDS FB_Base IMPLEMENTS I_U",
+      "METHOD FB_Base_ : INT\nFB_Base_ := 77;\nEND_METHOD\n",
+    ) +
+      program(
+        "d : FB_D; u : I_U; b : REFERENCE TO FB_Base;",
+        `u := d; b REF= d;
+r[0] := b.FB_Base(1); r[1] := u.FB_Base_(); r[2] := d.FB_Base(5); r[3] := d.FB_Base_();`,
+      ),
+    "1 77 5 77",
+  ],
   [
     "a PROPERTY of another type, the block's own",
     [],
