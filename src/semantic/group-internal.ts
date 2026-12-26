@@ -55,6 +55,20 @@ export interface InternalAccess {
   librariesWarn: boolean;
 }
 
+/**
+ * Whether the INTERNAL member of `fb` may provide an INTERFACE's, with a
+ * warning: a library's, whose archive then closes it to a program.
+ */
+export function libraryMayCloseMembers(
+  fb: { libraryOwner?: string },
+  access: InternalAccess,
+): boolean {
+  return (
+    access.librariesWarn &&
+    (access.library !== undefined || fb.libraryOwner !== undefined)
+  );
+}
+
 const toldPlaces = new WeakMap<InternalAccess, Set<string>>();
 
 /** Whether `message` at `span` is new to this compile: two passes may find one use. */

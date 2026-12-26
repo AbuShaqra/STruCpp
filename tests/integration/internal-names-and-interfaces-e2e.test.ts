@@ -8,7 +8,12 @@ import { describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile, compileStlib, type CompileOptions } from "../../src/index.js";
+import {
+  compile,
+  compileLibraries,
+  compileStlib,
+  type CompileOptions,
+} from "../../src/index.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { loadStlibFromFile } from "../../src/node/library-loader.js";
 import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
@@ -359,6 +364,214 @@ PROGRAM MAIN VAR f : FB; END_VAR f(); END_PROGRAM`;
     ).toEqual([
       "FUNCTION_BLOCK 'FB' implements 'I' but its property 'P' is INTERNAL, an interface's is PUBLIC",
     ]);
+  });
+
+  describe("INTERNAL ones of a library's block", () => {
+    const itf = (access: string): string => `INTERFACE I_A
+METHOD ${access} M : INT END_METHOD
+PROPERTY ${access} P : INT GET END_GET END_PROPERTY
+END_INTERFACE`;
+    const FB_A = `FUNCTION_BLOCK FB_A IMPLEMENTS I_A
+METHOD INTERNAL M : INT M := 3; END_METHOD
+PROPERTY INTERNAL P : INT GET P := 4; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION F_USE : INT VAR_INPUT i : I_A; END_VAR F_USE := i.M() * 10 + i.P; END_FUNCTION`;
+    const M_WARNS =
+      "Method 'M' of FUNCTION_BLOCK 'FB_A' is INTERNAL, but INTERFACE 'I_A' declares it, whose members are PUBLIC";
+    const P_WARNS =
+      "FUNCTION_BLOCK 'FB_A' implements 'I_A' but its property 'P' is INTERNAL, an interface's is PUBLIC";
+    const USE =
+      "PROGRAM MAIN VAR f : FB_A; n : INT; END_VAR n := F_USE(f); END_PROGRAM";
+    const grouped = (
+      source: string,
+      options: Partial<CompileOptions> = TWINCAT_PROFILE,
+    ): ReturnType<typeof compileLibraries> =>
+      compileLibraries(
+        { libraries: [{ name: "la", files: ["la.st"] }] },
+        [{ library: "la", fileName: "la.st", source }],
+        options,
+      );
+    const refusals = (archive: StlibArchive): string[] =>
+      errors(
+        "PROGRAM MAIN VAR f : FB_A; n : INT; END_VAR n := f.M(); n := f.P; END_PROGRAM",
+        [archive],
+      ).sort();
+    const REFUSED = [
+      "Cannot access INTERNAL property 'P' of 'FB_A': it is open to library 'la' only.",
+      "Cannot call INTERNAL method 'M' of 'FB_A': it is open to library 'la' only.",
+    ];
+
+    it.each([
+      ["", [M_WARNS, P_WARNS]],
+      ["INTERNAL", [M_WARNS]],
+    ])(
+      "are a warning, closed to a program (INTERFACE's: '%s')",
+      (access, warned) => {
+        const la = library("la", `${itf(access)}\n${FB_A}`);
+        expect([...la.warnings].sort()).toEqual([...warned].sort());
+        expect(refusals(la.archive)).toEqual(REFUSED);
+        if (hasGpp) expect(run(USE, ["N"], [la.archive])).toBe("34");
+      },
+    );
+
+    it("are a warning in a group too", () => {
+      const r = grouped(`${itf("")}\n${FB_A}`);
+      expect(r.errors.map((e) => e.message)).toEqual([]);
+      expect((r.warnings ?? []).map((w) => w.message)).toEqual(
+        expect.arrayContaining([M_WARNS, P_WARNS]),
+      );
+      const archive = r.archives[0]!;
+      expect(refusals(archive)).toEqual(REFUSED);
+      if (hasGpp) expect(run(USE, ["N"], [archive])).toBe("34");
+    });
+
+    it("are an error without library_internal_access and in a program", () => {
+      const source = `${itf("")}\n${FB_A}`;
+      const off = {
+        ...TWINCAT_PROFILE,
+        features: ["-library_internal_access"],
+      };
+      const r = compileStlib([{ source, fileName: "la.st" }], {
+        name: "la",
+        version: "1.0.0",
+        namespace: "la",
+        dependencies: [],
+        ...off,
+      });
+      expect(r.errors.map((e) => e.message).sort()).toEqual(
+        [M_WARNS, P_WARNS].sort(),
+      );
+      expect(errors(`${source}\n${USE}`).sort()).toEqual(
+        [M_WARNS, P_WARNS].sort(),
+      );
+      // XAE 4026 takes a PROPERTY that is INTERNAL in both, not a METHOD
+      expect(errors(`${itf("INTERNAL")}\n${FB_A}\n${USE}`)).toEqual([M_WARNS]);
+    });
+
+    const built = (
+      source: string,
+    ): { archive: StlibArchive; errors: string[]; warnings: string[] } => {
+      const r = compileStlib([{ source, fileName: "la.st" }], {
+        name: "la",
+        version: "1.0.0",
+        namespace: "la",
+        dependencies: [],
+        ...TWINCAT_PROFILE,
+      });
+      return {
+        archive: r.archive,
+        errors: r.errors.map((e) => e.message),
+        warnings: (r.warnings ?? []).map((w) => w.message),
+      };
+    };
+    const I_P =
+      "INTERFACE I_A PROPERTY P : INT GET END_GET SET END_SET END_PROPERTY END_INTERFACE\n";
+    const BODY = "GET P := v; END_GET SET v := P; END_SET END_PROPERTY";
+    const CLOSED =
+      "GET INTERNAL P := v; END_GET SET INTERNAL v := P; END_SET END_PROPERTY";
+
+    it.each(["PRIVATE", "PROTECTED"])(
+      "do not hide a %s one of the next INTERFACE",
+      (access) => {
+        const r =
+          built(`INTERFACE I_A PROPERTY P : INT GET END_GET END_PROPERTY END_INTERFACE
+INTERFACE I_B PROPERTY P : INT SET END_SET END_PROPERTY END_INTERFACE
+FUNCTION_BLOCK FB_A IMPLEMENTS I_A, I_B VAR v : INT; END_VAR
+PROPERTY P : INT GET INTERNAL P := v; END_GET SET ${access} v := P; END_SET END_PROPERTY
+END_FUNCTION_BLOCK`);
+        expect(r.errors).toEqual([
+          `FUNCTION_BLOCK 'FB_A' implements 'I_B' but its SET of property 'P' is ${access}, an interface's is PUBLIC`,
+        ]);
+      },
+    );
+
+    it.each([
+      `PROPERTY INTERNAL P : INT ${BODY}`,
+      `PROPERTY P : INT ${CLOSED}`,
+    ])("of an ABSTRACT block let a program extend it: %s", (property) => {
+      const la =
+        built(`${I_P}FUNCTION_BLOCK ABSTRACT FB_A IMPLEMENTS I_A VAR v : INT; END_VAR
+${property}
+END_FUNCTION_BLOCK
+FUNCTION F_USE : INT VAR_INPUT i : I_A; END_VAR i.P := i.P + 7; F_USE := i.P; END_FUNCTION`);
+      expect(la.errors).toEqual([]);
+      const source =
+        "FUNCTION_BLOCK FB_D EXTENDS FB_A END_FUNCTION_BLOCK PROGRAM MAIN VAR f : FB_D; n : INT; END_VAR n := F_USE(f); END_PROGRAM";
+      expect(errors(source, [la.archive])).toEqual([]);
+      if (hasGpp) expect(run(source, ["N"], [la.archive])).toBe("7");
+    });
+
+    it.each([
+      `PROPERTY INTERNAL P : INT ${BODY}`,
+      `PROPERTY P : INT ${CLOSED}`,
+    ])("may be inherited in one library, as in TwinCAT: %s", (property) => {
+      const r = built(`${I_P}FUNCTION_BLOCK FB_B VAR v : INT; END_VAR
+${property}
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_D EXTENDS FB_B IMPLEMENTS I_A END_FUNCTION_BLOCK`);
+      expect(r.errors).toEqual([]);
+      expect(r.warnings).toEqual([]);
+      expect(
+        errors(
+          "FUNCTION_BLOCK FB_E EXTENDS FB_B IMPLEMENTS I_A END_FUNCTION_BLOCK PROGRAM MAIN VAR f : FB_E; END_VAR f(); END_PROGRAM",
+          [r.archive],
+        ),
+      ).toHaveLength(1);
+    });
+
+    it("are refused where a base of the INTERFACE declares a PUBLIC one", () => {
+      expect(
+        errors(`${I_P}INTERFACE I_B EXTENDS I_A PROPERTY INTERNAL P : INT GET END_GET SET END_SET END_PROPERTY END_INTERFACE
+FUNCTION_BLOCK FB_A IMPLEMENTS I_B VAR v : INT; END_VAR PROPERTY INTERNAL P : INT ${BODY} END_FUNCTION_BLOCK
+PROGRAM MAIN VAR f : FB_A; END_VAR f(); END_PROGRAM`),
+      ).toEqual([
+        "FUNCTION_BLOCK 'FB_A' implements 'I_B' but its property 'P' is INTERNAL, an interface's is PUBLIC",
+      ]);
+    });
+
+    it.each(["PRIVATE", "PROTECTED"])(
+      "leave a %s one below an ABSTRACT library base refused",
+      (access) => {
+        const la =
+          built(`${I_P}FUNCTION_BLOCK ABSTRACT FB_T IMPLEMENTS I_A VAR v : INT; END_VAR
+PROPERTY ABSTRACT P : INT GET END_GET SET END_SET END_PROPERTY END_FUNCTION_BLOCK
+FUNCTION_BLOCK ABSTRACT FB_B EXTENDS FB_T PROPERTY ${access} P : INT ${BODY} END_FUNCTION_BLOCK`);
+        expect(
+          errors(
+            "FUNCTION_BLOCK FB_D EXTENDS FB_B END_FUNCTION_BLOCK PROGRAM MAIN VAR f : FB_D; END_VAR f(); END_PROGRAM",
+            [la.archive],
+          ),
+        ).toEqual([
+          `FUNCTION_BLOCK 'FB_D' implements 'I_A' but its property 'P' is ${access}, an interface's is PUBLIC`,
+        ]);
+      },
+    );
+
+    it("do not hide a PRIVATE one", () => {
+      const r = compileStlib(
+        [
+          {
+            source: `INTERFACE I_A
+PROPERTY P : INT GET END_GET SET END_SET END_PROPERTY
+END_INTERFACE
+FUNCTION_BLOCK FB_A IMPLEMENTS I_A
+PROPERTY P : INT GET INTERNAL P := 1; END_GET SET PRIVATE END_SET END_PROPERTY
+END_FUNCTION_BLOCK`,
+            fileName: "la.st",
+          },
+        ],
+        {
+          name: "la",
+          version: "1.0.0",
+          namespace: "la",
+          dependencies: [],
+          ...TWINCAT_PROFILE,
+        },
+      );
+      expect(r.errors.map((e) => e.message)).toEqual([
+        "FUNCTION_BLOCK 'FB_A' implements 'I_A' but its SET of property 'P' is PRIVATE, an interface's is PUBLIC",
+      ]);
+    });
   });
 
   it.each(["PUBLIC", "INTERNAL"])(

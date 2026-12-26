@@ -51,7 +51,7 @@ const kindOf = (member: MethodDeclaration | PropertyDeclaration): string =>
   member.kind === "MethodDeclaration" ? "Method" : "Property";
 
 /** The interfaces `names` give, with the ones they extend, each once. */
-function interfacesOf(
+export function interfacesOf(
   names: readonly string[],
   declared: ReadonlyMap<string, InterfaceDeclaration>,
 ): Set<InterfaceDeclaration> {
@@ -113,6 +113,8 @@ export function interfaceDeclarationProblems(
 export function interfaceAccessProblems(
   fb: FunctionBlockDeclaration,
   interfaces: ReadonlyMap<string, InterfaceDeclaration>,
+  /** An INTERNAL one is a warning: see libraryMayCloseMembers. */
+  internalWarns = false,
 ): OopProblem[] {
   const problems: OopProblem[] = [];
   for (const iface of interfacesOf(fb.implements ?? [], interfaces)) {
@@ -123,8 +125,9 @@ export function interfaceAccessProblems(
       if (name === "" || !names.has(name.toUpperCase())) {
         continue;
       }
+      const grade = member.internal === true && internalWarns ? warning : error;
       problems.push(
-        error(
+        grade(
           `Method '${member.name}' of FUNCTION_BLOCK '${fb.name}' is ${member.internal === true ? "INTERNAL" : member.visibility}${unspecifiedAccess(member)}, but INTERFACE '${iface.name}' declares it, whose members are PUBLIC`,
           member.sourceSpan,
         ),

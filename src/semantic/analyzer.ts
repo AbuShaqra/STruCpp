@@ -21,6 +21,7 @@ import {
   firstTold,
   internalOverrides,
   internalToOtherLibrary,
+  libraryMayCloseMembers,
   type InternalAccess,
 } from "./group-internal.js";
 import {
@@ -338,6 +339,7 @@ import {
   inheritedMemberClashes,
   inheritedVariableClashes,
   interfaceAccessProblems,
+  interfacesOf,
   interfaceDeclarationProblems,
   memberKindClashes,
   missingOverrideProblems,
@@ -2833,7 +2835,16 @@ export class SemanticAnalyzer {
       }
     }
     if (implemented.size === 0) return;
+    const named = new Set((fb.implements ?? []).map((n) => n.toUpperCase()));
+    const declaredOpen = (iface: string, key: string): boolean =>
+      [...interfacesOf([iface], ifaceDecls)].some((i) =>
+        i.properties.some(
+          (p) => p.name.toUpperCase() === key && p.internal !== true,
+        ),
+      );
+    const fromLibrary = new Set<PropertyDeclaration>();
     const refusedAccess = new Set<string>();
+    const warnedAccess = new Set<string>();
     // Own properties, then each base FB's (nearest wins)
     const provided = new Map<string, PropertyDeclaration>();
     const seen = new Set<string>();
@@ -2878,6 +2889,7 @@ export class SemanticAnalyzer {
     ) {
       seen.add(base.name.toUpperCase());
       provide(base.declaration.properties);
+      base.declaration.properties.forEach((p) => fromLibrary.add(p));
       // An older archive does not list its blocks' properties
       if (base.libraryMethodNames === undefined) unrecorded = true;
     }
@@ -2888,40 +2900,40 @@ export class SemanticAnalyzer {
         if (req.name === "") continue;
         const property = provided.get(key);
         const closed = (():
-          | { why: string; by: PropertyDeclaration }
+          | { why: string; by: PropertyDeclaration; internal?: true }
           | undefined => {
           if (property === undefined) return undefined;
+          // Told only when nothing else closes the property
+          let internal:
+            | { why: string; by: PropertyDeclaration; internal: true }
+            | undefined;
           for (const accessor of ["getter", "setter"] as const) {
             if (req[accessor] === undefined) continue;
             const name = accessor === "getter" ? "GET" : "SET";
             const by = providedAccessors.get(`${name}.${key}`);
             if (by === undefined) continue;
             const access = accessorAccess(by, accessor);
-            const own =
+            const ownAccess =
               accessor === "getter" ? by.getterAccess : by.setterAccess;
-            if (
-              own !== undefined &&
-              (access.visibility !== "PUBLIC" || access.internal === true)
-            ) {
-              return {
-                why: `its ${name} of property '${by.name}' is ${accessorAccessText(access)}`,
-                by,
-              };
+            const found = {
+              why:
+                ownAccess === undefined
+                  ? `its property '${by.name}' is ${accessorAccessText(access)}`
+                  : `its ${name} of property '${by.name}' is ${accessorAccessText(access)}`,
+              by,
+            };
+            if (access.internal !== true) {
+              if (access.visibility !== "PUBLIC") return found;
+              continue;
             }
-            if (
-              own === undefined &&
-              (fb.properties.includes(by)
-                ? by.internal === true
-                : this.inheritedInternal(ast, fb, fbMap, by) === "error")
-            ) {
-              return { why: `its property '${by.name}' is INTERNAL`, by };
+            // A library may close what its block gives for its own INTERFACE
+            if (fromLibrary.has(by) && !named.has(ifaceName.toUpperCase())) {
+              continue;
             }
-            if (own === undefined && by.visibility !== "PUBLIC") {
-              return {
-                why: `its property '${by.name}' is ${by.visibility}`,
-                by,
-              };
-            }
+            const refused = fb.properties.includes(by)
+              ? ownAccess !== undefined || declaredOpen(ifaceName, key)
+              : this.inheritedInternal(ast, fb, fbMap, by, true) === "error";
+            if (refused) internal ??= { ...found, internal: true };
           }
           // One without a specifier of its own accessors is closed as a whole
           return property.getterAccess === undefined &&
@@ -2938,21 +2950,31 @@ export class SemanticAnalyzer {
                 why: `its property '${property.name}' is ${property.visibility}`,
                 by: property,
               }
-            : undefined;
+            : internal;
         })();
         if (property !== undefined && closed !== undefined) {
-          if (refusedAccess.has(key)) continue;
-          refusedAccess.add(key);
           const at = fb.properties.includes(closed.by)
             ? closed.by.sourceSpan
             : fb.sourceSpan;
-          this.addError(
-            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but ${closed.why}, an interface's is PUBLIC`,
-            at.startLine,
-            at.startCol,
-            at.file,
+          const warns =
+            closed.internal === true &&
+            fb.properties.includes(closed.by) &&
+            libraryMayCloseMembers(fb, this.symbolTables.internalAccess);
+          if (refusedAccess.has(key)) continue;
+          const told = warns && warnedAccess.has(key);
+          (warns ? warnedAccess : refusedAccess).add(key);
+          this.reportOopProblems(
+            told
+              ? []
+              : [
+                  {
+                    message: `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but ${closed.why}, an interface's is PUBLIC`,
+                    span: at,
+                    severity: warns ? "warning" : "error",
+                  },
+                ],
           );
-          continue;
+          if (!warns) continue;
         }
         if (!property) {
           if (unrecorded) continue;
@@ -7034,7 +7056,11 @@ export class SemanticAnalyzer {
       );
       this.reportOopProblems([
         ...baseBodyCallProblems(fb),
-        ...interfaceAccessProblems(fb, ifaceDecls),
+        ...interfaceAccessProblems(
+          fb,
+          ifaceDecls,
+          libraryMayCloseMembers(fb, this.symbolTables.internalAccess),
+        ),
         ...abstractMemberProblems(fb),
         ...(hasFeature(this.features, FEATURES.fb_property)
           ? accessorlessPropertyProblems(fb)
@@ -7247,8 +7273,9 @@ export class SemanticAnalyzer {
     fb: FunctionBlockDeclaration,
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
     member: MethodDeclaration | PropertyDeclaration,
+    internal = member.internal === true,
   ): "error" | "warning" | undefined {
-    if (member.internal !== true) return undefined;
+    if (!internal) return undefined;
     const same = (m: MethodDeclaration | PropertyDeclaration): boolean =>
       m === member;
     const base = this.baseBlocks(fb, fbMap).find(
@@ -7259,7 +7286,7 @@ export class SemanticAnalyzer {
       internalToOtherLibrary(
         ast,
         base,
-        member,
+        { kind: member.kind, name: member.name, internal: true },
         fb.sourceSpan.file,
         this.symbolTables.internalAccess,
       )?.severity
