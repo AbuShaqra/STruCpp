@@ -9,10 +9,7 @@
 
 import { typeLayoutOptions, typeSizeOptions } from "./semantic/type-sizes.js";
 import { refuseHugeVariables } from "./semantic/variable-sizes.js";
-import {
-  libraryMemoryFunction,
-  type MemoryFunction,
-} from "./semantic/memory-roles.js";
+import { libraryMemoryFunctions } from "./semantic/memory-roles.js";
 import {
   declarationAt,
   unusedDeclarations,
@@ -2657,8 +2654,6 @@ function taskRaceWarnings(
     isBlock: (upper: string): boolean =>
       symbolTables?.lookupFunctionBlock(upper) !== undefined,
     storesInstance,
-    memoryFunction: (upper: string): MemoryFunction | undefined =>
-      libraryMemoryFunction(symbolTables?.lookupFunction(upper)),
   };
   return unlockedTaskRaces(ast, projectModel, libraryBlocks).map(
     ({ name, decl, writer, other, kind }) => {
@@ -4640,6 +4635,7 @@ function runPipeline(
     });
   }
   addLibraryInterfaces(ast, allArchives);
+  ast.memoryFunctions = libraryMemoryFunctions(allArchives);
 
   // Auto-merge library globalConstants into effective constants.
   // Library values provide defaults; user-provided values take priority.

@@ -106,8 +106,6 @@ export interface LibraryCodeReads {
   hasMember(block: string, upper: string): boolean;
   /** What creating a value of type `upper` reads. */
   ofCreation(upper: string): readonly string[];
-  /** FUNCTION `upper`, where it has a role. */
-  memoryFunction(upper: string): MemoryFunction | undefined;
 }
 
 /** The library FUNCTION_BLOCKs, as programRun takes them. */
@@ -116,8 +114,6 @@ export interface LibraryBlocks {
   isBlock(upper: string): boolean;
   /** METHOD `method` of `block`, or of a base of it, is recorded to store into its instance. */
   storesInstance(block: string, method: string): boolean;
-  /** Library FUNCTION `upper`, where it has a role. */
-  memoryFunction(upper: string): MemoryFunction | undefined;
 }
 
 /** What a global's creation reads. */
@@ -2274,9 +2270,7 @@ export class CallReadTracer {
       // MEMCPY and its like store into what their destination address points to
       else {
         const memory =
-          this.library?.memoryFunction(name) ??
-          this.libraryBlocks?.memoryFunction(name) ??
-          builtinMemoryFunction(name);
+          this.ast.memoryFunctions?.get(name) ?? builtinMemoryFunction(name);
         if (memory !== undefined) this.memoryStore(c, memory, ctx, unit);
       }
       return;

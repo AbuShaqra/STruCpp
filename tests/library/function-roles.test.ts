@@ -212,6 +212,26 @@ END_PROGRAM
     expect(refused("VND_CPY(ADR(v), ADR(z), 2);")).toEqual(wrong);
   });
 
+  it("counts as a store where the globals are put in order", () => {
+    for (const name of ["MEMCPY", "VND_CPY"]) {
+      const r = compile(
+        `FUNCTION F : INT
+${name}(ADR(g), ADR(h), 2);
+F := 1;
+END_FUNCTION
+VAR_GLOBAL x : INT := F(); h : INT := 4; g : INT := 1; z : INT := g; END_VAR
+PROGRAM Main VAR i : INT; END_VAR i := x; END_PROGRAM
+`,
+        { libraries: [library.archive] },
+      );
+      expect(r.errors.map((e) => e.message)).toEqual([]);
+      const at = (text: string): number => r.headerCode.indexOf(text);
+      // F stores into `g`, which `z` reads
+      expect(at("IEC_INT X = F()")).toBeGreaterThan(0);
+      expect(at("IEC_INT X = F()")).toBeLessThan(at("IEC_INT Z = G"));
+    }
+  });
+
   it("needs no feature of its own under iec-3, unlike the built-in", () => {
     const run = (name: string): string =>
       compile(`PROGRAM Main ${name}(0, 0, 0); END_PROGRAM`, {

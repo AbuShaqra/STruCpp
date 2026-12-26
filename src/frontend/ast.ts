@@ -9,6 +9,7 @@
 
 import type { CompileError, SourceSpan } from "../types.js";
 import type { ResolvedDialect } from "../dialect.js";
+import type { MemoryFunction } from "../semantic/memory-roles.js";
 
 // =============================================================================
 // Base Types
@@ -238,6 +239,8 @@ export interface CompilationUnit extends ASTNode {
   declaredTypeNames?: ReadonlyMap<string, string>;
   /** Labels written before a bare `;` statement, which produced no statement node. */
   orphanStatementLabels?: SourceSpan[];
+  /** The loaded libraries' FUNCTIONs that have a role (memory-roles.ts), by upper-cased name. */
+  memoryFunctions?: ReadonlyMap<string, MemoryFunction>;
   /** The feature plain_en_eno: a declared EN or ENO has no effect on a call. */
   plainEnEno?: true;
 }

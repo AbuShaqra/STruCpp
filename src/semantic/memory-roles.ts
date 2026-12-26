@@ -175,6 +175,35 @@ export function giveRoles(
   return problems;
 }
 
+/** The FUNCTIONs of `archives` with a role, by upper-cased name; the first of a name counts. */
+export function libraryMemoryFunctions(
+  archives: ReadonlyArray<{
+    manifest: {
+      functions: ReadonlyArray<{
+        name: string;
+        role?: FunctionRole;
+        parameters: ReadonlyArray<{ name: string; direction: string }>;
+      }>;
+    };
+  }>,
+): Map<string, MemoryFunction> {
+  const found = new Map<string, MemoryFunction>();
+  for (const { manifest } of archives) {
+    for (const { name, role: raw, parameters } of manifest.functions) {
+      const role = recordedRole(raw);
+      const upper = name.toUpperCase();
+      if (role === undefined || found.has(upper)) continue;
+      found.set(upper, {
+        role,
+        inputs: parameters
+          .filter((p) => p.direction === "input")
+          .map((p) => p.name.toUpperCase()),
+      });
+    }
+  }
+  return found;
+}
+
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
