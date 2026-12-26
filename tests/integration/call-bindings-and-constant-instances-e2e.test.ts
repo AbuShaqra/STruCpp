@@ -239,6 +239,8 @@ END_PROGRAM
   it("refuses an interface in-out given a block without the interface", () => {
     expect(messages("ITF", "B1")).toEqual([
       "Cannot assign B1 to ITF: B1 does not implement ITF",
+      // The library's FUNCTION
+      "Argument 'p' of 'Fn' expects ITF, got B1: B1 does not implement ITF",
     ]);
   });
 });

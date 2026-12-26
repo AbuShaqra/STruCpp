@@ -1485,7 +1485,11 @@ export function lowerLibraryNamespaces(
       return undefined;
     }
     const upper = name.toUpperCase();
-    const written = `${info.spelled}.${declaredName}`;
+    // `Tc2_System.MEMCPY`: by the vendor's name of the library, where written so
+    const vendorName = archives
+      .find((a) => a.manifest.name === info.library)
+      ?.manifest.standsFor?.find((n) => n.toUpperCase() === nsUpper);
+    const written = `${vendorName ?? info.spelled}.${declaredName}`;
     if (!options.enabled && !throughList.has(span)) {
       report(
         options.featureMessage(

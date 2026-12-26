@@ -1128,6 +1128,11 @@ export class STParser extends CstParser {
       this.SUBRULE(this.identifierOrKeyword);
       this.CONSUME(tokens.Assign);
       this.SUBRULE(this.expression);
+      // `(a := b := x)`: only an assignment inside an expression
+      this.MANY(() => {
+        this.CONSUME2(tokens.Assign);
+        this.SUBRULE2(this.expression);
+      });
     },
   );
 
@@ -3869,6 +3874,11 @@ export class STParser extends CstParser {
           ALT: () => {
             this.CONSUME(tokens.LParen);
             this.SUBRULE(this.expression);
+            // `(a.b := x)`: an assignment inside an expression
+            this.MANY6(() => {
+              this.CONSUME(tokens.Assign);
+              this.SUBRULE2(this.expression);
+            });
             this.CONSUME(tokens.RParen);
           },
           GATE: () => this.LA(1).tokenType === tokens.LParen,

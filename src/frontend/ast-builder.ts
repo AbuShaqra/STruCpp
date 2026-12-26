@@ -4003,6 +4003,8 @@ export class ASTBuilder {
 
     // Check for parenthesized expression
     if (children.expression) {
+      const stored = getAllNodes(children.expression);
+      if (stored.length > 1) return this.buildStoredValue(stored);
       const innerExpr = this.buildExpression(
         getFirstNode(children.expression)!,
       );
@@ -4037,9 +4039,8 @@ export class ASTBuilder {
     for (const elemNode of getAllNodes(children.structElementInitializer)) {
       const elemChildren = elemNode.children as CstChildren;
       const nameNode = getFirstNode(elemChildren.identifierOrKeyword);
-      const valueNode = getFirstNode(elemChildren.expression);
-      if (!nameNode || !valueNode) continue;
-      const value = this.buildExpression(valueNode);
+      if (!nameNode) continue;
+      const value = this.buildStoredValue(getAllNodes(elemChildren.expression));
       if (!value) continue;
       elements.push({
         kind: "StructElementInitializer",
@@ -4057,6 +4058,34 @@ export class ASTBuilder {
         ? { emptyParens: true as const }
         : {}),
     };
+  }
+
+  /** The value of `(... := b := x)`: `x`, or `(b := x)` for what stands before it. */
+  private buildStoredValue(nodes: readonly CstNode[]): Expression | undefined {
+    const [first, ...rest] = nodes;
+    const built = first && this.buildExpression(first);
+    if (!first || !built || rest.length === 0) return built;
+    const value = this.buildStoredValue(rest);
+    if (!value) return built;
+    const sourceSpan = {
+      ...built.sourceSpan,
+      endLine: value.sourceSpan.endLine,
+      endCol: value.sourceSpan.endCol,
+    };
+    const store: StructInitializerExpression = {
+      kind: "StructInitializerExpression",
+      sourceSpan,
+      elements: [
+        {
+          kind: "StructElementInitializer",
+          sourceSpan,
+          name: built.kind === "VariableExpression" ? built.name : "",
+          value,
+        },
+      ],
+      assigns: built,
+    };
+    return store;
   }
 
   /**

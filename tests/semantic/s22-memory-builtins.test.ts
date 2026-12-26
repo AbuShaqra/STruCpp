@@ -166,7 +166,7 @@ END_PROGRAM`;
       strict: true,
     });
     expect(strict.errors.map((e) => e.message)).toEqual([
-      "Cannot assign INT to UDINT",
+      "Argument 'N' of 'MEMSET' expects UDINT, got INT",
       "Implicit conversion from INT to USINT is not allowed; use INT_TO_USINT",
       "Implicit conversion from INT to UDINT is not allowed; use INT_TO_UDINT",
     ]);

@@ -226,6 +226,7 @@ import {
   type LibraryGroupOwnership,
 } from "./library/library-ownership.js";
 import { lowerAnyConversions } from "./semantic/any-conversions.js";
+import { lowerAssignmentExpressions } from "./semantic/assignment-expressions.js";
 import { constantReads, type ConstantReads } from "./library/constant-reads.js";
 import { nativeLanguageFor } from "./library/native-sources.js";
 import { alignSignatureAliases } from "./semantic/interface-signature-aliases.js";
@@ -3293,6 +3294,9 @@ function runPipeline(
         : undefined,
     );
     recordSourceTokens(ast, tokensByFile);
+    if (hasFeature(dialect.features, FEATURES.assignment_expressions)) {
+      errors.push(...lowerAssignmentExpressions(ast));
+    }
     const leavesUnusedOut =
       unusedDeclarationsEnabled &&
       mergedOptions.emitChunkMarkers !== true &&

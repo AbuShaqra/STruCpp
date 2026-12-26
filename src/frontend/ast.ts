@@ -140,6 +140,8 @@ export interface TypedNode extends ASTNode {
   realCapture?: string;
   /** Set on a VAR_IN_OUT argument of another enumeration of the same base type: both types and the base. */
   inOutEnum?: { base: string; param?: string; arg?: string };
+  /** Set on a STRING or WSTRING argument longer than its VAR_IN_OUT: a copy of its start keeps the rest. */
+  inOutStringStart?: true;
 }
 
 // =============================================================================
@@ -1493,7 +1495,8 @@ export interface Argument extends ASTNode {
   /**
    * With inOutCopy: an enumeration in-out given a variable of another
    * enumeration or an integer of its base's size (or the reverse), or an
-   * in-out POINTER TO a block given a POINTER TO a derived one; codegen binds
+   * in-out POINTER TO a block given a POINTER TO a derived one, or an in-out
+   * STRING given a longer one; codegen binds
    * the variable's storage by reference where it can.
    */
   inOutSameStorage?: true;
@@ -1783,6 +1786,8 @@ export interface StructElementInitializer extends ASTNode {
 export interface StructInitializerExpression extends TypedNode {
   kind: "StructInitializerExpression";
   elements: StructElementInitializer[];
+  /** Written `(a.b := x)`: what the one element names, which no declaration takes. */
+  assigns?: Expression;
   /** Written `()`; needs feature empty_init_parens. */
   emptyParens?: true;
   /** The value of a constant in place of its name: a member it leaves out has its own type's default. */
