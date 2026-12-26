@@ -123,12 +123,18 @@ The blocks and string functions of TwinCAT's `Tc2_Standard`, with its names, par
 - A name means the first of: the program's own declaration, another library's, this library's, the bundled IEC one.
   `Tc2_Standard.TON` works with and without a loaded `Tc2_Standard`, whose declarations come first. Another library's
   gives the warning `'X' from library 'Other' replaces the one in the bundled library 'twincat3-standard'`.
+- Code compiled with this library's functions keeps them: a library built with `LEN` still calls this one in a program
+  that loads another `LEN`, and so do the functions here that call each other. It takes the other library's block where
+  that has the same members, else it keeps this one too.
+- In a dialect that does not load it (or with none), an archive compiled with it needs it among the given libraries. There
+  it serves that archive only: `CTU` and `LEN` in the program are the bundled and built-in ones.
 - Its declarations settle what the features `word_counters`, `standard_parameter_names` and `no_first_falling_edge` settle
   for the bundled IEC blocks: switching one off under `twincat3` changes nothing for its blocks and functions. The IEC
   parameter names (`R` of `CTU`, `IN` of `LEN`) are refused, as in TwinCAT.
 - An archive built before the profile loaded it still works, and keeps the bundled `SR`, `RS`, `CTU`, `CTD` and `CTUD`
-  it was built with. Passing one of these between it and new code is refused with `the library that declares 'x' was
-  compiled with another SR; compile it again with this dialect`.
+  it was built with. These are other types than the new ones: assigning, referencing or passing one between it and new
+  code is refused; as a VAR_IN_OUT with `the library that declares 'x' was compiled with another SR; compile it again
+  with this dialect`. A `POINTER TO` one gives a warning only.
 
 ## Features
 

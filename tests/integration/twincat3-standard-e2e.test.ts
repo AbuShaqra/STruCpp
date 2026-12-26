@@ -90,7 +90,10 @@ describe("the names of twincat3-standard", () => {
     ["LEN(IN := 'abc')", "no parameter named 'IN'"],
     ["LEN()", "'LEN' is missing required input: STR"],
     ['LEN("abc")', "WSTRING"],
-    ["LEN(CONCAT('a', 'b', 'c'))", "Too many arguments: 'CONCAT' has 2 parameters"],
+    [
+      "LEN(CONCAT('a', 'b', 'c'))",
+      "Too many arguments: 'CONCAT' has 2 parameters",
+    ],
   ])("refuse %s, which the standard function would take", (call, named) => {
     const errors = messages(build(main("i : INT;", `i := ${call};`)));
     expect(errors.join("\n")).toContain(named);
@@ -219,9 +222,11 @@ describe.skipIf(!hasGpp)("the results of twincat3-standard", () => {
     printed: string,
     libraries: StlibArchive[] = [],
     scans = 1,
+    dialect: Partial<CompileOptions> = TWINCAT_PROFILE,
   ): string => {
-    const result = build(main(vars, body), libraries);
-    expect(messages(result)).toEqual([]);
+    const result = build(main(vars, body), libraries, dialect);
+    const others = messages(result).filter((m) => !/' replaces the /.test(m));
+    expect(others).toEqual([]);
     return compileAndRunStandalone({
       tempDir,
       pchPath,
@@ -333,6 +338,104 @@ IF NOT c.Q AND q[2] = 0 THEN q[2] := n; END_IF; IF d.Q AND q[3] = 0 THEN q[3] :=
     );
     expect(out.trim()).toBe("6 8 6 6");
   });
+
+  // Another library's LEN and CTU beside code that uses the dialect's own
+  const LEN =
+    "FUNCTION LEN : INT VAR_INPUT STR : STRING(255); END_VAR LEN := 99; END_FUNCTION\n";
+  const CTU =
+    "FUNCTION_BLOCK CTU VAR_INPUT k : INT; END_VAR VAR_OUTPUT m : INT; END_VAR m := 77; END_FUNCTION_BLOCK\n";
+  const USER = `FUNCTION_BLOCK User VAR_OUTPUT n : INT; w : WSTRING; END_VAR VAR c : CTU; END_VAR
+c(CU := TRUE); n := WORD_TO_INT(c.CV) + LEN('ab'); w := WDELETE("abcd", 2, 0);
+END_FUNCTION_BLOCK`;
+
+  it.each(["before", "after"])(
+    "keeps its declarations for the code compiled with them, the other library loaded %s",
+    (order) => {
+      const user = library("UserLib", USER);
+      const other = library(
+        "Other",
+        `${LEN}${CTU}${LEN.replaceAll("LEN", "WDELETE").replace("INPUT", "INPUT a, b : INT;")}`,
+      );
+      const libs = order === "before" ? [other, user] : [user, other];
+      const vars =
+        "u : User; c : CTU; d : Tc2_Standard.CTU; r : ARRAY[0..6] OF INT;";
+      const body = `u(); c(k := 1); d(CU := TRUE, RESET := FALSE); r[0] := u.n; r[1] := LEN('ab');
+r[2] := Tc2_Standard.LEN('ab'); r[3] := FIND('ab', 'b'); r[4] := c.m; r[5] := WORD_TO_INT(d.CV); r[6] := WLEN(u.w);`;
+      const { warnings } = build(main(vars, body), libs);
+      expect(warnings.map((w) => w.message).sort()).toEqual(
+        ["CTU", "LEN", "WDELETE"].map(
+          (name) =>
+            `'${name}' from library 'Other' replaces the one in the bundled library 'twincat3-standard'`,
+        ),
+      );
+      const out = run(
+        `beside_${order}`,
+        vars,
+        body,
+        'for (int i = 0; i < 7; i++) std::cout << p.R[i].get() << " ";',
+        libs,
+      );
+      expect(out.trim()).toBe("3 99 2 2 77 1 3");
+    },
+  );
+
+  it("completes a part of a vendor's library, in a group and by itself", () => {
+    const part = `${LEN}FUNCTION_BLOCK Part VAR_OUTPUT n : INT; END_VAR VAR c : Tc2_Standard.CTU; END_VAR
+c(CU := TRUE); n := WORD_TO_INT(c.CV) + Tc2_Standard.LEN('') + Tc2_Standard.FIND('ab', 'b'); END_FUNCTION_BLOCK`;
+    const alone = library("Tc2_Standard", part);
+    const sources = [
+      { library: "Tc2_Standard", fileName: "a.st", source: part },
+      { library: "User", fileName: "b.st", source: USER },
+    ];
+    const group = compileLibraries(
+      {
+        libraries: sources.map((s) => ({
+          name: s.library,
+          files: [s.fileName],
+        })),
+      },
+      sources,
+      { dependencies: bundled, ...TWINCAT_PROFILE },
+    );
+    expect(messages(group)).toEqual([]);
+    for (const [name, libs] of [
+      ["part", [alone]],
+      ["part_group", group.archives],
+    ] as const) {
+      const out = run(name, "x : Part;", "x();", "std::cout << p.X.N.get();", [
+        ...libs,
+      ]);
+      expect(out.trim()).toBe("102");
+    }
+  });
+
+  it.each([
+    ["default", {}, "3 2 0"],
+    ["iec-3", { dialect: "iec-3" }, "3 2 1"],
+  ])(
+    "only serves the archives compiled with it in the %s set",
+    (name, options, expected) => {
+      const user = library("UserLib", USER);
+      const own = discoverStlibs(path.join(ROOT, "libs/dialects"));
+      const vars =
+        "u : User; c : CTU; s : SR; f : F_TRIG; r : ARRAY[0..2] OF INT;";
+      const body = `u(); c(CU := TRUE, R := FALSE, PV := 1); s(S1 := TRUE, R := FALSE);
+f(CLK := FALSE); r[0] := u.n; r[1] := LEN(IN := 'ab'); IF f.Q THEN r[2] := 1; END_IF;`;
+      expect(
+        messages(build(main(vars, body), [user], options)).join("\n"),
+      ).toMatch(/of library 'twincat3-standard', which is not loaded/);
+      const out = run(
+        `serves_${name.replace("-", "_")}`,
+        vars,
+        body,
+        'for (int i = 0; i < 3; i++) std::cout << p.R[i].get() << " ";',
+        [user, ...own],
+        1,
+        options,
+      );
+      expect(out.trim()).toBe(expected);
+    },
+  );
 
   it("runs beside an archive that has the bundled blocks", () => {
     const old = oldLibrary(`FUNCTION_BLOCK Old

@@ -10,6 +10,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile, compileStlib } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
@@ -28,6 +29,7 @@ type Options = NonNullable<Parameters<typeof compile>[1]>;
 const build = (source: string, options: Options = {}) =>
   compile(source, {
     headerFileName: "generated.hpp",
+    dialectIO: nodeDialectIO,
     dialect: TWINCAT,
     ...options,
   });

@@ -8,6 +8,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile, type CompileOptions } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
@@ -22,7 +23,7 @@ const TWINCAT = JSON.parse(
 const SETS: readonly (readonly [string, Partial<CompileOptions>])[] = [
   ["default", {}],
   ["iec-3", { dialect: "iec-3" }],
-  ["twincat3", { dialect: TWINCAT }],
+  ["twincat3", { dialectIO: nodeDialectIO, dialect: TWINCAT }],
 ];
 
 /** The messages of a body in PROGRAM Main with the variables of `vars`. */
@@ -453,7 +454,10 @@ describe("division of a signed and an unsigned integer", () => {
         "'/' mixes unsigned ULINT and a negative constant: the result is a LINT; convert one of them",
       ],
     ] as const) {
-      for (const options of [{ dialect: undefined }, { dialect: TWINCAT }]) {
+      for (const options of [
+        { dialect: undefined },
+        { dialectIO: nodeDialectIO, dialect: TWINCAT },
+      ]) {
         expect(messages(SIGNS, body, options)).toEqual({
           errors: [],
           warnings: [

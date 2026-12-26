@@ -56,6 +56,8 @@ function cppNamed(manifest: LibraryManifest): Array<[string, string]> {
 export function dependenciesOf(
   names: readonly string[],
   archives: readonly StlibArchive[],
+  /** The libraries the dialect in use loads. */
+  loads: readonly string[],
 ): StlibArchive[] {
   const compiled = new Set(names.map((n) => n.toUpperCase()));
   const isOwn = (library: string | undefined): boolean =>
@@ -65,6 +67,7 @@ export function dependenciesOf(
   // The names mean a dialect's declarations, as in the compile
   const others = withDialectLibraries(
     archives.filter((a) => !isOwn(a.manifest.name)),
+    loads,
   ).archives;
   return dedupeStlibArchives(
     others.map((archive) => {

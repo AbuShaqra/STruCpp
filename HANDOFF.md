@@ -26,6 +26,9 @@ This file is the summary; that file is the detail.
   calls; compared as a STRING 255 long. One difference left: `DELETE` and `REPLACE` with a length of -32768 at position 0.
   `src/library/dialect-precedence.ts` settles its names against `iec-standard-fb` before any lookup: blocks with the same members are replaced, also in
   existing archives; `SR`, `RS` and the counters stay in those as `X__IEC_STANDARD_FB` or `CTU__WORD`, and passing one to new code is refused with "compile it again".
+  Beside another library's `LEN` or an unlike `CTU`, ours stays as `LEN__TWINCAT3_STANDARD` for the code compiled with it; in a dialect that does not
+  load the library all its names are such, so it only serves archives built with it. Open: in a group, `Tc2_Standard.TON` beside a sibling
+  that declares `TON` is refused ("sibling library ... declares"); a wrong pointer argument (`LEN(q)`) gives two errors, as any FUNCTION with a STRING input.
   `word_counters`, `standard_parameter_names` and `no_first_falling_edge` stay for a profile without the library and old archives; tests of them use
   `TWINCAT_WITHOUT_LIBRARIES` (`tests/support/twincat-profile.ts`). Tests: `tests/integration/twincat3-standard-e2e.test.ts`.
   **TC Toolkit must ship `libs/dialects/` beside its other archives before it pins this**, else every TwinCAT project fails with "not found".

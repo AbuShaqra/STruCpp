@@ -17,6 +17,7 @@
  * program's own sources, are not overrides: those keep their own rules.
  * The std-functions library (no chunks) is not overridden either.
  */
+import { declaredBeside } from "./clash-renames.js";
 import {
   STD_FUNCTIONS_LIBRARY,
   type LibraryChunk,
@@ -465,6 +466,8 @@ interface ReplacementRule {
   replaced: (archive: StlibArchive) => boolean;
   /** One that others depend on and the replacing one does not fit stays, listed in `blocked` only. */
   keepMismatched?: boolean;
+  /** With it, a FUNCTION that others depend on stays whether or not the other fits. */
+  keepFunctions?: boolean;
 }
 
 /**
@@ -481,6 +484,28 @@ export function withLibraryOverrides(
     replaced: (a) =>
       a.manifest.isBuiltin && a.manifest.name !== STD_FUNCTIONS_LIBRARY,
   });
+  // A dialect's declaration kept under a name of its own is replaced all the same
+  const kept: LibraryOverride[] = [];
+  for (const { manifest } of archives) {
+    if (!manifest.isBuiltin || manifest.standsFor === undefined) continue;
+    for (const name of declaredNames(manifest)) {
+      const declared = declaredBeside(name, manifest.name);
+      if (declared === name) continue;
+      for (const user of archives) {
+        if (user.manifest.isBuiltin) continue;
+        const decl = declarationsOf(user.manifest).find(
+          (d) => d.name.toUpperCase() === declared,
+        );
+        if (decl === undefined) continue;
+        kept.push({
+          name: declaredSpelling(user, decl),
+          library: user.manifest.name,
+          bundled: manifest.name,
+        });
+        break;
+      }
+    }
+  }
   // The vendor's own library in place of the bundled one that stands for it
   const stoodFor = new Set(
     archives.flatMap((a) =>
@@ -489,7 +514,7 @@ export function withLibraryOverrides(
   );
   return {
     ...result,
-    overrides: result.overrides.filter(
+    overrides: [...result.overrides, ...kept].filter(
       (o) => !stoodFor.has(o.library.toUpperCase()),
     ),
   };
@@ -560,11 +585,14 @@ export function replaceDeclarations(
       const chunk = chunkOf(archive, decl);
       if (rule.keepMismatched === true && chunk !== undefined) {
         const key = `${libName}:${chunk.name}`;
-        const reason = overrideMismatch(
-          decl,
-          user.decl,
-          extendedNames.has(decl.name.toUpperCase()),
-        );
+        const reason =
+          rule.keepFunctions === true && decl.kind === "function"
+            ? "its own code calls it"
+            : overrideMismatch(
+                decl,
+                user.decl,
+                extendedNames.has(decl.name.toUpperCase()),
+              );
         if (reason !== undefined && usedChunks.has(key)) {
           blocked.set(key, { ...override, reason });
           continue;

@@ -9,6 +9,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile, type CompileOptions } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
@@ -200,6 +201,7 @@ END_FUNCTION_BLOCK
 `;
     const starts = (vars: string): string =>
       runCases(`${TYPES}${POUS}${initBlock}`, vars, ["r := 1;"], {
+        dialectIO: nodeDialectIO,
         dialect: profile,
       }).join();
     expect(starts("u : UINT := 65535; n1 : FN(x := u);")).toBe(

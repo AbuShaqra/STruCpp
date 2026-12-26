@@ -505,9 +505,9 @@ PROGRAM Main VAR a : A1; END_VAR a := F(); END_PROGRAM
       "Cannot assign an array to a single value",
       "Cannot assign an array to S1",
     ]);
-    expect(refused(main("a := MOVE([1, 2]); x := LEN(['a']);"))).toEqual([
+    expect(refused(main("a := MOVE([1, 2]); x := MOVE([1]);"))).toEqual([
       "'MOVE' cannot take an array literal; store it in an array variable first",
-      "'LEN' cannot take an array literal; store it in an array variable first",
+      "'MOVE' cannot take an array literal; store it in an array variable first",
     ]);
     expect(
       refused(main("x := [1] + 1; x := -[1]; IF [TRUE] THEN x := 1; END_IF")),

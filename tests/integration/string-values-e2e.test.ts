@@ -11,6 +11,8 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { TWINCAT_WITHOUT_LIBRARIES } from "../support/twincat-profile.js";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile, compileStlib } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
@@ -261,9 +263,9 @@ VAR r : KRT; a, b : BYTE; s, t : STRING; END_VAR
 a := K[0]; b := KR.s[1]; s := FT(); r := FS(); t := r.s;
 END_PROGRAM
 `;
-    expect(run(source, [..."abst"], { dialect: TWINCAT })).toBe(
-      "107 108 'llm' 'klA'",
-    );
+    expect(
+      run(source, [..."abst"], { dialectIO: nodeDialectIO, dialect: TWINCAT }),
+    ).toBe("107 108 'llm' 'klA'");
   });
 
   it("a library's FUNCTION is called where the runtime has a template of its name", () => {
@@ -289,7 +291,10 @@ END_PROGRAM
     const own = "'own' 'own' 'own' 'own' 'own' 'own' 'own' 77 88 88 88";
     expect(run(source(""), names, { libraries: [lib] })).toBe(own);
     expect(
-      run(source("LA."), names, { libraries: [lib], dialect: TWINCAT }),
+      run(source("LA."), names, {
+        libraries: [lib],
+        ...TWINCAT_WITHOUT_LIBRARIES,
+      }),
     ).toBe(own);
   });
 });

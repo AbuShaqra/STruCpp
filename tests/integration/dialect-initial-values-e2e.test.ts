@@ -9,6 +9,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import {
@@ -28,7 +29,7 @@ const TWINCAT = JSON.parse(
 type Options = NonNullable<Parameters<typeof compile>[1]>;
 const DEFAULT: Options = {};
 const IEC3: Options = { dialect: "iec-3" };
-const TC3: Options = { dialect: TWINCAT };
+const TC3: Options = { dialectIO: nodeDialectIO, dialect: TWINCAT };
 
 const build = (source: string, options: Options) =>
   compile(source, { headerFileName: "generated.hpp", ...options });
@@ -472,7 +473,7 @@ VAR a : ARRAY[0..1] OF INT(5..9); b : ARRAY[0..1] OF ARRAY[0..1] OF INT(5..9); c
 ASSERT_EQ(a[1], 5); ASSERT_EQ(b[1][1], 5); ASSERT_EQ(c[0], 6); ASSERT_EQ(c[1], 5);
 END_TEST
 `,
-      compileOptions: { dialect: TWINCAT },
+      compileOptions: { dialectIO: nodeDialectIO, dialect: TWINCAT },
       passSourceAst: true,
       testFeatures: ["+inline_subranges"],
     });

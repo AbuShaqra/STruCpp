@@ -2618,6 +2618,16 @@ function findDuplicateExports(manifest: LibraryManifest): string[] {
   return messages;
 }
 
+/** The libraries the dialect of `options` loads; none where it is in error, which the compile reports. */
+function loadedByDialect(options: LibraryDialectOptions): readonly string[] {
+  try {
+    return libraryDialect(options).libraries;
+  } catch (e) {
+    if (e instanceof DialectError) return [];
+    throw e;
+  }
+}
+
 /** `options` with the libraries their dialect loads, but those of `building`, among the dependencies. */
 function withDialectDependencies<
   T extends LibraryDialectOptions & { dependencies?: StlibArchive[] },
@@ -2685,6 +2695,7 @@ export function compileLibrary(
   const dependencies = dependenciesOf(
     [options.name],
     options.dependencies ?? [],
+    loadedByDialect(options),
   );
 
   // Native (C/C++, Python) sources are transported, not compiled: their ST
@@ -3121,6 +3132,7 @@ export function compileStlib(
   const dependencies = dependenciesOf(
     [options.name],
     options.dependencies ?? [],
+    loadedByDialect(options),
   );
   const archive: StlibCompileResult["archive"] = {
     formatVersion: archiveFormatVersion(
@@ -3256,6 +3268,7 @@ function groupDependencies(
   return dependenciesOf(
     [...new Set(sources.map((s) => s.library))],
     options.dependencies ?? [],
+    loadedByDialect(options),
   );
 }
 

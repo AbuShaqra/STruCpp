@@ -124,13 +124,20 @@ END_VAR
 VAR
     start : INT;
     count : INT;
+    length : INT;
+    last : INT;
 END_VAR
-    FOR start := 0 TO LEN(STR1) - LEN(STR2) DO
+    length := LEN(STR2);
+    IF length = 0 THEN
+        RETURN;
+    END_IF;
+    last := LEN(STR1) - length;
+    FOR start := 0 TO last DO
         count := 0;
-        WHILE count < LEN(STR2) AND_THEN STR1[start + count] = STR2[count] DO
+        WHILE count < length AND_THEN STR1[start + count] = STR2[count] DO
             count := count + 1;
         END_WHILE;
-        IF count > 0 AND count = LEN(STR2) THEN
+        IF count = length THEN
             FIND := start + 1;
             RETURN;
         END_IF;
@@ -261,13 +268,20 @@ END_VAR
 VAR
     start : INT;
     count : INT;
+    length : INT;
+    last : INT;
 END_VAR
-    FOR start := 0 TO WLEN(STR1) - WLEN(STR2) DO
+    length := WLEN(STR2);
+    IF length = 0 THEN
+        RETURN;
+    END_IF;
+    last := WLEN(STR1) - length;
+    FOR start := 0 TO last DO
         count := 0;
-        WHILE count < WLEN(STR2) AND_THEN STR1[start + count] = STR2[count] DO
+        WHILE count < length AND_THEN STR1[start + count] = STR2[count] DO
             count := count + 1;
         END_WHILE;
-        IF count > 0 AND count = WLEN(STR2) THEN
+        IF count = length THEN
             WFIND := start + 1;
             RETURN;
         END_IF;

@@ -9,6 +9,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
@@ -57,7 +58,7 @@ ${body}
 END_PROGRAM`,
       {
         headerFileName: "generated.hpp",
-        ...(twincat ? { dialect: TWINCAT } : {}),
+        ...(twincat ? { dialectIO: nodeDialectIO, dialect: TWINCAT } : {}),
       },
     );
     expect(result.errors).toEqual([]);

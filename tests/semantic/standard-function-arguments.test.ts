@@ -8,6 +8,8 @@
  */
 import { readFileSync } from "fs";
 import { describe, expect, it } from "vitest";
+import { TWINCAT_WITHOUT_LIBRARIES } from "../support/twincat-profile.js";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile, type CompileOptions } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 
@@ -19,7 +21,10 @@ const TWINCAT = JSON.parse(
 ) as DialectProfile;
 
 const IEC: Partial<CompileOptions> = { dialect: "iec-3" };
-const TC: Partial<CompileOptions> = { dialect: TWINCAT };
+const TC: Partial<CompileOptions> = {
+  dialectIO: nodeDialectIO,
+  dialect: TWINCAT,
+};
 const STRICT: Partial<CompileOptions> = { strict: true };
 
 const VARS = `b : BOOL; yb : BYTE; w : WORD; i : INT; d : DINT; re : REAL; t : TIME; dat : DATE;
@@ -174,7 +179,7 @@ describe("shift counts, selectors, lengths and positions", () => {
       "Argument 'P' of 'MID' expects ANY_INT, got BOOL",
     ],
   ])("refuses %s in every set", (expression, type, text) => {
-    for (const options of [{}, IEC, TC]) {
+    for (const options of [{}, IEC, TWINCAT_WITHOUT_LIBRARIES]) {
       expect(call(expression, type, options).errors).toEqual([
         expect.stringContaining(text),
       ]);

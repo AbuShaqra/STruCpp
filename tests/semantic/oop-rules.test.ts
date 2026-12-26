@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile, compileStlib } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { analyzeTestFile } from "../../src/semantic/analyzer.js";
@@ -26,7 +27,7 @@ const TIMERS = discoverStlibs(path.resolve(__dirname, "../../libs"));
 
 type Options = NonNullable<Parameters<typeof compile>[1]>;
 const IEC: Options = { dialect: "iec-3" };
-const TC: Options = { dialect: TWINCAT };
+const TC: Options = { dialectIO: nodeDialectIO, dialect: TWINCAT };
 const ALL: Array<[string, Options]> = [
   ["default", {}],
   ["TwinCAT", TC],

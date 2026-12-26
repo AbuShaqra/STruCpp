@@ -513,7 +513,23 @@ export function lowerLibraryNamespaces(
     const info = namespaces.get(ns);
     const from = archives.find((a) => a.manifest.name === info?.library)
       ?.reexports?.[upper];
-    if (from === undefined) return info;
+    if (from === undefined) {
+      if (info?.source !== true) return info;
+      if (info.names.has(upper) || info.functions.has(upper)) return info;
+      // A part of a vendor's library in the sources: the rest is the dialect's
+      const rest = archives.find(({ manifest: m }) =>
+        m.standsFor?.some(
+          (n) => n.toUpperCase() === info.library.toUpperCase(),
+        ),
+      );
+      const dialects = [...namespaces.values()].find(
+        (n) => n.library === rest?.manifest.name,
+      );
+      return dialects !== undefined &&
+        (dialects.names.has(upper) || dialects.functions.has(upper))
+        ? dialects
+        : info;
+    }
     return [...namespaces.values()].find((n) => n.library === from) ?? info;
   };
   /** The name the declaration `name` of `info` has since `renamedBefore`. */
@@ -792,6 +808,11 @@ export function lowerLibraryNamespaces(
   for (const { manifest: m } of archives) {
     const info = [...namespaces.values()].find((n) => n.library === m.name);
     if (info === undefined || !m.isBuiltin) continue;
+    // In a dialect that does not load it, it has no name to offer
+    const declared = [...m.functions, ...m.functionBlocks];
+    if (declared.every((d) => declaredBeside(d.name, m.name) !== d.name)) {
+      continue;
+    }
     for (const name of m.standsFor ?? []) {
       const ns = stNamespaceOfName(name).toUpperCase();
       if (!namespaces.has(ns)) namespaces.set(ns, info);

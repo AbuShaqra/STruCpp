@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile } from "../../src/index.js";
 import type { CompileOptions } from "../../src/types.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
@@ -30,7 +31,7 @@ const IEC: Partial<CompileOptions> = { dialect: "iec-3" };
 const TC: Partial<CompileOptions> = {
   dialectFiles: [TWINCAT],
   dialect: "twincat3",
-  dialectIO: { readFile: (p) => fs.readFileSync(p, "utf-8") },
+  dialectIO: nodeDialectIO,
 };
 
 const messages = (
@@ -166,10 +167,11 @@ END_PROGRAM`,
     feature: "standard_parameter_names",
     source: `PROGRAM Main VAR s : STRING; n : INT; END_VAR
 n := LEN(STR := s);
-s := LEFT(IN := s, SIZE := 2);
+s := LEFT(STR := s, SIZE := 2);
 END_PROGRAM`,
     refused: [
       `2: ${parameter("STR", "LEN", "IN")}`,
+      `3: ${parameter("STR", "LEFT", "IN")}`,
       `3: ${parameter("SIZE", "LEFT", "L")}`,
     ],
   },

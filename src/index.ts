@@ -28,6 +28,7 @@ import { missingDialectLibraries } from "./library/dialect-libraries.js";
 import {
   dialectRenames,
   withDialectLibraries,
+  withRenamedOfDialects,
 } from "./library/dialect-precedence.js";
 import { chooseGlobalsByMember } from "./semantic/ambiguous-global-members.js";
 import {
@@ -2778,7 +2779,7 @@ function runPipeline(
         ...missing.archives,
       ]),
     );
-    const settled = withDialectLibraries(named.archives);
+    const settled = withDialectLibraries(named.archives, dialect.libraries);
     mergedOptions.libraries = settled.archives;
     namedLibraries = named.archives;
     errors.push(...[...named.errors, ...settled.errors].map(libraryError));
@@ -3840,7 +3841,10 @@ function runPipeline(
       {
         clashRenames,
         testVariables,
-        renamedBefore: internalRenames,
+        renamedBefore: withRenamedOfDialects(
+          internalRenames,
+          mergedOptions.libraries ?? [],
+        ),
         ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
         bundledForms: bundledForms(dialect.features),

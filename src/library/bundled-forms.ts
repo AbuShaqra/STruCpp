@@ -63,7 +63,9 @@ export function bundledFormNames(
   const ofDialect = new Set(
     archives
       .filter((a) => a.manifest.isBuiltin && a.manifest.standsFor !== undefined)
-      .flatMap((a) => a.manifest.functionBlocks.map((b) => b.name.toUpperCase())),
+      .flatMap((a) =>
+        a.manifest.functionBlocks.map((b) => b.name.toUpperCase()),
+      ),
   );
   return new Map(
     names.filter(([n, form]) => blocks.has(form) && !ofDialect.has(n)),
