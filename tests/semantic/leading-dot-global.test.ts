@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Autonomy
 
 /**
- * A leading dot naming global scope (`.x`, `.gvl_hmi_manuell.x`) stays a parse
+ * A leading dot naming global scope (`.x`, `.gvl_panel.x`) stays a parse
  * error everywhere; a global list is reached by its bare name `GVL.x`.
  */
 import { describe, it, expect } from "vitest";
@@ -30,7 +30,7 @@ END_PROGRAM`);
     expect(errors.join("\n")).toContain("Unexpected `.` after `:=`");
   });
 
-  it("refuses .gvl_hmi_manuell.x in expressions while the bare list name is accepted", () => {
+  it("refuses .gvl_panel.x in expressions while the bare list name is accepted", () => {
     const source = (expr: string, body: string): string =>
       `VAR_GLOBAL CONSTANT k : INT := 1; x : INT := 1; END_VAR
 FUNCTION F : INT
@@ -48,13 +48,13 @@ END_PROGRAM`;
       "CASE r OF EXPR: r := 1; END_CASE;",
     ]) {
       expect(
-        errorsOf(source("gvl_hmi_manuell.k", body), {
-          fileName: "gvl_hmi_manuell.st",
+        errorsOf(source("gvl_panel.k", body), {
+          fileName: "gvl_panel.st",
         }),
         body,
       ).toEqual([]);
-      const dotErrors = errorsOf(source(".gvl_hmi_manuell.k", body), {
-        fileName: "gvl_hmi_manuell.st",
+      const dotErrors = errorsOf(source(".gvl_panel.k", body), {
+        fileName: "gvl_panel.st",
       });
       expect(dotErrors.length, body).toBeGreaterThan(0);
       expect(dotErrors.join("\n"), body).not.toContain(
@@ -67,9 +67,9 @@ END_PROGRAM`;
     expect(
       errorsOf(
         `${GLOBAL}PROGRAM Main
-.gvl_hmi_manuell.x := 2;
+.gvl_panel.x := 2;
 END_PROGRAM`,
-        { fileName: "gvl_hmi_manuell.st" },
+        { fileName: "gvl_panel.st" },
       ),
     ).not.toEqual([]);
     expect(
@@ -88,10 +88,10 @@ END_PROGRAM`),
       errorsOf(
         `${GLOBAL}PROGRAM Main
 VAR r : INT; END_VAR
-r := gvl_hmi_manuell.x;
-gvl_hmi_manuell.x := 2;
+r := gvl_panel.x;
+gvl_panel.x := 2;
 END_PROGRAM`,
-        { fileName: "gvl_hmi_manuell.st" },
+        { fileName: "gvl_panel.st" },
       ),
     ).toEqual([]);
   });

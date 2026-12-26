@@ -16,7 +16,7 @@ VAR
     a : ARRAY[0..MAX_ROWS] OF INT;
 END_VAR
 VAR CONSTANT
-    MAX_ROWS : UINT := USINT_TO_UINT(Recipe.CUSTOMERS) + 1;
+    MAX_ROWS : UINT := USINT_TO_UINT(Sizes.ROW_COUNT) + 1;
 END_VAR
 a[0] := 11;
 a[101] := 22;
@@ -24,7 +24,7 @@ END_PROGRAM
 `;
 
 const GVL = `VAR_GLOBAL CONSTANT
-    CUSTOMERS : USINT := 100;
+    ROW_COUNT : USINT := 100;
 END_VAR
 `;
 
@@ -44,7 +44,7 @@ describe.skipIf(!hasGpp)(
         fileName: "Main.st",
         headerFileName: "generated.hpp",
         additionalSources: [
-          { source: GVL, fileName: "Recipe.st", globalListName: "Recipe" },
+          { source: GVL, fileName: "Sizes.st", globalListName: "Sizes" },
         ],
         features: ["named_global_lists"],
       });

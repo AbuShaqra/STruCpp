@@ -8,36 +8,36 @@ import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
 
 const GVL = `VAR_GLOBAL CONSTANT
-  MAX_NBR_OF_CUSTOMERS : USINT := 100;
-  NBR_OF_PARAMETERS_PER_CUSTOMER : USINT := 58;
+  ROW_COUNT : USINT := 20;
+  COLUMN_COUNT : USINT := 10;
 END_VAR
 `;
 
 describe("S21 item 165: array bounds from converted constants", () => {
   it("folds conversion calls over GVL-qualified constants in later VAR CONSTANT", () => {
     const r = compile(
-      `PROGRAM CSV_Recipe_read
+      `PROGRAM TableReader
 VAR
-  database : ARRAY[0..MAX_CSV_ROWS, 0..MAX_CSV_COLUMNS] OF STRING(MAX_CSV_FIELD_LENGTH);
+  cells : ARRAY[0..LAST_ROW, 0..LAST_COLUMN] OF STRING(TEXT_LENGTH);
 END_VAR
 VAR CONSTANT
-  MAX_CSV_ROWS : UINT := USINT_TO_UINT(Recipe.MAX_NBR_OF_CUSTOMERS) + 1;
-  MAX_CSV_COLUMNS : UINT := Recipe.NBR_OF_PARAMETERS_PER_CUSTOMER - 1;
-  MAX_CSV_FIELD_LENGTH : UINT := 50;
+  LAST_ROW : UINT := USINT_TO_UINT(Sizes.ROW_COUNT) + 1;
+  LAST_COLUMN : UINT := Sizes.COLUMN_COUNT - 1;
+  TEXT_LENGTH : UINT := 50;
 END_VAR
 END_PROGRAM`,
       {
-        fileName: "CSV_Recipe_read.st",
+        fileName: "TableReader.st",
         headerFileName: "generated.hpp",
         additionalSources: [
-          { source: GVL, fileName: "Recipe.st", globalListName: "Recipe" },
+          { source: GVL, fileName: "Sizes.st", globalListName: "Sizes" },
         ],
         features: ["named_global_lists"],
       },
     );
     expect(r.errors.map((e) => e.message)).toEqual([]);
     expect(r.headerCode).toContain(
-      "Array2D<IECStringVar<50>, 0, 101, 0, 57> DATABASE;",
+      "Array2D<IECStringVar<50>, 0, 21, 0, 9> CELLS;",
     );
   });
 
