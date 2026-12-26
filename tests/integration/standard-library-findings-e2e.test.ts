@@ -346,9 +346,21 @@ END_PROGRAM
     ).toBe("1 7 1 8 0 8 5 12 15 9 2 6 22 10 8 15 3 1 5 4 9 23 11 12 36 5 26 6");
   });
 
-  const VARS = "a, b, c : INT; x : BOOL; p1 : POINTER TO INT; s1 : STRING;";
-  const F =
-    "FUNCTION F : INT\nVAR_INPUT v : INT; END_VAR\nF := v;\nEND_FUNCTION";
+  const VARS =
+    "a, b, c : INT; x : BOOL; p1 : POINTER TO INT; s1 : STRING; fb : FB_G; st : ST; sa : ARRAY[0..1] OF ST;";
+  const F = `FUNCTION F : INT
+VAR_INPUT v : INT; END_VAR
+F := v;
+END_FUNCTION
+TYPE ST : STRUCT r : REFERENCE TO INT; n : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FB_G
+VAR_INPUT v : INT; END_VAR
+PROPERTY G : INT
+GET
+v := v + 10; G := v;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK`;
   const refused = (why: string): string =>
     `An assignment inside an expression is not supported here, as ${why}; write it as a statement of its own`;
   const CHANGES = refused("it may change what the statement reads before it");
@@ -358,6 +370,9 @@ END_PROGRAM
     ["c := (a := 1) + (a := 2);", CHANGES],
     ["c := F(b) + (a := b);", CHANGES],
     ["c := a + (p1^ := 3);", CHANGES],
+    ["c := a + (b := fb.G);", CHANGES],
+    ["c := st.r + (a := 3);", CHANGES],
+    ["c := fb.G + (a := 3);", CHANGES],
     ["IF x AND_THEN (a := b) = 0 THEN ; END_IF", MAYBE],
     ["c := SEL(x, (a := 1), 2);", MAYBE],
     ["FOR b := 1 TO (a := 3) DO ; END_FOR", MAYBE],
@@ -367,6 +382,12 @@ END_PROGRAM
     ["IF (a := s1) = 0 THEN ; END_IF", "Cannot assign STRING to INT"],
   ])("%s", (body, message) => {
     expect(messages(program(VARS, body, F)).errors).toEqual([message]);
+  });
+
+  it("takes what no store can change before it", () => {
+    const body =
+      "c := st.n + sa[1].n + (a := 3); c := b + (a := st.n); c := (a := fb.G) + b;";
+    expect(messages(program(VARS, body, F)).errors).toEqual([]);
   });
 
   it("needs the feature assignment_expressions", () => {

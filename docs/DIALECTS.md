@@ -1344,7 +1344,7 @@ the target's, in the target's type. In IEC 61131-3 an assignment is a statement 
 The store runs before the statement it stands in. Where that would change what the program does, it is refused with
 `An assignment inside an expression is not supported here, as ...; write it as a statement of its own`: to the right of `AND_THEN` or
 `OR_ELSE`, in a selected input of `SEL` or `MUX`, in a call with `EN`, in the end or step of a `FOR`, in an `UNTIL` whose loop has a
-`CONTINUE`; and after a part of the same expression that calls something, reads the target, or reads or writes through a global, a
+`CONTINUE`; and after a part of the same expression that calls something, reads the target or a `PROPERTY`, or reads or writes through a global, a
 pointer or a reference. TwinCAT takes these too. Without the parentheses (`IF a := b THEN`) it is a syntax error here, and a `TEST` of a
 test file does not take the form.
 

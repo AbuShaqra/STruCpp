@@ -8272,6 +8272,8 @@ export class TypeChecker {
       return;
     }
     for (const [arg, param] of this.argumentBinding(expr, scope) ?? []) {
+      // `q => x` stores into x: the plain error has the right direction
+      if (arg.isOutput) continue;
       const at = arg.value.sourceSpan;
       for (const e of refused) {
         if (

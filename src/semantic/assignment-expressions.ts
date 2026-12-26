@@ -22,6 +22,8 @@ import type {
   LiteralExpression,
   Statement,
   StructInitializerExpression,
+  TypeDefinition,
+  TypeReference,
   VarBlock,
   VariableExpression,
   WhileStatement,
@@ -61,22 +63,36 @@ const nothing = (): Before => ({
   other: false,
 });
 
-/** The variables of `blocks` that nothing else can refer to but a pointer. */
-function plainVariables(blocks: readonly VarBlock[]): Set<string> {
-  const names = new Set<string>();
+/** The type of a variable or member, as far as the sources declare it. */
+type Declared = Pick<
+  TypeReference,
+  "name" | "arrayDimensions" | "elementTypeName"
+>;
+
+/** Whether a variable of `type` refers to another. */
+const refers = (type: TypeReference): boolean =>
+  type.isReference || (type.referenceKind ?? "none") === "reference_to";
+
+/** The variables of `blocks` that nothing else can refer to but a pointer, with their types. */
+function plainVariables(
+  blocks: readonly VarBlock[],
+  types: ReadonlyMap<string, TypeDefinition>,
+): Map<string, Declared> {
+  const names = new Map<string, Declared>();
   for (const block of blocks) {
     if (block.blockType === "VAR_IN_OUT" || block.blockType === "VAR_EXTERNAL")
       continue;
     for (const decl of block.declarations) {
       const { type } = decl;
+      const alias = types.get(type.name.toUpperCase());
       if (
         decl.address !== undefined ||
-        type.isReference ||
-        (type.referenceKind ?? "none") === "reference_to"
+        refers(type) ||
+        (alias?.kind === "TypeReference" && refers(alias))
       ) {
         continue;
       }
-      for (const name of decl.names) names.add(name.toUpperCase());
+      for (const name of decl.names) names.set(name.toUpperCase(), type);
     }
   }
   return names;
@@ -115,7 +131,7 @@ function storeOfNot(call: FunctionCallExpression): void {
     call.arguments.length !== 1 ||
     name === undefined ||
     arg.isOutput ||
-    ["IN", "IN1", "EN"].includes(name.toUpperCase())
+    ["IN", "EN"].includes(name.toUpperCase())
   ) {
     return;
   }
@@ -137,16 +153,68 @@ function hasPointer(e: VariableExpression): boolean {
   );
 }
 
-/** Whether `e` is a variable, or a member or element of one, that nothing else names. */
-function isPlain(e: VariableExpression, plain: ReadonlySet<string>): boolean {
-  return plain.has(e.name.toUpperCase()) && !hasPointer(e);
+/** The variables of a body, and the types its sources declare. */
+interface Names {
+  plain: ReadonlyMap<string, Declared>;
+  types: ReadonlyMap<string, TypeDefinition>;
+  /** The body is a FUNCTION_BLOCK's: a bare name may be a PROPERTY. */
+  ofBlock: boolean;
+}
+
+/**
+ * Whether `e` is a variable, or an element or a STRUCT's field in one, that
+ * nothing else names: not a PROPERTY, nor a field that is a REFERENCE TO.
+ */
+function isPlain(e: VariableExpression, { plain, types }: Names): boolean {
+  let type = plain.get(e.name.toUpperCase());
+  if (type === undefined || hasPointer(e)) return false;
+  for (const step of e.accessChain ?? []) {
+    const def: TypeDefinition | undefined =
+      type === undefined ? undefined : types.get(type.name.toUpperCase());
+    if (step.kind === "subscript") {
+      type =
+        type?.elementTypeName !== undefined
+          ? { name: type.elementTypeName }
+          : def?.kind === "ArrayDefinition"
+            ? def.elementType
+            : undefined;
+      continue;
+    }
+    if (step.kind !== "field" || def?.kind !== "StructDefinition") return false;
+    const name = step.name.toUpperCase();
+    const field = def.fields.find((d) =>
+      d.names.some((n) => n.toUpperCase() === name),
+    );
+    if (field === undefined || refers(field.type)) return false;
+    const alias = types.get(field.type.name.toUpperCase());
+    if (alias?.kind === "TypeReference" && refers(alias)) return false;
+    type = field.type;
+  }
+  return true;
+}
+
+/** Whether `value` calls something, or may read a PROPERTY. */
+function mayRunCode(value: Expression, names: Names): boolean {
+  let found = holdsCall(value);
+  walkAST(value, (node) => {
+    if (node.kind === "VariableExpression") {
+      const e = node as VariableExpression;
+      const steps = e.accessChain ?? [];
+      found ||=
+        !isPlain(e, names) &&
+        (steps.some((s) => s.kind === "field") ||
+          (names.ofBlock && !names.plain.has(e.name.toUpperCase())));
+    }
+    return !found;
+  });
+  return found;
 }
 
 class Lowering {
   readonly errors: CompileError[] = [];
   private stores: Statement[] = [];
 
-  constructor(private readonly plain: ReadonlySet<string>) {}
+  constructor(private readonly names: Names) {}
 
   /** The statements of `list`, with each assignment of an expression before its own. */
   list(list: Statement[]): void {
@@ -321,7 +389,7 @@ class Lowering {
       case "VariableExpression": {
         for (const child of getChildren(node)) this.visit(child, before, maybe);
         const variable = node as VariableExpression;
-        if (isPlain(variable, this.plain)) {
+        if (isPlain(variable, this.names)) {
           before.locals.add(variable.name.toUpperCase());
         } else {
           before.other = true;
@@ -347,7 +415,7 @@ class Lowering {
     if (target.kind === "VariableExpression") {
       for (const child of getChildren(target)) this.visit(child, before, maybe);
     }
-    const calls = holdsCall(value);
+    const calls = mayRunCode(value, this.names);
     const reads = before.locals.size > 0 || before.other;
     let refused: string | undefined;
     if (target.kind !== "VariableExpression") {
@@ -359,7 +427,7 @@ class Lowering {
     } else if (
       before.call ||
       before.other ||
-      (reads && (calls || !isPlain(target, this.plain))) ||
+      (reads && (calls || !isPlain(target, this.names))) ||
       before.locals.has(target.name.toUpperCase())
     ) {
       refused = "it may change what the statement reads before it";
@@ -377,7 +445,7 @@ class Lowering {
       this.stores.push(statement);
     }
     if (target.kind === "VariableExpression") {
-      if (isPlain(target, this.plain)) {
+      if (isPlain(target, this.names)) {
         before.locals.add(target.name.toUpperCase());
       } else {
         before.other = true;
@@ -428,7 +496,11 @@ export function lowerAssignmentExpressions(
   unit: CompilationUnit,
 ): CompileError[] {
   const errors: CompileError[] = [];
+  const types = new Map(
+    unit.types.map((t) => [t.name.toUpperCase(), t.definition] as const),
+  );
   const run = (
+    ofBlock: boolean,
     body: Statement[] | undefined,
     ...blocks: (readonly VarBlock[] | undefined)[]
   ): void => {
@@ -447,31 +519,36 @@ export function lowerAssignmentExpressions(
     }
     if (!found) return;
     // The last blocks are the nearest: a name they declare hides the others'
-    const plain = new Set<string>();
+    const plain = new Map<string, Declared>();
     for (const declared of blocks) {
       for (const block of declared ?? []) {
         for (const decl of block.declarations) {
           for (const name of decl.names) plain.delete(name.toUpperCase());
         }
       }
-      for (const name of plainVariables(declared ?? [])) plain.add(name);
+      for (const [name, type] of plainVariables(declared ?? [], types)) {
+        plain.set(name, type);
+      }
     }
-    const lowering = new Lowering(plain);
+    const lowering = new Lowering({ plain, types, ofBlock });
     lowering.list(body);
     errors.push(...lowering.errors);
   };
-  for (const f of unit.functions) run(f.body, f.varBlocks);
+  for (const f of unit.functions) run(false, f.body, f.varBlocks);
   for (const owner of [...unit.programs, ...unit.functionBlocks]) {
-    run(owner.body, owner.varBlocks);
-    for (const m of owner.methods) run(m.body, owner.varBlocks, m.varBlocks);
-    for (const a of owner.actions) run(a.body, owner.varBlocks);
+    const block = owner.kind === "FunctionBlockDeclaration";
+    run(block, owner.body, owner.varBlocks);
+    for (const m of owner.methods) {
+      run(block, m.body, owner.varBlocks, m.varBlocks);
+    }
+    for (const a of owner.actions) run(block, a.body, owner.varBlocks);
     if (owner.kind === "FunctionBlockDeclaration") {
       for (const p of owner.properties) {
-        run(p.getter, owner.varBlocks, p.getterVarBlocks);
-        run(p.setter, owner.varBlocks, p.setterVarBlocks);
+        run(block, p.getter, owner.varBlocks, p.getterVarBlocks);
+        run(block, p.setter, owner.varBlocks, p.setterVarBlocks);
       }
     }
   }
-  for (const action of unit.actions) run(action.body);
+  for (const action of unit.actions) run(true, action.body);
   return errors;
 }

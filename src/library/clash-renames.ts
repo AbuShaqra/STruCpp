@@ -986,10 +986,8 @@ export function respellClashRenames(
     if (archive === undefined) continue;
     for (const upper of names) {
       shown.set(clashRenamedName(upper, lib), () => {
-        // The runtime's is known by the vendor's library
-        const vendor = isRuntimeLibrary(archive)
-          ? archive.manifest.standsFor?.[0]
-          : undefined;
+        // A dialect's library is known by the vendor's name of it
+        const vendor = archive.manifest.standsFor?.[0];
         return `${vendor ?? libraryStNamespace(archive)}.${declaredSpelling(archive, upper)}`;
       });
     }
