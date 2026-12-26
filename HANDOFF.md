@@ -36,6 +36,7 @@ This file is the summary; that file is the detail.
   `TWINCAT_WITHOUT_LIBRARIES` (`tests/support/twincat-profile.ts`). Tests: `tests/integration/twincat3-standard-e2e.test.ts`.
   **TC Toolkit must ship `libs/dialects/` beside its other archives before it pins this**, else every TwinCAT project fails with "not found".
   The standard functions (`ABS`, `MAX`, conversions, and `LEN`, ... for the other dialects) stay built in: a declaration cannot say their generic types. Next: phase 3, roles.
+  `docs/DIALECT_FEATURES.md` is a matrix of `iec-3`, no dialect and each profile in `dialects/`: `npm run docs:dialect` generates it, the check compares it.
   `CTU` and `CTUD` count past `PV` to the end of their type since 2026-12-26 (user's decision; TwinCAT and IEC Table 45; upstream stopped at `PV` on
   purpose, `602b5dde`: keep ours when merging upstream). A prototype showed that a
   library FUNCTION `MEMCPY` with an `{external}` body already replaces the built-in, but the special memory checks do not run for it.

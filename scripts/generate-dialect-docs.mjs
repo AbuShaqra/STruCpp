@@ -3,10 +3,16 @@
 /**
  * Generate or check the Features table in docs/DIALECTS.md and the full
  * feature registry in docs/DIALECT_FEATURES.md from the built feature registry
- * (dist/dialect/features.js and profiles.js).
+ * (dist/dialect/features.js and profiles.js) and the profiles in dialects/.
  * Run npm run build first. Pass --check to fail instead of writing.
  */
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -32,6 +38,27 @@ const { FEATURES, KNOWN_FEATURES } = await import(
   pathToFileURL(featuresPath).href
 );
 const { DEFAULT_FEATURES } = await import(pathToFileURL(profilesPath).href);
+const { resolveDialect } = await import(
+  pathToFileURL(join(root, "dist/dialect/resolve.js")).href
+);
+
+/** One column of the matrix: the strict profile, no selection, then each profile of dialects/. */
+const dialects = [
+  { title: "`iec-3`", ...resolveDialect({ dialect: "iec-3" }) },
+  { title: "No dialect", ...resolveDialect({}) },
+  ...readdirSync(join(root, "dialects"))
+    .filter((file) => file.endsWith(".json"))
+    .sort()
+    .map((file) => {
+      const path = join(root, "dialects", file);
+      const { id } = JSON.parse(readFileSync(path, "utf8"));
+      const resolved = resolveDialect(
+        { dialect: id, dialectFiles: [path] },
+        (p) => readFileSync(p, "utf8"),
+      );
+      return { title: `\`${id}\``, ...resolved };
+    }),
+];
 
 const rows = KNOWN_FEATURES.map((id) => {
   const feature = FEATURES[id];
@@ -68,27 +95,44 @@ const registryRows = KNOWN_FEATURES.map((id) => {
     "](DIALECTS.md#",
   );
   const constructs = feature.constructs.map((c) => `\`${c}\``).join(", ");
-  return [`\`${id}\``, DEFAULT_FEATURES.has(id) ? "yes" : "no", enables, constructs];
+  const on = dialects.map((d) => (d.features.has(id) ? "yes" : "no"));
+  return [`\`${id}\``, ...on, enables, constructs];
 });
-const regWidths = [0, 1, 2, 3].map((col) =>
-  Math.max(
-    ["Feature", "Default set", "Enables", "Constructs"][col].length,
-    ...registryRows.map((r) => r[col].length),
-  ),
+/** A Markdown table with its columns padded. */
+const tableOf = (header, rows) => {
+  const widths = header.map((title, col) =>
+    Math.max(title.length, ...rows.map((r) => r[col].length)),
+  );
+  const row = (cells) =>
+    `| ${cells.map((cell, i) => cell.padEnd(widths[i])).join(" | ")} |`;
+  return [
+    row(header),
+    `| ${widths.map((w) => "-".repeat(w)).join(" | ")} |`,
+    ...rows.map(row),
+  ].join("\n");
+};
+const titles = dialects.map((d) => d.title);
+const overview = tableOf(
+  ["", ...titles],
+  [
+    [
+      `Features on, of ${KNOWN_FEATURES.length}`,
+      ...dialects.map((d) => String(d.features.size)),
+    ],
+    [
+      "Libraries it loads",
+      ...dialects.map(
+        (d) => d.libraries.map((name) => `\`${name}\``).join(", ") || "none",
+      ),
+    ],
+  ],
 );
-const regLine = (cells) =>
-  `| ${cells.map((cell, i) => cell.padEnd(regWidths[i])).join(" | ")} |`;
-const regTable = [
-  regLine(["Feature", "Default set", "Enables", "Constructs"]),
-  `| ${regWidths.map((w) => "-".repeat(w)).join(" | ")} |`,
-  ...registryRows.map(regLine),
-].join("\n");
 const registrySection =
-  `Generated from \`FEATURES\` in \`src/dialect/features.ts\` ` +
-  `(${KNOWN_FEATURES.length} features; ${DEFAULT_FEATURES.size} in the default set). ` +
-  "`Default set` is `yes` when `DEFAULT_PROFILE` in `src/dialect/profiles.ts` includes the id. " +
-  "Run `npm run docs:dialect` after changing the registry.\n\n" +
-  `${regTable}\n`;
+  "Generated from `FEATURES` in `src/dialect/features.ts`, `DEFAULT_PROFILE` in " +
+  "`src/dialect/profiles.ts` and the profiles in `dialects/`. " +
+  "Run `npm run docs:dialect` after changing one of them.\n\n" +
+  `${overview}\n\n` +
+  `${tableOf(["Feature", ...titles, "Enables", "Constructs"], registryRows)}\n`;
 
 const registryPath = join(root, "docs/DIALECT_FEATURES.md");
 const registryDoc = readFileSync(registryPath, "utf8");
