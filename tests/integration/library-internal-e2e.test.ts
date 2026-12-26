@@ -1725,6 +1725,84 @@ int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.C.get(); }`,
     120000,
   );
 
+  it.each(
+    (
+      [
+        [
+          "a VAR of the block",
+          "FUNCTION_BLOCK FB_L VAR w : INT := 3; END_VAR END_FUNCTION_BLOCK VAR_GLOBAL ld : FB_L; END_VAR",
+          "LD.w",
+          "40",
+        ],
+        [
+          "a PRIVATE METHOD of the block",
+          "FUNCTION_BLOCK FB_L METHOD PRIVATE M : INT M := 70; END_METHOD END_FUNCTION_BLOCK VAR_GLOBAL ld : FB_L; END_VAR",
+          "LD.M()",
+          "9",
+        ],
+        [
+          "no member of an interface",
+          "INTERFACE I_L METHOD Z : INT END_METHOD END_INTERFACE VAR_GLOBAL ld : I_L; END_VAR",
+          "LD.M() + LD.w",
+          "49",
+        ],
+        [
+          "no element of an array",
+          "TYPE T_A : ARRAY[0..1] OF INT; END_TYPE VAR_GLOBAL ld : T_A; END_VAR",
+          "LD.w + ld[1]",
+          "40",
+        ],
+        [
+          "no member of a pointer",
+          "VAR_GLOBAL n : INT := 7; ld : POINTER TO INT := ADR(n); END_VAR",
+          "LD.w + ld^",
+          "47",
+        ],
+      ] as const
+    ).flatMap(([what, lb, value, expected]) =>
+      (
+        [
+          ["", "LB LD LC"],
+          ["LB", "LD LC"],
+        ] as const
+      ).map(([loaded, group]) => ({
+        what,
+        lb,
+        value,
+        expected,
+        loaded,
+        group,
+      })),
+    ),
+  )(
+    "takes LD's name where the global ld has $what: loaded '$loaded', group '$group'",
+    ({ lb, value, expected, loaded, group }) => {
+      const sources = {
+        LB: lb,
+        LD: "VAR_GLOBAL w : INT := 40; END_VAR FUNCTION M : INT M := 9; END_FUNCTION",
+        LC: `FUNCTION F_LC : INT F_LC := ${value}; END_FUNCTION`,
+      };
+      expect(valueIn(sources, loaded, group, "F_LC()") ?? expected).toBe(
+        expected,
+      );
+    },
+    120000,
+  );
+
+  it.each(["LB LE LD LC", "LC LD LE LB"])(
+    "takes LD's names beside two libraries' globals ld in group '%s'",
+    (group) => {
+      const sources = {
+        LB: `${PAIR}VAR_GLOBAL ld : ST_P; END_VAR`,
+        LE: "TYPE ST_P : STRUCT e : INT := 80; END_STRUCT END_TYPE VAR_GLOBAL ld : ST_P; END_VAR",
+        LD: "VAR_GLOBAL x : INT := 30; END_VAR FUNCTION F_LD : INT F_LD := 9; END_FUNCTION",
+        LC: "FUNCTION F_LC : INT F_LC := LD.x + LD.F_LD(); END_FUNCTION",
+      };
+      expect(valueIn(sources, "", group, "F_LC()") ?? "39").toBe("39");
+    },
+    120000,
+  );
+
   it("reaches a library's list past a program's list of the library's name", () => {
     const lib = compileStlib(
       [
