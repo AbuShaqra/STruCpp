@@ -84,7 +84,11 @@ export class UseCollector {
     /** Given each plain name `X` read as a value that nothing nearer declares. */
     private readonly plainValue?: (v: VariableExpression) => void,
     /** Given each node whose path starts at a name nothing nearer declares. */
-    private readonly pathHead?: (node: PathNode, head: string) => void,
+    private readonly pathHead?: (
+      node: PathNode,
+      head: string,
+      locals: ReadonlySet<string>,
+    ) => void,
   ) {}
 
   private atHead(
@@ -100,7 +104,7 @@ export class UseCollector {
       !this.declared.all.has(upper) &&
       (written.globalDot !== undefined || !locals.has(upper))
     ) {
-      this.pathHead?.(node, head);
+      this.pathHead?.(node, head, locals);
     }
   }
 

@@ -66,6 +66,21 @@ describe("MEMCPY's parameters", () => {
     });
   }
 
+  it("warns about a count outside UDINT", () => {
+    const r = compile(program("MEMCPY(ADR(w2), ADR(w1), -1);"), {});
+    expect(r.warnings.map((e) => e.message).join()).toContain("outside UDINT");
+  });
+
+  it("checks the names in a global's initial value", () => {
+    const r = compile(
+      "VAR_GLOBAL a, b : WORD; n : UDINT := MEMCPY(foo := ADR(b), srcAddr := ADR(a), n := 2); END_VAR",
+      {},
+    );
+    expect(r.errors.map((e) => e.message).join()).toContain(
+      "has no parameter named 'foo'",
+    );
+  });
+
   it("is no built-in under iec-3", () => {
     const r = compile(program(BODY), { dialect: "iec-3" });
     expect(r.errors.map((e) => e.message).join("\n")).toContain("MEMCPY");
@@ -92,7 +107,13 @@ describe.skipIf(!hasGpp)("MEMCPY's parameters — g++ e2e", () => {
   afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
   it("copies and gives the number of bytes", () => {
-    const r = compile(program(BODY), {
+    const globals = `VAR_GLOBAL
+  ga : WORD := 5; gb : WORD := 1;
+  gn : UDINT := MEMCPY(n := 2, srcAddr := ADR(ga), destAddr := ADR(gb));
+END_VAR
+`;
+    const body = `${BODY}\nw1 := gb; n3 := gn;`;
+    const r = compile(globals + program(body), {
       ...TWINCAT_PROFILE,
       headerFileName: "generated.hpp",
     });
@@ -106,11 +127,11 @@ describe.skipIf(!hasGpp)("MEMCPY's parameters — g++ e2e", () => {
 #include <iostream>
 int main() {
   strucpp::Program_MAIN p; p.run();
-  std::cout << p.TEXT.get().c_str() << " " << p.W2.get();
+  std::cout << p.TEXT.get().c_str() << " " << p.W2.get() << " " << p.W1.get();
   for (auto* n : {&p.N1, &p.N2, &p.N3, &p.N4}) std::cout << " " << n->get();
 }`,
       testName: "memcpy",
     });
-    expect(out.trim()).toBe("abcd 7 2 0 0 2");
+    expect(out.trim()).toBe("abcd 7 5 2 0 2 2");
   });
 });

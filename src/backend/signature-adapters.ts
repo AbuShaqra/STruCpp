@@ -50,6 +50,10 @@ export type AdaptedMember =
 export interface SignatureAdapter {
   /** The interface in the block's base clause. */
   base: string;
+  /** More of them, whose members it overrides too. */
+  others?: string[];
+  /** It derives from the block's base as well, which overrides the same members. */
+  onBlock?: true;
   members: Array<{ owner: InterfaceDeclaration; member: AdaptedMember }>;
 }
 
@@ -183,9 +187,49 @@ export function planSignatures(
       }
       if (members.length > 0) own.push({ base, members });
     }
-    if (own.length > 0) adapters.set(fb.name.toUpperCase(), own);
+    if (own.length > 0) {
+      adapters.set(
+        fb.name.toUpperCase(),
+        withOneOverrider(own, reach(chain.slice(1).flatMap(implementedBy))),
+      );
+    }
   }
   return { tagged, adapters };
+}
+
+const implementedBy = (c: BlockAncestor): readonly string[] =>
+  c.implements ?? [];
+
+/**
+ * `adapters` in one class where an interface declares a member again: C++
+ * wants one class to override both, after `inherited`'s of the block's base.
+ */
+function withOneOverrider(
+  adapters: SignatureAdapter[],
+  inherited: readonly InterfaceDeclaration[],
+): SignatureAdapter[] {
+  const keyOf = ({ kind, wanted }: AdaptedMember): string =>
+    `${kind} ${wanted.name.toUpperCase()}`;
+  const names = adapters.map(
+    (a) => new Set(a.members.map(({ member }) => keyOf(member))),
+  );
+  const all = new Set(names.flatMap((n) => [...n]));
+  const onBlock = inherited.some(
+    (i) =>
+      i.methods.some((m) => all.has(`method ${m.name.toUpperCase()}`)) ||
+      i.properties.some((p) => all.has(`property ${p.name.toUpperCase()}`)),
+  );
+  const repeated = names.reduce((n, own) => n + own.size, 0) > all.size;
+  const [first, ...rest] = adapters;
+  if (first === undefined || (!onBlock && !repeated)) return adapters;
+  return [
+    {
+      base: first.base,
+      others: rest.map((a) => a.base),
+      members: adapters.flatMap((a) => a.members),
+      ...(onBlock ? { onBlock: true as const } : {}),
+    },
+  ];
 }
 
 /** The class between a block and the interface `base` of its base clause. */

@@ -95,6 +95,7 @@ src/
     array-bounds.ts          Constant array/string bound resolution
     library-namespaces.ts    NS.F() qualified library name lowering
     ambiguous-library-names.ts
+    ambiguous-global-members.ts  g.x where several libraries have a global g
     iec3-rules.ts            IEC 61131-3 Ed. 3 profile rules
     union.ts                 UNION analysis helpers
     pointer-flow.ts          Shared pointer/reference dataflow

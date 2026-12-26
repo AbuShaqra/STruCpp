@@ -5854,19 +5854,7 @@ export class CodeGenerator {
     this.memberScope = fb.name;
 
     // Build inheritance clause
-    const bases: string[] = [];
-    if (fb.extends) {
-      bases.push(`public ${fb.extends}`);
-    }
-    if (fb.implements) {
-      for (const iface of this.ownInterfaces(fb)) {
-        bases.push(
-          this.hasAdapter(fb, iface)
-            ? `public ${adapterName(fb.name, iface)}`
-            : this.interfaceBaseSpec(iface),
-        );
-      }
-    }
+    const bases = this.classBases(fb).map(({ spec }) => spec);
     const inheritance = bases.length > 0 ? ` : ${bases.join(", ")}` : "";
     const finalSpec = fb.isFinal ? " final" : "";
 
@@ -6123,13 +6111,25 @@ export class CodeGenerator {
     );
   }
 
-  /** Whether `fb` derives from the interface `base` through an adapter class. */
-  private hasAdapter(
+  /** The C++ base classes of `fb`, and how its base clause names them. */
+  private classBases(
     fb: CompilationUnit["functionBlocks"][number],
-    base: string,
-  ): boolean {
-    const own = this.signaturePlan().adapters.get(fb.name.toUpperCase());
-    return own?.some((a) => a.base === base) === true;
+  ): Array<{ name: string; spec: string }> {
+    const adapters =
+      this.signaturePlan().adapters.get(fb.name.toUpperCase()) ?? [];
+    const bases: Array<{ name: string; spec: string }> = [];
+    const add = (name: string): void => {
+      bases.push({ name, spec: `public ${name}` });
+    };
+    if (fb.extends !== undefined && !adapters.some((a) => a.onBlock)) {
+      add(fb.extends);
+    }
+    for (const i of this.ownInterfaces(fb)) {
+      if (adapters.some((a) => a.others?.includes(i))) continue;
+      if (adapters.some((a) => a.base === i)) add(adapterName(fb.name, i));
+      else bases.push({ name: i, spec: this.interfaceBaseSpec(i) });
+    }
+    return bases;
   }
 
   /** The parameter that tells the result type of a member apart, or "". */
@@ -6160,7 +6160,12 @@ export class CodeGenerator {
     for (const adapter of adapters) {
       const name = adapterName(fb.name, adapter.base);
       const lines: string[] = [];
+      const heads = new Set<string>();
       const add = (head: string, tail: string, body: string): void => {
+        // One override serves each interface that declares the member again
+        const signature = head.toUpperCase();
+        if (heads.has(signature)) return;
+        heads.add(signature);
         lines.push(
           declared
             ? `    ${head}${tail} override;`
@@ -6182,18 +6187,27 @@ export class CodeGenerator {
           const { wanted, provided } = member;
           const type = this.mapTypeRefToCpp(wanted.type);
           const own = this.mapTypeRefToCpp(provided.type);
+          const { from } = member;
+          // Of one C++ type the base's is overridden here: a virtual call comes back
+          const direct =
+            adapter.onBlock === true &&
+            from.name.toUpperCase() !== fb.name.toUpperCase() &&
+            provided.isAbstract !== true
+              ? `std::is_same<${type}, ${own}>::value`
+              : undefined;
           if (wanted.getter) {
+            const get = `static_cast<const ${fb.name}&>(*this).get_${provided.name}()`;
             add(
               `${type} get_${wanted.name}(${this.ownTypeParam("P", wanted.name, type, false)})`,
               " const",
-              `return static_cast<${type}>(static_cast<const ${fb.name}&>(*this).get_${provided.name}());`,
+              `return static_cast<${type}>(${direct === undefined ? get : `${direct} ? ${from.cppName}::get_${provided.name}() : ${get}`});`,
             );
           }
           if (wanted.setter) {
             add(
               `void set_${wanted.name}(${type} ${wanted.name})`,
               "",
-              `static_cast<${fb.name}&>(*this).set_${provided.name}(static_cast<${own}>(${wanted.name}));`,
+              `${direct === undefined ? "" : `if (${direct}) ${from.cppName}::set_${provided.name}(static_cast<${own}>(${wanted.name})); else `}static_cast<${fb.name}&>(*this).set_${provided.name}(static_cast<${own}>(${wanted.name}));`,
             );
           }
           continue;
@@ -6216,9 +6230,13 @@ export class CodeGenerator {
       }
       this.hiddenTypeNames = saved;
       if (declared) {
-        this.emitHeader(
-          `struct ${name} : ${this.interfaceBaseSpec(adapter.base)} {`,
+        const bases = [adapter.base, ...(adapter.others ?? [])].map((b) =>
+          this.interfaceBaseSpec(b),
         );
+        if (adapter.onBlock === true && fb.extends !== undefined) {
+          bases.unshift(`public ${fb.extends}`);
+        }
+        this.emitHeader(`struct ${name} : ${bases.join(", ")} {`);
         for (const line of lines) this.emitHeader(line);
         this.emitHeader("};");
       } else {
@@ -6355,7 +6373,8 @@ export class CodeGenerator {
         (a) => a.members.map((m) => m.member.wanted),
       ),
     );
-    for (const ifaceName of reach([...(fb.implements ?? []), ...inherited])) {
+    const named = reach([...(fb.implements ?? []), ...inherited]);
+    for (const ifaceName of named) {
       const iface = declarationNamed(ast.interfaces, ifaceName);
       if (!iface) continue;
       // Its class declares those of several bases once more
@@ -6398,7 +6417,14 @@ export class CodeGenerator {
         }
         if (inherited.has(ifaceName)) continue;
         if (done.has(key) || adapted.has(m)) continue;
-        if (declarationNamed(fb.methods, key) !== undefined) continue;
+        const own = declarationNamed(fb.methods, key);
+        if (own !== undefined) {
+          const target = this.methodCppName(fb.name, own.name);
+          if (target === this.methodCppName(owner, m.name)) continue;
+          done.add(key);
+          lines.push(this.forwardingMethod(m, owner, `this->${target}`));
+          continue;
+        }
         for (const a of ancestors) {
           const base = a.methods.find(
             (x) => x.name.toUpperCase() === key && x.fromAction !== true,
@@ -6406,6 +6432,10 @@ export class CodeGenerator {
           if (!base) continue;
           done.add(key);
           const target = this.methodCppName(a.name, base.name);
+          // The interface's class of that name would make it ambiguous
+          if (named.has(target.toUpperCase())) {
+            lines.push(`    using ${a.cppName}::${target};`);
+          }
           lines.push(
             this.forwardingMethod(
               m,
@@ -7066,12 +7096,7 @@ export class CodeGenerator {
     ) {
       members.push("__mocked_", "__mock_state_");
     }
-    const bases = [
-      ...(fb.extends !== undefined ? [fb.extends] : []),
-      ...this.ownInterfaces(fb).map((i) =>
-        this.hasAdapter(fb, i) ? adapterName(fb.name, i) : i,
-      ),
-    ];
+    const bases = this.classBases(fb).map(({ name }) => name);
     const rebinds = refs.map(
       (member) =>
         `    strucpp::rebind_own_member(${member}, __o.${member}, this, &__o);`,

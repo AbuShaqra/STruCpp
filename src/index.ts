@@ -24,6 +24,7 @@ import {
   AnalysisResult,
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
+import { chooseGlobalsByMember } from "./semantic/ambiguous-global-members.js";
 import {
   ambiguousBareNameWarnings,
   siblingBareNameWarnings,
@@ -3469,9 +3470,22 @@ function runPipeline(
       );
       // A bare name a loaded archive or a standard function has is not a sibling's
       const archives = mergedOptions.libraries ?? [];
+      const outside = outsideOfGroup(
+        // A library's FUNCTION hides a standard one of its name
+        archives.filter((a) => a.manifest.name !== STD_FUNCTIONS_LIBRARY),
+        0,
+      );
+      const called = new Set(
+        archives
+          .filter((a) => a.manifest.name !== STD_FUNCTIONS_LIBRARY)
+          .flatMap(({ manifest: m }) => [...m.functions, ...(m.globals ?? [])])
+          .map((d) => d.name.toUpperCase()),
+      );
       namedElsewhere = (upper, kind): boolean =>
-        outsideOfGroup(archives, 0).resolve("", upper) !== undefined ||
-        (kind === "function" && isStandardFunctionName(upper));
+        kind === "call"
+          ? called.has(upper)
+          : outside.resolve("", upper) !== undefined ||
+            (kind === "function" && isStandardFunctionName(upper));
       const hidden = hasFeature(dialect.features, FEATURES.library_namespaces)
         ? declarationsHiddenByVariables(ast, archives, {
             siblings: buildSiblingLibraryNamespaces(ast, groupMetadata),
@@ -3582,6 +3596,16 @@ function runPipeline(
         ? undefined
         : buildSiblingLibraryNamespaces(ast, groupMetadata);
     if (groupMetadata === undefined) hideInternalNames();
+    if (hasFeature(dialect.features, FEATURES.library_namespaces)) {
+      warnings.push(
+        ...chooseGlobalsByMember(
+          ast,
+          mergedOptions.libraries ?? [],
+          mergedOptions.testFiles ?? [],
+          groupLibraries,
+        ),
+      );
+    }
     // A bare name two libraries declare is the first's: warned, before the
     // lowerings make `NS.X` bare and hoist an array of arrays' element out of
     // its POU (each use is seen in its own POU, with its locals)
@@ -3604,9 +3628,6 @@ function runPipeline(
       siblingNamespacesForWarnings !== undefined
     ) {
       const plan = groupSharedPlan;
-      const functionNames = new Set(
-        ast.functions.map((f) => f.name.toUpperCase()),
-      );
       warnings.push(
         ...siblingBareNameWarnings(
           ast,
@@ -3617,11 +3638,7 @@ function runPipeline(
               ?.mergedInto ?? library,
           mergedOptions.libraries ?? [],
           locateSuperArgument,
-          (upper) =>
-            namedElsewhere(
-              upper,
-              functionNames.has(upper) ? "function" : "other",
-            ),
+          (upper) => namedElsewhere(upper, "other"),
         ),
       );
     }

@@ -8,7 +8,10 @@
  * only its signature: a call that fits the standard function keeps it, unless
  * it is qualified by the library's namespace (`NS.ROUND(...)`).
  */
-import type { FunctionCallExpression } from "../frontend/ast.js";
+import type {
+  FunctionCallExpression,
+  FunctionDeclaration,
+} from "../frontend/ast.js";
 import { stripEnEno } from "../ast-utils.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import type { FunctionSymbol, SymbolTables } from "./symbol-table.js";
@@ -40,6 +43,28 @@ function argumentShape(expr: FunctionCallExpression): {
     .filter((a) => a.name !== undefined)
     .map((a) => a.name!.toUpperCase());
   return { positional: args.length - names.length, names };
+}
+
+/** Whether the arguments of `expr` bind to the parameters `fn` declares, by number and name. */
+export function fitsDeclaredFunction(
+  expr: FunctionCallExpression,
+  fn: FunctionDeclaration,
+): boolean {
+  const names: string[] = [];
+  let required = 0;
+  for (const block of fn.varBlocks) {
+    const isInput = block.blockType === "VAR_INPUT";
+    const isInOut = block.blockType === "VAR_IN_OUT";
+    if (!isInput && !isInOut && block.blockType !== "VAR_OUTPUT") continue;
+    for (const decl of block.declarations) {
+      names.push(...decl.names);
+      if (isInOut || (isInput && decl.initialValue === undefined)) {
+        required += decl.names.length;
+      }
+    }
+  }
+  const shape = argumentShape(expr);
+  return fits(names, required, shape.positional, shape.names);
 }
 
 /** Whether the arguments of `expr` bind to the standard function `desc`. */

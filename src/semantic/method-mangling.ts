@@ -27,6 +27,9 @@
  * named like a user type its class uses (see member-mangling.ts,
  * `memberNameCollisions`), is renamed the same way, with its slot.
  *
+ * A METHOD written as the C++ name of an inherited METHOD (`FB_X_`) is renamed
+ * further, since it would override that one.
+ *
  * Only the C++ name changes: diagnostics, debugger paths, fault messages and
  * manifests keep the name as written.
  */
@@ -104,6 +107,7 @@ export class MethodRenaming {
   private readonly renamedRoots = new Map<string, Map<string, MethodOwner>>();
   /** Per library compiled ("" for a program), upper-cased METHOD name → the underscores its renamed C++ name appends. */
   private readonly suffixes = new Map<string, Map<string, string>>();
+  private readonly takenBy = new Map<string, ReadonlySet<string>>();
   private readonly local = new Map<string, MethodOwner>();
   private readonly ancestorCache = new Map<string, MethodOwner[]>();
   /** The forced renamings: upper-cased block and METHOD. */
@@ -121,7 +125,8 @@ export class MethodRenaming {
   constructor(
     locals: readonly MethodOwner[],
     private readonly lookup: MethodOwnerLookup,
-    taken: (library?: string) => ReadonlySet<string> = () => new Set(),
+    private readonly taken: (library?: string) => ReadonlySet<string> = () =>
+      new Set(),
     classCppName: (name: string) => string = (name) => name,
     forced: Readonly<Record<string, readonly string[]>> = {},
   ) {
@@ -145,19 +150,77 @@ export class MethodRenaming {
       for (const r of this.roots(owner, upper)) roots.set(ownerKey(r), r);
     }
     for (const [owner, methods] of Object.entries(forced)) {
-      for (const method of methods) {
-        const upper = method.toUpperCase();
-        this.forcedPairs.push({ owner: bare(owner), method: upper });
-        const found = this.roots(owner, upper);
-        if (found.length === 0) continue;
-        let roots = this.renamedRoots.get(upper);
-        if (roots === undefined) {
-          roots = new Map();
-          this.renamedRoots.set(upper, roots);
-        }
-        for (const r of found) roots.set(ownerKey(r), r);
-      }
+      for (const method of methods) this.force(owner, method);
     }
+    this.nameSlots(locals);
+    // A METHOD written as the C++ name another it inherits has moves on
+    for (let round = 0; round < 8; round++) {
+      let grew = false;
+      for (const owner of locals) {
+        for (const { name } of owner.methods) {
+          if (!this.takesInheritedName(owner, name)) continue;
+          this.force(owner.name, name);
+          grew = true;
+        }
+      }
+      if (!grew) break;
+      this.nameSlots(locals);
+    }
+  }
+
+  /** Rename METHOD `method` of block `owner`, with its slot. */
+  private force(owner: string, method: string): void {
+    const upper = method.toUpperCase();
+    this.forcedPairs.push({ owner: bare(owner), method: upper });
+    const found = this.roots(owner, upper);
+    if (found.length === 0) return;
+    let roots = this.renamedRoots.get(upper);
+    if (roots === undefined) {
+      roots = new Map();
+      this.renamedRoots.set(upper, roots);
+    }
+    for (const r of found) roots.set(ownerKey(r), r);
+  }
+
+  /** Whether METHOD `name` of `owner` is written as the C++ name of another METHOD its bases have. */
+  private takesInheritedName(owner: MethodOwner, name: string): boolean {
+    if (owner.extends === undefined) return false;
+    const upper = name.toUpperCase();
+    if (
+      this.forcedPairs.some(
+        (p) => p.owner === bare(owner.name) && p.method === upper,
+      )
+    ) {
+      return false;
+    }
+    return this.blockChain(owner)
+      .slice(1)
+      .some((base) =>
+        base.methods.some(
+          (m) =>
+            m.name.toUpperCase() !== upper &&
+            upper.startsWith(m.name.toUpperCase()) &&
+            this.cppName(base.name, m.name, m.name, base).toUpperCase() ===
+              upper,
+        ),
+      );
+  }
+
+  /** `owner` and the blocks it extends, nearest first. */
+  private blockChain(owner: MethodOwner): MethodOwner[] {
+    const chain: MethodOwner[] = [];
+    for (
+      let at: MethodOwner | undefined = owner;
+      at !== undefined && chain.length < 256 && !chain.includes(at);
+      at = at.extends === undefined ? undefined : this.ownerOf(at.extends, at)
+    ) {
+      chain.push(at);
+    }
+    return chain;
+  }
+
+  /** Extend each renamed slot to what shares it, and settle its C++ name. */
+  private nameSlots(locals: readonly MethodOwner[]): void {
     // Every block or interface reaching a renamed root shares its slot
     for (const [method, roots] of this.renamedRoots) {
       let grew = true;
@@ -176,12 +239,11 @@ export class MethodRenaming {
         }
       }
     }
-    const takenBy = new Map<string, ReadonlySet<string>>();
     for (const [method, roots] of this.renamedRoots) {
       for (const { compiledIn: library } of roots.values()) {
         const key = library ?? "";
-        const names = takenBy.get(key) ?? taken(library);
-        takenBy.set(key, names);
+        const names = this.takenBy.get(key) ?? this.taken(library);
+        this.takenBy.set(key, names);
         let suffix = "_";
         while (names.has(`${method}${suffix}`)) suffix += "_";
         const suffixes = this.suffixes.get(key) ?? new Map<string, string>();
@@ -295,9 +357,15 @@ export class MethodRenaming {
    * The C++ name of METHOD `method` called on or declared by `owner` (any
    * case; undefined when unknown), given the name codegen would emit.
    */
-  cppName(owner: string | undefined, method: string, emitted: string): string {
+  cppName(
+    owner: string | undefined,
+    method: string,
+    emitted: string,
+    resolved?: MethodOwner,
+  ): string {
     const upper = method.toUpperCase();
-    const start = owner === undefined ? undefined : this.ownerOf(owner);
+    const start =
+      resolved ?? (owner === undefined ? undefined : this.ownerOf(owner));
     if (start === undefined) {
       // Unresolved receiver: only a name renamed here can be meant renamed
       const suffix = [...this.suffixes.values()]
@@ -305,9 +373,15 @@ export class MethodRenaming {
         .find((s) => s !== undefined);
       return suffix !== undefined ? `${emitted}${suffix}` : emitted;
     }
-    const fromLibrary = this.declarers(start, upper).find(
+    // A block overrides the METHOD it inherits; codegen forwards an interface's
+    // of another C++ name to it
+    const chain = new Set(this.blockChain(start).map(ownerKey));
+    const fromLibraries = this.declarers(start, upper).filter(
       (d) => d.owner.library,
     );
+    const fromLibrary =
+      fromLibraries.find((d) => chain.has(ownerKey(d.owner))) ??
+      fromLibraries[0];
     if (fromLibrary !== undefined) return fromLibrary.cppName ?? emitted;
     const root = this.renamedRootOf(start, upper);
     const suffix = root && this.suffixes.get(root.compiledIn ?? "")?.get(upper);
@@ -427,6 +501,7 @@ export function libraryFBOwner(
     name: fb.name,
     library: true,
     methods: fb.methods ?? [],
+    ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
     bases: [
       ...(fb.extends !== undefined ? [fb.extends] : []),
       ...(fb.implements ?? []),

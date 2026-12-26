@@ -351,7 +351,8 @@ warns (user, 2026-12-08): `'F_X' is ambiguous: the libraries 'LA' and 'LB' decla
 declaration of 'LA', the first loaded. Write LA.F_X or LB.F_X to choose one`. It warns once per name in each POU (in
 a `--test` file, each TEST, SETUP and TEARDOWN), at the first use: a call, a variable, base, interface or element
 type, an `EXTENDS`/`IMPLEMENTS`, a global, an enumeration value `E#M` or `E.M`, a
-`MOCK_FUNCTION`, in every body: METHODs, PROPERTYs and ACTIONs included. It stays a warning under `--strict`. The hint lists only the qualified forms that build. No warning for a qualified `NS.F_X`, a name the sources declare (an
+`MOCK_FUNCTION`, in every body: METHODs, PROPERTYs and ACTIONs included. It stays a warning under `--strict`. A member decides
+between globals: `g.x` is the first library's `g` that has a member `x`, with a warning when that is not the first loaded one's. The hint lists only the qualified forms that build. No warning for a qualified `NS.F_X`, a name the sources declare (an
 enumeration value of theirs included), a variable of the body, or a METHOD, PROPERTY or ACTION the POU has or
 inherits, a library's own references to its declarations, a bundled declaration a user library replaces,
 a yielded Table 36 FUNCTION (`DAY_OF_WEEK`) or a standard function a library overloads (`ROUND`). With the feature
