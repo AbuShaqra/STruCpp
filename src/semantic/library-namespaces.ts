@@ -532,6 +532,8 @@ export function lowerLibraryNamespaces(
   const nonFunctionNames = new Set<string>();
   /** Of these, the names that may have members: more than a global of an elementary type. */
   const membersOf = new Set<string>();
+  /** Of these, each STRUCT global and its upper-cased members; undefined: others may have the name. */
+  const structMembers = new Map<string, ReadonlySet<string> | undefined>();
   /** Upper-cased integer constants of the archives: `g.K` is the bit K of a global g. */
   const constants = new Set<string>();
   /** Upper-cased globals of the archives that have bits. */
@@ -551,13 +553,19 @@ export function lowerLibraryNamespaces(
     ]) {
       const upper = d.name.toUpperCase();
       nonFunctionNames.add(upper);
-      if (!("type" in d)) membersOf.add(upper);
+      if (!("type" in d)) {
+        membersOf.add(upper);
+        structMembers.set(upper, undefined);
+      }
     }
     for (const g of m.globals ?? []) {
       const upper = g.name.toUpperCase();
       const type = elementaryTypeOfGlobal(g, m, typeNamed);
-      if (type === undefined) membersOf.add(upper);
-      else if (INTEGER_TYPES[type] !== undefined) {
+      if (type === undefined) {
+        membersOf.add(upper);
+        const fields = structMembersOfGlobal(g, m, typeNamed);
+        structMembers.set(upper, structMembers.has(upper) ? undefined : fields);
+      } else if (INTEGER_TYPES[type] !== undefined) {
         withBits.add(upper);
         if (g.constant === true) constants.add(upper);
       }
@@ -821,6 +829,10 @@ export function lowerLibraryNamespaces(
     }
     return names;
   };
+  /** The STRUCT globals of the group's sources, as {@link structMembers}. */
+  const groupStructs = groupMode
+    ? structGlobalsOf(ast)
+    : new Map<string, ReadonlySet<string>>();
   const formNames = bundledFormNames(archives, options.bundledForms ?? {});
   /** What the bundled library's `name` is lowered to: a counter's form with WORD values, say. */
   const bundledName = (name: string): string =>
@@ -919,12 +931,22 @@ export function lowerLibraryNamespaces(
     (locals.has(ns) ||
       // `g.0` is a bit, and names nothing of a library
       /^\d/.test(member) ||
+      siblingMember(ns, member.toUpperCase(), span) ||
       (takenForSpan(span).has(ns) &&
         !reachesPastValue(ns, member.toUpperCase(), span)));
+  /** Whether `ns.member` is a member of another group library's STRUCT global `ns`. */
+  const siblingMember = (
+    ns: string,
+    member: string,
+    span: SourceSpan,
+  ): boolean =>
+    groupStructs.get(ns)?.has(member) === true &&
+    namespaces.get(ns)?.library.toUpperCase() !== ownerOfSpan(span);
   const bitsWarned = new WeakSet<SourceSpan>();
   /**
-   * `ns.member` where only a library's global of an elementary type is called
-   * `ns` too: it has no members, so the library's declaration is meant.
+   * `ns.member` where only a library's global is called `ns` too, and it is of
+   * an elementary type or a STRUCT without that member, or `ns` is the own
+   * library's list: the library's declaration is meant.
    */
   const reachesPastValue = (
     ns: string,
@@ -932,17 +954,19 @@ export function lowerLibraryNamespaces(
     span: SourceSpan,
   ): boolean => {
     const info = namespaces.get(ns);
-    if (
-      info === undefined ||
-      !options.enabled ||
-      !nonFunctionNames.has(ns) ||
-      membersOf.has(ns)
-    ) {
+    if (info === undefined || !options.enabled || !nonFunctionNames.has(ns)) {
       return false;
     }
     const isOwn = groupMode
       ? info.library.toUpperCase() === ownerOfSpan(span)
       : ns === ownNamespace;
+    if (
+      membersOf.has(ns) &&
+      structMembers.get(ns)?.has(member) !== false &&
+      !(isOwn && info.lists?.get(ns)?.variables.has(member) === true)
+    ) {
+      return false;
+    }
     // A list of the library's own name is no declaration of it
     if ((isOwn ? info.names : declaredForSpan(span)).has(ns)) return false;
     const enumValue = [...info.enumMembers].some(
@@ -2806,6 +2830,48 @@ export function elementaryTypeOfGlobal(
     name = type.baseType.toUpperCase();
   }
   return name;
+}
+
+/** The upper-cased members of the library global `g` of a STRUCT or UNION; undefined for any other type. */
+function structMembersOfGlobal(
+  g: LibraryGlobalEntry,
+  manifest: LibraryManifest,
+  typeNamed: LibraryTypeLookup,
+): ReadonlySet<string> | undefined {
+  if (
+    g.arrayDimensions !== undefined ||
+    (g.referenceKind ?? "none") !== "none"
+  ) {
+    return undefined;
+  }
+  const type = typeNamed(g.type, manifest);
+  return (type?.kind === "struct" || type?.kind === "union") &&
+    type.fields !== undefined
+    ? new Set(type.fields.map((f) => f.name.toUpperCase()))
+    : undefined;
+}
+
+/** The upper-cased globals of a STRUCT or UNION the sources declare, with their members. */
+function structGlobalsOf(
+  ast: CompilationUnit,
+): Map<string, ReadonlySet<string>> {
+  const structs = new Map<string, ReadonlySet<string>>();
+  for (const t of ast.types) {
+    if (t.definition.kind !== "StructDefinition") continue;
+    structs.set(
+      t.name.toUpperCase(),
+      new Set(
+        t.definition.fields.flatMap((f) => f.names.map((n) => n.toUpperCase())),
+      ),
+    );
+  }
+  const globals = new Map<string, ReadonlySet<string>>();
+  for (const d of ast.globalVarBlocks.flatMap((b) => b.declarations)) {
+    const members = structs.get(d.type.name.toUpperCase());
+    if (members === undefined || d.type.referenceKind !== "none") continue;
+    for (const n of d.names) globals.set(n.toUpperCase(), members);
+  }
+  return globals;
 }
 
 /** Upper-cased names the sources declare at the top: POUs, types, globals, global lists. */

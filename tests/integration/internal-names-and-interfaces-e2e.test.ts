@@ -571,6 +571,20 @@ PROPERTY P : INT GET PRIVATE P := v; END_GET SET INTERNAL v := P; END_SET END_PR
       ]);
     });
 
+    it("are told once below a PRIVATE one between", () => {
+      const la = built(`FUNCTION_BLOCK FB_T VAR v : INT; END_VAR
+PROPERTY P : INT SET INTERNAL v := P; END_SET END_PROPERTY END_FUNCTION_BLOCK`);
+      const r = compile(
+        `FUNCTION_BLOCK FB_M EXTENDS FB_T PROPERTY PRIVATE P : INT SET END_SET END_PROPERTY END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_B EXTENDS FB_M PROPERTY P : INT SET PROTECTED END_SET END_PROPERTY END_FUNCTION_BLOCK
+PROGRAM MAIN VAR f : FB_B; END_VAR f(); END_PROGRAM`,
+        { ...TWINCAT_PROFILE, libraries: [la.archive] },
+      );
+      expect(r.errors.filter((e) => e.message.includes("'FB_B'"))).toHaveLength(
+        1,
+      );
+    });
+
     it("of a derived block are a warning in a library", () => {
       const r =
         built(`${I_P}FUNCTION_BLOCK FB_T IMPLEMENTS I_A VAR v : INT; END_VAR

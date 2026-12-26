@@ -281,6 +281,17 @@ function accessorOverrides(
     const what = `${name} of property '${own.name}' of FUNCTION_BLOCK '${fb.name}'`;
     const at = own[specifier]?.span ?? own.sourceSpan;
     if (baseText === "PRIVATE") {
+      // Told already against the INTERNAL one further up
+      if (
+        privateOnly &&
+        bases.some((b) =>
+          b.properties.some(
+            (p) => has(p) && accessorAccess(p, accessor).internal === true,
+          ),
+        )
+      ) {
+        continue;
+      }
       problems.push(
         error(
           `${what} cannot override the one of '${from.name}', which is PRIVATE to it`,

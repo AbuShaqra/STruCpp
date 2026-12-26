@@ -1164,8 +1164,19 @@ function computeChunkDeps(
         n !== clashRenamedName(global.name, global.library),
     );
   };
+  /** Whether `n` calls the runtime's function beside a block or type of a library emitted as `MAX__L`. */
+  const callsRuntime = (n: string, library: string | undefined): boolean => {
+    const m = dependencies.find((d) => d.manifest.name === library)?.manifest;
+    const named = (e: { name: string }): boolean => e.name.toUpperCase() === n;
+    if (m === undefined || m.functions.some(named)) return false;
+    const cpp = [...m.functionBlocks, ...m.types, ...(m.interfaces ?? [])].find(
+      named,
+    )?.cppName;
+    return cpp !== undefined && !writtenInCpp().has(cpp.toUpperCase());
+  };
   for (const n of referenced.names) {
-    addNamed(n, ownership.names.get(n), "call");
+    const library = ownership.names.get(n);
+    if (!callsRuntime(n, library)) addNamed(n, library, "call");
   }
   for (const n of referenced.variables) {
     addNamed(n, ownership.variables.get(n), "value");
