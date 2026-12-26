@@ -127,7 +127,8 @@ The blocks and string functions of TwinCAT's `Tc2_Standard`, with its names, par
   that loads another `LEN`, and so do the functions here that call each other. It takes the other library's block where
   that has the same members, else it keeps this one too.
 - In a dialect that does not load it (or with none), an archive compiled with it needs it among the given libraries. There
-  it serves that archive only: `CTU` and `LEN` in the program are the bundled and built-in ones.
+  it serves that archive only: `CTU` and `LEN` in the program are the bundled and built-in ones, and a `TON` of the program is
+  another type than the `TON` in the archive's interface.
 - Its declarations settle what the features `word_counters`, `standard_parameter_names` and `no_first_falling_edge` settle
   for the bundled IEC blocks: switching one off under `twincat3` changes nothing for its blocks and functions. The IEC
   parameter names (`R` of `CTU`, `IN` of `LEN`) are refused, as in TwinCAT.

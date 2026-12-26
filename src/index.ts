@@ -1426,7 +1426,7 @@ function renameNeededClashes(
       }
     }
     if (more.size === 0) return [];
-    const renamed = renameClashingDeclarations(archives, more, keepNames);
+    const renamed = renameClashingDeclarations(archives, more, () => keepNames);
     archives.splice(0, archives.length, ...renamed.archives);
     for (const [lib, names] of more) {
       for (const n of names) addClashRename(renames, lib, n);
@@ -3815,7 +3815,9 @@ function runPipeline(
     }
     // A library's archive records the names other archives declare: only
     // their C++ names change
-    const recordCppNames = mergedOptions.cppNamesAsDeclared === true;
+    // A bundled one would be dropped for the other library's under its own name
+    const recordCppNames = (archive: StlibArchive): boolean =>
+      mergedOptions.cppNamesAsDeclared === true && !archive.manifest.isBuiltin;
     // First: a qualified library name is its bare name for every pass after.
     namespaceLibraries = [...(mergedOptions.libraries ?? [])];
     const renamesHidden =
@@ -3893,6 +3895,10 @@ function runPipeline(
           {
             clashRenames,
             testVariables,
+            renamedBefore: withRenamedOfDialects(
+              new Map(),
+              mergedOptions.libraries ?? [],
+            ),
             ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
             enabled: true,
             featureMessage: () => "",

@@ -466,8 +466,8 @@ interface ReplacementRule {
   replaced: (archive: StlibArchive) => boolean;
   /** One that others depend on and the replacing one does not fit stays, listed in `blocked` only. */
   keepMismatched?: boolean;
-  /** With it, a FUNCTION that others depend on stays whether or not the other fits. */
-  keepFunctions?: boolean;
+  /** With it, a FUNCTION that others depend on, or a block they name past the other's, stays though the other fits. */
+  keepNamed?: boolean;
 }
 
 /**
@@ -486,8 +486,11 @@ export function withLibraryOverrides(
   });
   // A dialect's declaration kept under a name of its own is replaced all the same
   const kept: LibraryOverride[] = [];
+  const ofDialect = archives.some((a) => a.manifest.standsFor !== undefined);
   for (const { manifest } of archives) {
-    if (!manifest.isBuiltin || manifest.standsFor === undefined) continue;
+    if (!manifest.isBuiltin) continue;
+    // Beside a dialect's, the bundled one was replaced by that already
+    if (ofDialect && manifest.standsFor === undefined) continue;
     for (const name of declaredNames(manifest)) {
       const declared = declaredBeside(name, manifest.name);
       if (declared === name) continue;
@@ -586,8 +589,11 @@ export function replaceDeclarations(
       if (rule.keepMismatched === true && chunk !== undefined) {
         const key = `${libName}:${chunk.name}`;
         const reason =
-          rule.keepFunctions === true && decl.kind === "function"
-            ? "its own code calls it"
+          rule.keepNamed === true &&
+          (decl.kind === "function" ||
+            (decl.cppName !== undefined &&
+              declaredBeside(decl.cppName, libName) !== decl.cppName))
+            ? "its own code names it"
             : overrideMismatch(
                 decl,
                 user.decl,

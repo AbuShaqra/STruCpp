@@ -98,6 +98,7 @@ import {
   libraryDeclarationsIn,
   needsUnloaded,
 } from "./library-declarations.js";
+import { withRenamedOfDialects } from "../library/dialect-precedence.js";
 import { respellClashRenames } from "../library/clash-renames.js";
 import {
   displayInlineElementTypes,
@@ -14633,6 +14634,7 @@ export class SemanticAnalyzer {
         },
         lowerWhenDisabled: true,
         compiled: sourceSymbolTables.clashRenames,
+        renamedBefore: withRenamedOfDialects(new Map(), resolvedLibraries),
       },
     );
     this.errors.push(...namespaceErrors);

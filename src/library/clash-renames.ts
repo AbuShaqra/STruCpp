@@ -573,19 +573,19 @@ function writtenQualified(chunk: LibraryChunk, name: string): boolean {
 /**
  * The archives with the declarations `renames` names renamed, and the
  * references to them in every archive's chunks; `errors` for a rename that
- * cannot be made. With `keepNames`, only their C++ names change.
+ * cannot be made. Of an archive that `keepNames` takes, only their C++ names change.
  */
 export function renameClashingDeclarations(
   archives: readonly StlibArchive[],
   renames: ReadonlyMap<string, ReadonlySet<string>>,
-  keepNames = false,
+  keepNames: (archive: StlibArchive) => boolean = () => false,
 ): { archives: StlibArchive[]; errors: string[] } {
   if ([...renames.values()].every((s) => s.size === 0)) {
     return { archives: [...archives], errors: [] };
   }
   const all = archives.flatMap((archive) =>
     [...(renames.get(archive.manifest.name) ?? [])].flatMap((upper) =>
-      renamingsOf(archive, upper, keepNames),
+      renamingsOf(archive, upper, keepNames(archive)),
     ),
   );
   return applyRenamings(archives, all);
@@ -787,7 +787,7 @@ export function withRecordedCppNames(archives: readonly StlibArchive[]): {
   const named = renameClashingDeclarations(
     archives,
     recordedCppRenames(archives, archives),
-    true,
+    () => true,
   );
   const outdated = outdatedReferences(named.archives);
   if (outdated.length === 0) return named;

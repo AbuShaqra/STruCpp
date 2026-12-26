@@ -72,7 +72,7 @@ export function withDialectLibraries(
     replaces: (a) => !a.manifest.isBuiltin,
     replaced: isLoaded,
     keepMismatched: true,
-    keepFunctions: true,
+    keepNamed: true,
   });
   for (const [, { name, bundled }] of beside.blocked) {
     addClashRename(renames, bundled, name.toUpperCase());
@@ -121,13 +121,16 @@ function withDialectNames(
   return { ...archive, reexports: { ...found, ...archive.reexports } };
 }
 
-/** True where `bundled` is the block of the bundled library that a dialect's `own` replaces for new code. */
+/** True where `bundled` is a bundled block kept for the archives compiled with it, beside the `own` of new code. */
 export function isBundledFormOf(bundled: string, own: string): boolean {
   const name = declaredBeside(bundled, YIELDING_FUNCTIONS_LIBRARY);
   const upper = own.toUpperCase();
   return (
     name.toUpperCase() === `${upper}${WORD_COUNTER_SUFFIX}` ||
-    (name !== bundled && name.toUpperCase() === upper)
+    (name !== bundled && name.toUpperCase() === upper) ||
+    // Of a dialect's library: they are named `<dialect>-standard`
+    (bundled.toUpperCase().startsWith(`${upper}__`) &&
+      bundled.toUpperCase().endsWith("_STANDARD"))
   );
 }
 

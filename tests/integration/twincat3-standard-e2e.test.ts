@@ -6,6 +6,7 @@
  * the vendor's own library, other libraries and archives built before it.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -47,7 +48,8 @@ const messages = (r: {
 const library = (
   name: string,
   source: string,
-  dialect: Partial<CompileOptions> = TWINCAT_PROFILE,
+  dialect: Partial<Parameters<typeof compileStlib>[1]> = TWINCAT_PROFILE,
+  expected: readonly string[] = [],
 ): StlibArchive => {
   const lib = compileStlib([{ source, fileName: `${name}.st` }], {
     name,
@@ -56,7 +58,9 @@ const library = (
     dependencies: bundled,
     ...dialect,
   });
-  expect(messages(lib)).toEqual([]);
+  expect(
+    messages(lib).filter((m) => !expected.some((e) => m.includes(e))),
+  ).toEqual([]);
   return JSON.parse(JSON.stringify(lib.archive)) as StlibArchive;
 };
 
@@ -378,6 +382,66 @@ r[2] := Tc2_Standard.LEN('ab'); r[3] := FIND('ab', 'b'); r[4] := c.m; r[5] := WO
       expect(out.trim()).toBe("3 99 2 2 77 1 3");
     },
   );
+
+  it("keeps a block that a library names past another library's", () => {
+    const TON =
+      "FUNCTION_BLOCK TON VAR_INPUT IN : BOOL; PT : TIME; END_VAR VAR_OUTPUT Q : BOOL; ET : TIME; END_VAR Q := FALSE; END_FUNCTION_BLOCK\n";
+    const other = library("Other", `${TON}${CTU}`);
+    const user = library(
+      "UserLib",
+      `FUNCTION_BLOCK User VAR_OUTPUT a, b, c : INT; END_VAR
+VAR k : Tc2_Standard.TON; o : TON; d : Tc2_Standard.CTU; e : CTU; END_VAR
+k(IN := TRUE, PT := T#1ms); o(IN := TRUE, PT := T#1ms); d(CU := TRUE); e(k := 1);
+a := 10 * BOOL_TO_INT(k.Q) + BOOL_TO_INT(o.Q); b := WORD_TO_INT(d.CV); c := e.m;
+END_FUNCTION_BLOCK`,
+      { ...TWINCAT_PROFILE, dependencies: [...bundled, other] },
+      ["replaces"],
+    );
+    for (const [name, libs] of [
+      ["named_before", [other, user]],
+      ["named_after", [user, other]],
+    ] as const) {
+      const out = run(
+        name,
+        "u : User;",
+        "u();",
+        'std::cout << p.U.A.get() << " " << p.U.B.get() << " " << p.U.C.get();',
+        [...libs],
+        3,
+      );
+      expect(out.trim()).toBe("10 1 77");
+    }
+  });
+
+  it("is named past another library's in a test file", () => {
+    const dir = fs.mkdtempSync(path.join(tempDir, "names-"));
+    const file = (name: string, text: string): string => {
+      fs.writeFileSync(path.join(dir, name), text);
+      return path.join(dir, name);
+    };
+    file("Other.stlib", JSON.stringify(library("Other", `${LEN}${CTU}`)));
+    const r = spawnSync(
+      process.execPath,
+      [
+        path.join(ROOT, "dist/node/cli.js"),
+        file("fb.st", "FUNCTION_BLOCK FB END_FUNCTION_BLOCK\n"),
+        "--test",
+        file(
+          "fb.test.st",
+          `TEST 'names'
+VAR c : Tc2_Standard.CTU; o : CTU; END_VAR
+c(CU := TRUE, RESET := FALSE); o(k := 1);
+ASSERT_EQ(c.CV, 1); ASSERT_EQ(o.m, 77);
+ASSERT_EQ(Tc2_Standard.LEN('ab'), 2); ASSERT_EQ(LEN('ab'), 99);
+END_TEST`,
+        ),
+        ...["-L", path.join(ROOT, "libs"), "-L", dir],
+        ...["--dialect-file", path.join(ROOT, "dialects/twincat3.json")],
+      ],
+      { encoding: "utf-8" },
+    );
+    expect(r.stdout + r.stderr).toContain("1 test, 1 passed, 0 failed");
+  });
 
   it("completes a part of a vendor's library, in a group and by itself", () => {
     const part = `${LEN}FUNCTION_BLOCK Part VAR_OUTPUT n : INT; END_VAR VAR c : Tc2_Standard.CTU; END_VAR

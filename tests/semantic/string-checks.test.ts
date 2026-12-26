@@ -7,12 +7,12 @@
  */
 import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
-import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
+import { TWINCAT_WITHOUT_LIBRARIES } from "../support/twincat-profile.js";
 
 const SETS = [
   ["the default set", {}],
   ["iec-3", { dialect: "iec-3" }],
-  ["the TwinCAT set", TWINCAT_PROFILE],
+  ["the TwinCAT set", TWINCAT_WITHOUT_LIBRARIES],
 ] as const;
 
 const program = (vars: string, body: string, decls = ""): string =>
