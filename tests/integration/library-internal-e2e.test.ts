@@ -13,7 +13,10 @@ import { compile, compileLibraries, compileStlib } from "../../src/index.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import type { CompileOptions } from "../../src/types.js";
-import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
+import {
+  TWINCAT_PROFILE,
+  TWINCAT_WITHOUT_LIBRARIES,
+} from "../support/twincat-profile.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 type Options = Pick<CompileOptions, "dialect" | "features" | "strict">;
@@ -407,8 +410,12 @@ TYPE E_PubB : (Helper, run, b_x); END_TYPE`;
     ],
     ["VAR ST_Int : ST_Int; END_VAR ST_Int.a := 1;", "INTERNAL TYPE 'ST_Int'"],
   ])("are refused where the name can only mean them: %s", (body, what) => {
-    const { archives } = alone([NAMES_A], TWINCAT_PROFILE);
-    expect(errorsOf(`PROGRAM Main ${body} END_PROGRAM`, archives)).toEqual([
+    // LEFT is a FUNCTION of the library the profile loads
+    const options = TWINCAT_WITHOUT_LIBRARIES;
+    const { archives } = alone([NAMES_A], options);
+    expect(
+      errorsOf(`PROGRAM Main ${body} END_PROGRAM`, archives, options),
+    ).toEqual([
       `${what} of library 'LA' cannot be used: it is open to 'LA' only`,
     ]);
   });
@@ -1549,7 +1556,7 @@ int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.C.get(); }`,
       { ...TWINCAT_PROFILE },
     );
     expect(r.errors[0]?.message).toBe(
-      "'len' is a FUNCTION_BLOCK instance: its call has no value",
+      "'LEN' is a FUNCTION_BLOCK instance: its call has no value",
     );
   });
 

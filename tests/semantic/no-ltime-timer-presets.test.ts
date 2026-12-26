@@ -9,12 +9,16 @@ import { describe, expect, it } from "vitest";
 import {
   analyzeTestFile,
   compile,
+  compileStlib,
   type CompileOptions,
 } from "../../src/index.js";
 import { resolveDialect, type ResolvedDialect } from "../../src/dialect.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
 import { parseTestFile } from "../../src/testing/test-parser.js";
-import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
+import {
+  TWINCAT_PROFILE,
+  TWINCAT_WITHOUT_LIBRARIES,
+} from "../support/twincat-profile.js";
 
 type Options = Partial<CompileOptions>;
 const libraries = discoverStlibs(path.resolve(__dirname, "../../libs")).filter(
@@ -62,8 +66,34 @@ describe("no_ltime_timer_presets", () => {
     "refuses %s in the TwinCAT set",
     (body, timer) => {
       expect(messages(body, TWINCAT_PROFILE)).toEqual([refusal(timer)]);
+      expect(messages(body, TWINCAT_WITHOUT_LIBRARIES)).toEqual([
+        refusal(timer),
+      ]);
     },
   );
+
+  it("refuses one of the profile's TON beside another library's", () => {
+    const other = compileStlib(
+      [
+        {
+          source:
+            "FUNCTION_BLOCK TON VAR_INPUT PT : LTIME; END_VAR END_FUNCTION_BLOCK",
+          fileName: "o.st",
+        },
+      ],
+      { name: "Other", version: "1.0.0", namespace: "other" },
+    ).archive;
+    const { errors } = compile(
+      `PROGRAM Main VAR o : TON; t : Tc2_Standard.TON; l : LTIME; END_VAR
+o(PT := l);
+t(PT := l);
+END_PROGRAM`,
+      { ...TWINCAT_PROFILE, libraries: [...libraries, other] },
+    );
+    expect(errors.map((e) => [e.line, e.message])).toEqual([
+      [3, refusal("TON")],
+    ]);
+  });
 
   it.each(OVERLOADED)("takes %s without the feature", (body) => {
     for (const options of [

@@ -27,7 +27,9 @@ This file is the summary; that file is the detail.
   `src/library/dialect-precedence.ts` settles its names against `iec-standard-fb` before any lookup: blocks with the same members are replaced, also in
   existing archives; `SR`, `RS` and the counters stay in those as `X__IEC_STANDARD_FB` or `CTU__WORD`, and passing one to new code is refused with "compile it again".
   Beside another library's `LEN` or an unlike `CTU`, ours stays as `LEN__TWINCAT3_STANDARD` for the code compiled with it; in a dialect that does not
-  load the library all its names are such, so it only serves archives built with it. Open: without a dialect, a library compiled with `iec_standard_fb.CTU`
+  load the library all its names are such, so it only serves archives built with it. Open: the
+  warnings for a constant position 0 or a negative length (`MID(s, 1, 0)`, `warnStringCounts` in type-checker.ts) are given
+  for the built-in functions only, not for those of `twincat3-standard`; without a dialect, a library compiled with `iec_standard_fb.CTU`
   beside another library's unlike `CTU` is refused in the program ("replaces with a declaration it cannot use"), as before; in a group, `Tc2_Standard.TON` beside a sibling
   that declares `TON` is refused ("sibling library ... declares"); a wrong pointer argument (`LEN(q)`) gives two errors, as any FUNCTION with a STRING input.
   `word_counters`, `standard_parameter_names` and `no_first_falling_edge` stay for a profile without the library and old archives; tests of them use

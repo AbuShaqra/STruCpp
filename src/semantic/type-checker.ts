@@ -57246,6 +57246,12 @@ export class TypeChecker {
       ) {
         return timer[1];
       }
+      // A dialect's own, also under the name it has beside another library's
+      const own =
+        refused && block?.ofDialect === true
+          ? /^(TP|TON|TOF)(__\w+)?$/.exec(upper)
+          : null;
+      if (own !== null) return own[1];
       if (!refused) return undefined;
       name = block?.declaration.extends;
     }

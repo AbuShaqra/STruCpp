@@ -200,6 +200,8 @@ export interface FunctionBlockSymbol extends BaseSymbol {
    * not exist.
    */
   libraryName?: string;
+  /** Of the library a dialect has for its standard blocks. */
+  ofDialect?: true;
   /** The C++ name the archive records, when it cannot keep the declared name (`ABS__L`). */
   cppName?: string;
   /**

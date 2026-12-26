@@ -1300,6 +1300,9 @@ export function registerLibrarySymbols(
           : {}),
         ...(fb.cppName !== undefined ? { cppName: fb.cppName } : {}),
         libraryName: manifest.name,
+        ...(manifest.isBuiltin && manifest.standsFor !== undefined
+          ? { ofDialect: true as const }
+          : {}),
       };
       const baseLibrary = baseLibraries.get(fb.name.toUpperCase());
       if (baseLibrary !== undefined) symbol.libraryBaseLibrary = baseLibrary;
