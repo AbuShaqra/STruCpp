@@ -665,7 +665,7 @@ describe("The stale check of docs:dialect", () => {
   const check = (name: string, times: Record<string, number>): string => {
     const root = path.join(tempDir, name);
     const script = "scripts/generate-dialect-docs.mjs";
-    for (const dir of ["scripts", "src/dialect", "docs"]) {
+    for (const dir of ["scripts", "src/dialect", "docs", "dialects"]) {
       fs.mkdirSync(path.join(root, dir), { recursive: true });
     }
     fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
@@ -682,6 +682,7 @@ describe("The stale check of docs:dialect", () => {
       FILES.profiles[0],
       "docs/DIALECTS.md",
       "docs/DIALECT_FEATURES.md",
+      "dialects/twincat3.json",
     ]) {
       fs.copyFileSync(path.join(ROOT, file), path.join(root, file));
     }

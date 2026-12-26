@@ -17,6 +17,8 @@ import {
   resolveDialect,
 } from "../../src/dialect.js";
 import * as api from "../../src/index.js";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
+import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
 
 const EXPECTED_FEATURE_IDS = [
   "program_methods",
@@ -244,20 +246,45 @@ describe("docs/DIALECT_FEATURES.md feature registry", () => {
   const section = start >= 0 && end > start ? doc.slice(start, end) : "";
   const rows = [
     ...section.matchAll(
-      /^\| `([a-z0-9_]+)`\s*\|\s*(yes|no)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*$/gm,
+      /^\| `([a-z0-9_]+)`\s*\|((?:\s*(?:yes|no)\s*\|)+)\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*$/gm,
     ),
   ].map((m) => ({
     id: m[1]!,
-    defaultSet: m[2]!,
+    on: m[2]!.match(/yes|no/g)!,
     enables: m[3]!,
     constructs: m[4]!,
   }));
+  const twincat = resolveDialect(TWINCAT_PROFILE, nodeDialectIO.readFile);
+  const columns = [
+    { title: "`iec-3`", ...resolveDialect({ dialect: "iec-3" }) },
+    { title: "No dialect", ...resolveDialect({}) },
+    { title: "`twincat3`", ...twincat },
+  ];
+
+  it("has a column for each dialect, with its features and libraries", () => {
+    const cells = (start: string): string[] =>
+      section
+        .split(/\r?\n/)
+        .find((l) => l.startsWith(`| ${start}`))!
+        .split("|")
+        .slice(2, -1)
+        .map((c) => c.trim());
+    expect(cells("Feature ")).toEqual([
+      ...columns.map((c) => c.title),
+      "Enables",
+      "Constructs",
+    ]);
+    expect(cells("Features on")).toEqual(
+      columns.map((c) => String(c.features.size)),
+    );
+    expect(cells("Libraries")).toEqual(["none", "none", "`twincat3-standard`"]);
+  });
 
   it("has one row per registered feature, in registry order", () => {
     expect(rows.map((r) => r.id)).toEqual([...KNOWN_FEATURES]);
   });
 
-  it("matches each descriptor and the default set", () => {
+  it("matches each descriptor and dialect", () => {
     for (const row of rows) {
       const def = FEATURES[row.id as keyof typeof FEATURES];
       const enables = (def.docs ?? def.summary).replaceAll(
@@ -267,8 +294,10 @@ describe("docs/DIALECT_FEATURES.md feature registry", () => {
       const constructs = def.constructs.map((c) => `\`${c}\``).join(", ");
       expect(row.enables).toBe(enables);
       expect(row.constructs).toBe(constructs);
-      expect(row.defaultSet).toBe(
-        DEFAULT_FEATURES.has(def.id as keyof typeof FEATURES) ? "yes" : "no",
+      expect(row.on).toEqual(
+        columns.map((c) =>
+          c.features.has(def.id as keyof typeof FEATURES) ? "yes" : "no",
+        ),
       );
     }
   });
