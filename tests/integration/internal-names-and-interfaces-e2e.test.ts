@@ -547,6 +547,17 @@ FUNCTION_BLOCK ABSTRACT FB_B EXTENDS FB_T PROPERTY ${access} P : INT ${BODY} END
       },
     );
 
+    it("of a derived block are a warning in a library", () => {
+      const r =
+        built(`${I_P}FUNCTION_BLOCK FB_T IMPLEMENTS I_A VAR v : INT; END_VAR
+PROPERTY P : INT ${BODY} END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_B EXTENDS FB_T PROPERTY INTERNAL P : INT ${BODY} END_FUNCTION_BLOCK`);
+      expect(r.errors).toEqual([]);
+      expect(r.warnings).toEqual([
+        "Property 'P' of FUNCTION_BLOCK 'FB_B' is INTERNAL, the one of 'FB_T' it overrides is PUBLIC: give both the same access specifier",
+      ]);
+    });
+
     it("do not hide a PRIVATE one", () => {
       const r = compileStlib(
         [
