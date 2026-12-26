@@ -478,10 +478,10 @@ END_PROGRAM
         }).errors.map((e) => e.message),
         JSON.stringify(options),
       ).toEqual([
-        "Cannot assign EL2 to parameter 'v' of type EL",
-        "Cannot assign EL2 to parameter 'v' of type EL",
-        "Cannot assign EL2 to parameter 'v' of type EL",
-        "Cannot assign EL2 to EL",
+        "Argument 'v' of 'FL' expects EL, got EL2",
+        "Argument 'v' of 'FL' expects EL, got EL2",
+        "Argument 'v' of 'FI' expects EL, got EL2",
+        "Argument 'v' of 'FC' expects EL, got EL2",
       ]);
       expect(
         compile(
@@ -509,7 +509,7 @@ END_PROGRAM`;
         headerFileName: "generated.hpp",
         libraries: [built.archive!],
       }).errors.map((e) => e.message),
-    ).toEqual(["Cannot assign EL2 to EL"]);
+    ).toEqual(["Argument 'v' of 'FI' expects EL, got EL2"]);
     for (const options of [{ strict: true }, { dialect: "iec-3" as const }]) {
       expect(
         compile(literals, {

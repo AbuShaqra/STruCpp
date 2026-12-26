@@ -416,7 +416,7 @@ describe("a value a CHAR input of a library FUNCTION cannot take", () => {
       { libraries: [library(CHARS)] },
     );
     expect(result.errors.map((e) => e.message)).toEqual([
-      `Cannot assign ${type} to parameter 'x' of type CHAR`,
+      `Argument 'x' of 'FC' expects CHAR, got ${type}`,
     ]);
   });
 });

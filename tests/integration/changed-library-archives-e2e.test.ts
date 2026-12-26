@@ -433,12 +433,14 @@ FUNCTION_BLOCK Xb IMPLEMENTS I METHOD PUBLIC A : INT A := 8; END_METHOD METHOD P
     );
     const wrong = "Cannot assign Xa to LB.I: Xa does not implement LB.I";
     const call = program("r := Fb(a);", "a : Xa;");
-    expect(messages(call, [LA, LB])).toEqual([wrong]);
+    expect(messages(call, [LA, LB])).toEqual([
+      "Argument 'i' of 'Fb' expects LB.I, got Xa: Xa does not implement LB.I",
+    ]);
     expect(
       messages(program("b(i := a);", "a : Xa; b : Bb;"), [LA, LB]),
     ).toEqual([wrong]);
     expect(messages(call, [LB, LA])).toEqual([
-      "Cannot assign Xa to I: Xa does not implement I",
+      "Argument 'i' of 'Fb' expects I, got Xa: Xa does not implement I",
     ]);
     const right = program("r := Fb(b);", "b : Xb; a : Xa;");
     expect(run(right, [LA, LB])).toBe(8);

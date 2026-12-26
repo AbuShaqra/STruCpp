@@ -1146,7 +1146,7 @@ END_PROGRAM
       ),
     ).toEqual([
       "3: Cannot pass an ARRAY to the REF_TO ARRAY[0..1] OF INT input 'p': a REF_TO takes REF(...), another reference or 0",
-      "4: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "4: Argument 'p' of 'LF' expects REF_TO ARRAY[0..1] OF INT, got REF_TO ARRAY[0..2] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
       "5: Cannot pass an ARRAY to the REF_TO ARRAY[0..1] OF INT input 'p': a REF_TO takes REF(...), another reference or 0",
       "6: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);

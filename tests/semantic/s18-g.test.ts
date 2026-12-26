@@ -347,7 +347,7 @@ END_PROGRAM`,
       { libraries: [lib.archive] },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign T to parameter 'p' of type S",
+      "Argument 'p' of 'F' expects S, got T",
     ]);
   });
 

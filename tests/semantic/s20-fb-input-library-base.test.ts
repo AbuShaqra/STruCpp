@@ -124,16 +124,16 @@ const REFUSED: Array<[string, string]> = [
   ["r := Fu(x := ud);", "Cannot assign UD to parameter 'x' of type UB"],
   ["r := Fu(x := ud2);", "Cannot assign UD2 to parameter 'x' of type UB"],
   ["r := Fd(x := ud);", "Cannot assign UD to parameter 'x' of type LD"],
-  ["r := LFD(x := ud);", "Cannot assign UD to parameter 'x' of type LD"],
+  ["r := LFD(x := ud);", "Argument 'x' of 'LFD' expects LD, got UD"],
   // A library block into a user input
   ["r := Fu(x := ld);", "Cannot assign LD to parameter 'x' of type UB"],
   ["uh(f := ld);", "Cannot assign LD to parameter 'f' of type UB"],
   // A library block into a library block's input
   ["r := Fd(x := lu);", "Cannot assign LU to parameter 'x' of type LD"],
-  ["r := LFB(x := lu);", "Cannot assign LU to parameter 'x' of type LB"],
+  ["r := LFB(x := lu);", "Argument 'x' of 'LFB' expects LB, got LU"],
   ["lh(f := lu);", "Cannot assign LU to parameter 'f' of type LB"],
   // A base into a derived input
-  ["r := LFD(x := lb);", "Cannot assign LB to parameter 'x' of type LD"],
+  ["r := LFD(x := lb);", "Argument 'x' of 'LFD' expects LD, got LB"],
   ["r := Fd(x := lb);", "Cannot assign LB to parameter 'x' of type LD"],
   // A METHOD's input
   ["r := uh.M(f := ud);", "Cannot assign UD to parameter 'f' of type LD"],
@@ -190,7 +190,7 @@ describe("S20-82: FB inputs whose EXTENDS chain reaches a library block", () => 
       }
       // A chain wholly of this compile is still judged (item 74)
       expect(run("r := LFB(x := ub);", options, lib).errors).toEqual([
-        "Cannot assign UB to parameter 'x' of type LB",
+        "Argument 'x' of 'LFB' expects LB, got UB",
       ]);
     }
   });

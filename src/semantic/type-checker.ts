@@ -29991,7 +29991,13 @@ export class TypeChecker {
             : stripEnEno([...value.arguments]).map((a) => a.value)
           ).some((o) => long(this.operandElementaryName(o, scope) ?? ""))));
     const builds = (message: string): boolean => {
-      let m = /^Cannot assign (\w+) to (\w+)$/.exec(message);
+      // An argument of a library's FUNCTION, as of any other
+      let m = /^Cannot assign (\w+) to (\w+)$/.exec(
+        message.replace(
+          /^Argument '[^']*' of '[^']*' expects (\w+), got (\w+)$/,
+          "Cannot assign $2 to $1",
+        ),
+      );
       if (m !== null) {
         return (
           raw(m[2]!) && (raw(m[1]!) || (rawDuration && base(m[1]!) === "TIME"))

@@ -572,13 +572,13 @@ ${main(
   "n : INT; s : STRING; e : E;",
   "n := LEN(e); s := LEFT(e, 1); s := CONCAT(s, e); n := FIND(s, e); n := LEN(TO_STRING(e));",
 )}`;
-    const own = (param: string): string =>
-      `Cannot assign E to parameter '${param}' of type STRING`;
+    const own = (param: string, name: string): string =>
+      `Argument '${param}' of '${name}' expects STRING, got E`;
     expect(errorsOf(source, TWINCAT)).toEqual([
-      own("STR"),
-      own("STR"),
-      own("STR2"),
-      own("STR2"),
+      own("STR", "LEN"),
+      own("STR", "LEFT"),
+      own("STR2", "CONCAT"),
+      own("STR2", "FIND"),
     ]);
     for (const set of [{}, IEC3]) {
       expect(errorsOf(source, set)).toEqual([

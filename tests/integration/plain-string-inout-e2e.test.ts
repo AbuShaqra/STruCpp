@@ -118,11 +118,11 @@ describe.skipIf(!hasGpp)("plain STRING VAR_IN_OUT — g++ e2e", () => {
     expect(copied(ALIAS, [])).toEqual(["A80", "W80"]);
   });
 
-  it("binds a STRING(80) and a WSTRING(80) by reference, and copies the 254 ones (string_default_80)", () => {
+  it("binds a STRING(80) and a WSTRING(80) by reference, and the start of the 254 ones (string_default_80)", () => {
     expect(run(ALIAS, ["+string_default_80"], "plainstr_alias_80")).toBe(
       "1 1 1 1",
     );
-    expect(copied(ALIAS, ["+string_default_80"])).toEqual(["A254", "W254"]);
+    expect(copied(ALIAS, ["+string_default_80"])).toEqual([]);
   });
 
   it("copies a STRING(12) in and out of a FUNCTION, FUNCTION_BLOCK and METHOD, cut at its length", () => {
@@ -184,9 +184,9 @@ END_PROGRAM
     });
   };
 
-  it("copies a library FUNCTION's, METHOD's and FB's in/outs of another length, and binds a STRING(NAME) of the same by reference", () => {
-    // LEN_C = 20: b is copied into both in-outs, the second copy back wins.
-    expect(runLibrary(20, "plainstr_lib_20")).toBe("4 3 4 4");
+  it("binds the start of a longer variable to a library FUNCTION's, METHOD's and FB's in/outs, and a STRING(NAME) of the same length", () => {
+    // LEN_C = 20: both in-outs refer to the start of b, so the store is seen
+    expect(runLibrary(20, "plainstr_lib_20")).toBe("4 3 4 1");
     // LEN_C = 254: one variable, so the write through s1 is the value.
     expect(runLibrary(254, "plainstr_lib_254")).toBe("4 3 4 1");
   });
