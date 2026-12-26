@@ -18,16 +18,16 @@ const PROFILE: DialectProfile = {
 };
 
 const SOURCE = `{IF defined (RIGHT_VARIANT)}
-TYPE E_Machine_State : (nIdle, nRun) UINT; END_TYPE
+TYPE E_Mode : (nIdle, nRun) UINT; END_TYPE
 {ELSE}
-TYPE E_Machine_State : (nIdle, nStop) UINT; END_TYPE
+TYPE E_Mode : (nIdle, nStop) UINT; END_TYPE
 {END_IF}
 PROGRAM Main
-VAR s : E_Machine_State; END_VAR
+VAR s : E_Mode; END_VAR
 {IF hasvalue(TEST_VARIANT, 'VARIANT_A')}
-s := E_Machine_State#nRun;
+s := E_Mode#nRun;
 {ELSIF hasvalue(TEST_VARIANT, 'VARIANT_B')}
-s := E_Machine_State#nStop;
+s := E_Mode#nStop;
 {END_IF}
 END_PROGRAM
 `;
@@ -41,9 +41,9 @@ describe("S21 item 167: TwinCAT project pragmas and postfix enum bases", () => {
     });
     expect(right.errors.map((e) => e.message)).toEqual([]);
     expect(right.headerCode).toContain(
-      "enum class E_MACHINE_STATE : UINT_t { NIDLE, NRUN };",
+      "enum class E_MODE : UINT_t { NIDLE, NRUN };",
     );
-    expect(right.cppCode).toContain("E_MACHINE_STATE::NRUN");
+    expect(right.cppCode).toContain("E_MODE::NRUN");
     const left = compile(SOURCE, {
       headerFileName: "generated.hpp",
       dialect: PROFILE,
@@ -51,9 +51,9 @@ describe("S21 item 167: TwinCAT project pragmas and postfix enum bases", () => {
     });
     expect(left.errors.map((e) => e.message)).toEqual([]);
     expect(left.headerCode).toContain(
-      "enum class E_MACHINE_STATE : UINT_t { NIDLE, NSTOP };",
+      "enum class E_MODE : UINT_t { NIDLE, NSTOP };",
     );
-    expect(left.cppCode).toContain("E_MACHINE_STATE::NSTOP");
+    expect(left.cppCode).toContain("E_MODE::NSTOP");
   });
 
   it("refuses both forms without the profile features", () => {

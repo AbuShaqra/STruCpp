@@ -18,38 +18,38 @@ describe("qualified_only global variable list", () => {
     const r = compile(
       `{attribute 'qualified_only'}
 VAR_GLOBAL
-gap_Backup : INT := 3;
-eDutType : INT := 4;
+reserveGap : INT := 3;
+kindCode : INT := 4;
 END_VAR
 PROGRAM Main
 VAR x : INT; END_VAR
-x := GVL.gap_Backup + GVL.eDutType;
+x := GVL.reserveGap + GVL.kindCode;
 END_PROGRAM
 `,
       { fileName: "GVL.st", headerFileName: "generated.hpp", ...ON },
     );
     expect(r.errors.map((e) => e.message)).toEqual([]);
     expect(r.warnings.map((w) => w.message)).toEqual([]);
-    expect(r.cppCode).toContain("GVL__GAP_BACKUP");
+    expect(r.cppCode).toContain("GVL__RESERVEGAP");
   });
 
   it("refuses unqualified reads of its variables", () => {
     const r = compile(
       `{attribute 'qualified_only'}
 VAR_GLOBAL
-gap_Backup : INT := 3;
-eDutType : INT := 4;
+reserveGap : INT := 3;
+kindCode : INT := 4;
 END_VAR
 PROGRAM Main
 VAR x : INT; END_VAR
-x := gap_Backup + eDutType;
+x := reserveGap + kindCode;
 END_PROGRAM
 `,
       { fileName: "GVL.st", headerFileName: "generated.hpp", ...ON },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Undeclared variable 'gap_Backup'",
-      "Undeclared variable 'eDutType'",
+      "Undeclared variable 'reserveGap'",
+      "Undeclared variable 'kindCode'",
     ]);
   });
 
@@ -91,17 +91,17 @@ END_PROGRAM
       `{attribute 'qualified_only'} (* outer (* inner *) outer *)
 {attribute 'other'}
 VAR_GLOBAL
-gap_Backup : INT := 3;
+reserveGap : INT := 3;
 END_VAR
 PROGRAM Main
 VAR x : INT; END_VAR
-x := gap_Backup;
+x := reserveGap;
 END_PROGRAM
 `,
       { fileName: "GVL.st", headerFileName: "generated.hpp", ...ON },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Undeclared variable 'gap_Backup'",
+      "Undeclared variable 'reserveGap'",
     ]);
   });
 
@@ -109,18 +109,18 @@ END_PROGRAM
     const r = compile(
       `{attribute 'qualified_only'}
 VAR_GLOBAL
-gap_Backup : INT := 3;
+reserveGap : INT := 3;
 END_VAR
 PROGRAM Main
 VAR x : INT; END_VAR
-x := GVL.gap_Backup + gap_Backup;
+x := GVL.reserveGap + reserveGap;
 END_PROGRAM
 `,
       { fileName: "GVL.st", headerFileName: "generated.hpp" },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Global variable list access 'GVL.gap_Backup' needs the feature named_global_lists",
-      "Undeclared variable 'gap_Backup'",
+      "Global variable list access 'GVL.reserveGap' needs the feature named_global_lists",
+      "Undeclared variable 'reserveGap'",
     ]);
   });
 
@@ -235,14 +235,14 @@ END_VAR
     const spelling = compile(
       `{attribute 'qualified_only'}
 VAR_GLOBAL
-gap_Backup : INT := 3;
+reserveGap : INT := 3;
 END_VAR
-TYPE S : STRUCT x : INT := GVL.gap_Backup; END_STRUCT END_TYPE
+TYPE S : STRUCT x : INT := GVL.reserveGap; END_STRUCT END_TYPE
 `,
       { fileName: "GVL.st", headerFileName: "generated.hpp", ...ON },
     );
     expect(spelling.errors.map((e) => e.message)).toEqual([
-      "The default of STRUCT field 'S.x' must be a constant expression: 'GVL.gap_Backup' is a global variable, not a constant",
+      "The default of STRUCT field 'S.x' must be a constant expression: 'GVL.reserveGap' is a global variable, not a constant",
     ]);
     const misplaced = compile(
       `CONFIGURATION C

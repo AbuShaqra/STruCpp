@@ -12,38 +12,40 @@ import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const SOURCE = `{attribute 'qualified_only'}
 VAR_GLOBAL
-gap_Backup : INT := 3;
-eDutType : INT := 4;
+reserveGap : INT := 3;
+kindCode : INT := 4;
 END_VAR
 PROGRAM Main
 VAR x : INT; END_VAR
-x := GVL.gap_Backup + GVL.eDutType;
+x := GVL.reserveGap + GVL.kindCode;
 END_PROGRAM
 `;
 
-describe.skipIf(!hasGpp)("qualified_only global variable list — g++ e2e", () => {
-  let tempDir: string;
-  let pchPath: string;
-  beforeAll(() => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-qgvl-"));
-    pchPath = createPCH(tempDir);
-  });
-  afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
-
-  it("reads its globals through the list name", () => {
-    const r = compile(SOURCE, {
-      fileName: "GVL.st",
-      headerFileName: "generated.hpp",
-      features: ["+named_global_lists"],
+describe.skipIf(!hasGpp)(
+  "qualified_only global variable list — g++ e2e",
+  () => {
+    let tempDir: string;
+    let pchPath: string;
+    beforeAll(() => {
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-qgvl-"));
+      pchPath = createPCH(tempDir);
     });
-    expect(r.errors).toEqual([]);
-    const stdout = compileAndRunStandalone({
-      tempDir,
-      pchPath,
-      headerCode: r.headerCode,
-      cppCode: r.cppCode,
-      testName: "qualified_only_gvl",
-      mainCode: `#include <iostream>
+    afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+    it("reads its globals through the list name", () => {
+      const r = compile(SOURCE, {
+        fileName: "GVL.st",
+        headerFileName: "generated.hpp",
+        features: ["+named_global_lists"],
+      });
+      expect(r.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode,
+        cppCode: r.cppCode,
+        testName: "qualified_only_gvl",
+        mainCode: `#include <iostream>
 int main() {
     strucpp::Program_MAIN p;
     p.run();
@@ -51,13 +53,13 @@ int main() {
     return 0;
 }
 `,
+      });
+      expect(stdout).toBe("7");
     });
-    expect(stdout).toBe("7");
-  });
 
-  it("runs methods on the instances of the list", () => {
-    const r = compile(
-      `FUNCTION_BLOCK FB_Counter
+    it("runs methods on the instances of the list", () => {
+      const r = compile(
+        `FUNCTION_BLOCK FB_Counter
 VAR_INPUT start : INT; END_VAR
 VAR_OUTPUT total : INT; END_VAR
 METHOD PUBLIC Cyclic
@@ -96,20 +98,20 @@ nested := GVL.cell.fb.total;
 own := fbStation.total;
 END_PROGRAM
 `,
-      {
-        fileName: "GVL.st",
-        headerFileName: "generated.hpp",
-        features: ["+named_global_lists"],
-      },
-    );
-    expect(r.errors).toEqual([]);
-    const stdout = compileAndRunStandalone({
-      tempDir,
-      pchPath,
-      headerCode: r.headerCode,
-      cppCode: r.cppCode,
-      testName: "qualified_only_gvl_methods",
-      mainCode: `#include <iostream>
+        {
+          fileName: "GVL.st",
+          headerFileName: "generated.hpp",
+          features: ["+named_global_lists"],
+        },
+      );
+      expect(r.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode,
+        cppCode: r.cppCode,
+        testName: "qualified_only_gvl_methods",
+        mainCode: `#include <iostream>
 int main() {
     strucpp::Program_MAIN p;
     p.run();
@@ -120,14 +122,14 @@ int main() {
     return 0;
 }
 `,
+      });
+      // Two scans: station 2 * (1 + 6), derived 2 * 1, nested set to 40 then + 1.
+      expect(stdout).toBe("14 14 2 41 200");
     });
-    // Two scans: station 2 * (1 + 6), derived 2 * 1, nested set to 40 then + 1.
-    expect(stdout).toBe("14 14 2 41 200");
-  });
 
-  it("reads a list's own bare names and an enumeration's bare default", () => {
-    const r = compile(
-      `{attribute 'qualified_only'}
+    it("reads a list's own bare names and an enumeration's bare default", () => {
+      const r = compile(
+        `{attribute 'qualified_only'}
 TYPE E_State : (Idle := 2, Run := 5) := Run; END_TYPE
 TYPE E_Other : (Run := 9, Stop); END_TYPE
 {attribute 'qualified_only'}
@@ -152,26 +154,26 @@ both := v + PLAIN.v + GVL.v;
 st := GVL.state;
 END_PROGRAM
 `,
-      {
-        fileName: "GVL.st",
-        headerFileName: "generated.hpp",
-        features: ["+named_global_lists"],
-        additionalSources: [
-          {
-            fileName: "PLAIN.st",
-            source: "VAR_GLOBAL v : INT := 100; END_VAR",
-          },
-        ],
-      },
-    );
-    expect(r.errors).toEqual([]);
-    const stdout = compileAndRunStandalone({
-      tempDir,
-      pchPath,
-      headerCode: r.headerCode,
-      cppCode: r.cppCode,
-      testName: "qualified_only_gvl_own_names",
-      mainCode: `#include <iostream>
+        {
+          fileName: "GVL.st",
+          headerFileName: "generated.hpp",
+          features: ["+named_global_lists"],
+          additionalSources: [
+            {
+              fileName: "PLAIN.st",
+              source: "VAR_GLOBAL v : INT := 100; END_VAR",
+            },
+          ],
+        },
+      );
+      expect(r.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode,
+        cppCode: r.cppCode,
+        testName: "qualified_only_gvl_own_names",
+        mainCode: `#include <iostream>
 int main() {
     strucpp::Program_MAIN p;
     p.run();
@@ -180,14 +182,14 @@ int main() {
     return 0;
 }
 `,
+      });
+      // 3 + 6 + 7, v = 7, 'abc', 100 + 100 + 7, Run = 5
+      expect(stdout).toBe("16 7 3 207 5");
     });
-    // 3 + 6 + 7, v = 7, 'abc', 100 + 100 + 7, Run = 5
-    expect(stdout).toBe("16 7 3 207 5");
-  });
 
-  it("prefers an enumeration target's value and its own list's name", () => {
-    const r = compile(
-      `TYPE E : (Idle, Run, Stop); END_TYPE
+    it("prefers an enumeration target's value and its own list's name", () => {
+      const r = compile(
+        `TYPE E : (Idle, Run, Stop); END_TYPE
 TYPE ST_E : STRUCT e : E; END_STRUCT END_TYPE
 TYPE ST_D : STRUCT d : INT := GVL.K; END_STRUCT END_TYPE
 FUNCTION_BLOCK FB_A
@@ -223,26 +225,26 @@ h := GVL.got;
 k := dflt.d;
 END_PROGRAM
 `,
-      {
-        fileName: "GVL.st",
-        headerFileName: "generated.hpp",
-        features: ["+named_global_lists", "+array_of_arrays"],
-        additionalSources: [
-          {
-            fileName: "C.st",
-            source: "VAR_GLOBAL CONSTANT N : INT := 1; END_VAR",
-          },
-        ],
-      },
-    );
-    expect(r.errors).toEqual([]);
-    const stdout = compileAndRunStandalone({
-      tempDir,
-      pchPath,
-      headerCode: r.headerCode,
-      cppCode: r.cppCode,
-      testName: "qualified_only_gvl_precedence",
-      mainCode: `#include <iostream>
+        {
+          fileName: "GVL.st",
+          headerFileName: "generated.hpp",
+          features: ["+named_global_lists", "+array_of_arrays"],
+          additionalSources: [
+            {
+              fileName: "C.st",
+              source: "VAR_GLOBAL CONSTANT N : INT := 1; END_VAR",
+            },
+          ],
+        },
+      );
+      expect(r.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode,
+        cppCode: r.cppCode,
+        testName: "qualified_only_gvl_precedence",
+        mainCode: `#include <iostream>
 int main() {
     strucpp::Program_MAIN p;
     p.run();
@@ -252,7 +254,8 @@ int main() {
     return 0;
 }
 `,
+      });
+      expect(stdout).toBe("1 1 0 1 9 4 8 6");
     });
-    expect(stdout).toBe("1 1 0 1 9 4 8 6");
-  });
-});
+  },
+);
