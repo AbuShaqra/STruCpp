@@ -406,7 +406,7 @@ compiled without threading gets no such warning. API callers pass `threaded: tru
 | `--dialect-path <dir>`  | Load and check every `*.json` profile in a folder (repeatable); one that is not selected and is invalid gives a warning   |
 | `--feature <+id\|-id>`  | Enable (`+id` or `id`) or disable (`-id`) a feature after the profile (repeatable)                                        |
 | `--global-list <f>=<n>` | Name the global variable list of input file `<f>` (default: its stem; repeatable)                                         |
-| `--print-dialect`       | Print the resolved dialect as JSON (`{"id":...,"features":[...]}`) and exit                                               |
+| `--print-dialect`       | Print the resolved dialect as JSON (`{"id":...,"features":[...]}`, and `libraries` if any) and exit                          |
 
 With no `--dialect` and no `--dialect-file` the compiler runs with the default features
 `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`,

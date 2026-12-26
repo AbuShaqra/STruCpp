@@ -15,10 +15,13 @@ This file is the summary; that file is the detail.
   declares it. The built-in had `DEST`/`SRC`, was a ULINT and gave the destination address, so a call with TwinCAT's names was refused
   ("missing parameter 'DEST'"). `DEST`/`SRC` are refused now, as in TwinCAT (`tests/integration/memcpy-parameters-e2e.test.ts`).
   A library that uses the result of MEMCPY as an address must be rebuilt: its archive builds without a message and gets the count.
-- **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): decided, loading not started.** The plan is
+- **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): phase 1 of 5 done.** The plan is
   [docs/DIALECT_LIBRARIES_PLAN.md](docs/DIALECT_LIBRARIES_PLAN.md): five phases. The user decided on 2026-12-26: the full
   `Tc2_Standard` (13 blocks, 18 functions, our own code) as `twincat3-standard`, the memory functions as `twincat3-memory` (names are the same in every
-  dialect, its id in front); both bundled; a program without a dialect keeps the memory functions. Next: phase 1, the `libraries` key and loading.
+  dialect, its id in front); both bundled; a program without a dialect keeps the memory functions. Done: the profile key `libraries`,
+  `loadDialectLibraries` (`src/node/library-loader.ts`, from `-L`, `libs/dialects/` or `libs/`) in every CLI mode, and the error of `compile()` for one it was not given
+  (`src/library/dialect-libraries.ts`; `tests/cli/cli-dialect-libraries.test.ts`). No profile names a library yet. Next: phase 2, `twincat3-standard`; it also
+  needs `rebuild-libs.mjs`, `.gitignore` and `release.yml` (`cp libs/*.stlib`) to know `libs/dialects/`, and TC Toolkit to pass the libraries.
   `CTU` and `CTUD` count past `PV` to the end of their type since 2026-12-26 (user's decision; TwinCAT and IEC Table 45; upstream stopped at `PV` on
   purpose, `602b5dde`: keep ours when merging upstream). A prototype showed that a
   library FUNCTION `MEMCPY` with an `{external}` body already replaces the built-in, but the special memory checks do not run for it.

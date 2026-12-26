@@ -23,6 +23,7 @@ export * from "../index.js";
 export {
   discoverLibraries,
   discoverStlibs,
+  loadDialectLibraries,
   loadLibraryFromFile,
   loadStlibFromFile,
 } from "./library-loader.js";

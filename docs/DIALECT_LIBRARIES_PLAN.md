@@ -1,7 +1,7 @@
 # Dialect Libraries Plan
 
-Status: **decided, not started** (2026-12-26). The [decisions](#decisions) are
-made. Of the plan itself nothing is implemented; only the counters' limit changed.
+Status: **decided, in progress** (2026-12-26). The [decisions](#decisions) are
+made. Phase 1 and the counters' limit are done; no profile names a library yet.
 
 ## Goal
 
@@ -114,12 +114,14 @@ statements for the test.)
 
 - All 31 are declared in `twincat3-standard`, with TwinCAT's parameter names and
   types (`RESET`, `LOAD`, `STR`, `WORD` counters).
-- The code is our own. The vendor's source is Beckhoff's and is not copied.
+- The code is our own, written from the public documentation and those results.
+  The vendor's source is Beckhoff's and is neither copied nor used as a model.
 - A body may call a runtime function of ours. The declaration is still in the
   library, so it can be replaced there without a compiler change.
 - Where the table shows a difference, the library follows TwinCAT, also for the
-  255 characters and for positions outside the string. Each such case is measured
-  in TwinCAT first, not taken from the decoded library alone.
+  255 characters and for positions outside the string. The reference is the result
+  of the vendor's library, run beside ours on the same inputs. Results on a TwinCAT
+  runtime need the user, because our probe projects are only built, never activated.
 - The features that patch the shared blocks and functions for TwinCAT
   (`standard_parameter_names` and the `WORD` counters) are then not needed by
   `twincat3`. Whether they are removed is decided in that phase.
@@ -196,7 +198,8 @@ with the dialect's id in front. The vendor's own library name is not used for ou
 - `--compile-lib` and `--compile-libs` load the dialect's libraries too, and
   record them as dependencies in the archive.
 - `--no-default-libs` leaves dialect libraries in; they are part of the
-  language. A separate `--no-dialect-libs` leaves them out.
+  language. A profile without the name leaves one out.
+- A library of that name in a `-L` folder replaces the bundled one.
 
 ### 3. The vendor's library name still works
 
@@ -214,7 +217,9 @@ in `twincat3-memory` second. This replaces the fixed list `STANDARD_LIBRARIES`.
 
 Order when a bare name has several declarations: the program's own, then a
 library the user loaded, then the dialect library, then the IEC registry. A
-dialect library gives no "ambiguous name" warning. So `TON` under `twincat3` is
+dialect library gives no "ambiguous name" warning; the existing warning that a
+library replaces a bundled one's declaration stays, except for the library it
+stands for. So `TON` under `twincat3` is
 the one of `twincat3-standard`, although `iec-standard-fb` is loaded as well.
 
 ### 4. Checks follow a role, not a name
@@ -248,13 +253,15 @@ functions stay, so it keeps working and needs no rebuild.
 
 Each phase is one PR and leaves every existing program compiling.
 
-1. **Profile key and loading.** `libraries` in the profile, `ResolvedDialect`,
+1. **Profile key and loading. Done.** `libraries` in the profile, `ResolvedDialect`,
    the Node loader, the API helper, the missing-library error, both library
    compile modes. Proven with a small test library; no function moves.
 2. **The full `Tc2_Standard`.** `twincat3-standard` with all 31 declarations, and
    `standsFor`. First to settle: a block compiled into an existing archive has the
    C++ type of `iec-standard-fb`, so passing a `TON` between such an archive and a
    program must keep working or give a clear error.
+   The order under Design has to come with it: today a bundled library's `TON`
+   loses to the one of `iec-standard-fb`.
 3. **Roles.** The memory checks read the role. The built-ins get their roles
    from the registry, so behaviour does not change. This phase is separate
    because a lost check gives no message.
@@ -262,6 +269,9 @@ Each phase is one PR and leaves every existing program compiling.
    remove the four functions from the registry. The feature `memory_builtins`
    keeps only the rule for `ADR` of a constant; its new name and what happens to
    profiles that list the old one are decided in this phase.
+   `rebuild-libs.mjs` builds the two TwinCAT libraries as one group, and
+   `compileNativeEntries` (`library-compiler.ts`) must pass its dialect on: it
+   compiles with the default set, which names `twincat3-memory` from here.
 5. **A second vendor.** A small CODESYS profile proves that a new dialect needs
    no compiler change for its functions.
 
@@ -276,7 +286,7 @@ phase 2 before that gives the missing-library error in every TwinCAT project.
 - Profile: inheritance of `libraries`, an unknown archive, a wrong type.
 - Every phase: each moved function under `twincat3`, the default set and
   `iec-3` (refused there), through the CLI, the API and both library compiles.
-- Phase 2: each block and function against values measured in TwinCAT, and an
+- Phase 2: each block and function against the results of the vendor's library, and an
   archive built before the change used beside the new library.
 - Phase 3: the existing memory tests pass unchanged, and a test library with
   other names and the same roles gets the same errors and warnings.

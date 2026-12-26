@@ -39,6 +39,7 @@ const PROFILE_KEYS = new Set([
   "name",
   "extends",
   "features",
+  "libraries",
   "semantics",
 ]);
 
@@ -66,7 +67,7 @@ function validateProfile(raw: unknown, where: string): DialectProfile {
       throw new DialectError(`${where}: key '${key}' is not known`);
     }
   }
-  const { id, name, features, semantics } = raw;
+  const { id, name, features, libraries, semantics } = raw;
   const parent = raw["extends"];
   if (typeof id !== "string" || id.length === 0) {
     throw new DialectError(`${where}: 'id' must be a non-empty string`);
@@ -89,6 +90,8 @@ function validateProfile(raw: unknown, where: string): DialectProfile {
       raw["extends"] === undefined &&
       (features === undefined ||
         (Array.isArray(features) && features.length === 0)) &&
+      (libraries === undefined ||
+        (Array.isArray(libraries) && libraries.length === 0)) &&
       (semantics === undefined ||
         (isRecord(semantics) && Object.keys(semantics).length === 0));
     if (same) return IEC_PROFILE;
@@ -112,6 +115,23 @@ function validateProfile(raw: unknown, where: string): DialectProfile {
   const featureList: string[] = features ?? [];
   const unknown = featureList.find((f) => !KNOWN_FEATURE_SET.has(f));
   if (unknown !== undefined) throw unknownFeature(unknown, where);
+  if (
+    libraries !== undefined &&
+    (!Array.isArray(libraries) ||
+      !libraries.every((l): l is string => typeof l === "string" && l !== ""))
+  ) {
+    throw new DialectError(
+      `${where}: 'libraries' must be an array of library names`,
+    );
+  }
+  const path = libraries?.find(
+    (l) => /[\\/:]|\.stlib$|^\.+$|^\s|\s$/i.test(l) || l.includes("\0"),
+  );
+  if (path !== undefined) {
+    throw new DialectError(
+      `${where}: 'libraries' holds names of libraries, not files: '${path}'`,
+    );
+  }
   if (semantics !== undefined && !isRecord(semantics)) {
     throw new DialectError(`${where}: 'semantics' must be an object`);
   }
@@ -127,6 +147,7 @@ function validateProfile(raw: unknown, where: string): DialectProfile {
     features: [...new Set(featureList as FeatureId[])],
     semantics: {},
   };
+  if (libraries !== undefined) profile.libraries = uniqueLibraries(libraries);
   if (typeof parent === "string") profile.extends = parent;
   return profile;
 }
@@ -154,6 +175,11 @@ function uniqueBy<T>(list: readonly T[], key: (t: T) => string): T[] {
     seen.add(k);
     return true;
   });
+}
+
+/** Library names, each once: they differ by more than letter case. */
+function uniqueLibraries(names: readonly string[]): string[] {
+  return uniqueBy(names, (name) => name.toUpperCase());
 }
 
 function joinPath(dir: string, name: string): string {
@@ -198,14 +224,15 @@ function findProfile(
   return loaded.find((p) => p.id === id);
 }
 
-/** A profile's own features plus everything it inherits through `extends`. */
-function effectiveFeatures(
+/** A profile's own features and libraries plus those it inherits through `extends`. */
+function effectiveContents(
   profile: DialectProfile,
   loaded: readonly DialectProfile[],
   skipped?: ReadonlyMap<string, string>,
-): Set<FeatureId> {
+): { features: Set<FeatureId>; libraries: string[] } {
   const chain: string[] = [];
   const features = new Set<FeatureId>();
+  let libraries: string[] = [];
   let current: DialectProfile = profile;
   for (;;) {
     const seen = chain.indexOf(current.id);
@@ -215,6 +242,7 @@ function effectiveFeatures(
     }
     chain.push(current.id);
     for (const f of current.features) features.add(f);
+    libraries = [...(current.libraries ?? []), ...libraries];
     const parentId: string | undefined = current.extends;
     if (parentId === undefined) break;
     const parent = findProfile(parentId, loaded);
@@ -228,7 +256,7 @@ function effectiveFeatures(
     }
     current = parent;
   }
-  return features;
+  return { features, libraries: uniqueLibraries(libraries) };
 }
 
 function applyFeatureOverrides(
@@ -361,7 +389,7 @@ export function resolveDialect(
   // selected and does not resolve is skipped with a warning.
   for (const profile of [...loaded]) {
     try {
-      effectiveFeatures(profile, loaded, skipped);
+      effectiveContents(profile, loaded, skipped);
     } catch (e) {
       if (
         !(e instanceof DialectError) ||
@@ -399,12 +427,21 @@ export function resolveDialect(
     );
   }
 
-  const features = selected
-    ? effectiveFeatures(selected, loaded)
-    : new Set(DEFAULT_FEATURES);
+  const { features, libraries } = selected
+    ? effectiveContents(selected, loaded)
+    : {
+        features: new Set(DEFAULT_FEATURES),
+        libraries: [...(DEFAULT_PROFILE.libraries ?? [])],
+      };
   applyFeatureOverrides(features, req.features ?? []);
 
-  return { id: selected ? selected.id : null, features, loaded, warnings };
+  return {
+    id: selected ? selected.id : null,
+    features,
+    libraries,
+    loaded,
+    warnings,
+  };
 }
 
 /** Ids of the loaded profiles whose effective features include `f`, sorted. */
@@ -415,7 +452,8 @@ export function profilesWithFeature(
   const id = typeof f === "string" ? f : (f.id as FeatureId);
   const ids = new Set<string>();
   for (const profile of d.loaded) {
-    if (effectiveFeatures(profile, d.loaded).has(id)) ids.add(profile.id);
+    if (effectiveContents(profile, d.loaded).features.has(id))
+      ids.add(profile.id);
   }
   return [...ids].sort();
 }

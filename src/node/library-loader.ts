@@ -11,7 +11,7 @@
  * compile pipeline, the rebuild scripts.
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
@@ -24,6 +24,9 @@ import type {
   StlibArchive,
 } from "../library/library-manifest.js";
 import { dedupeStlibArchives } from "../library/library-base.js";
+import { dialectText, librariesNotIn } from "../library/dialect-libraries.js";
+import type { ResolvedDialect } from "../dialect.js";
+import { findBundledLibsDir } from "./build-utils.js";
 
 /**
  * Load a library manifest from a `.stlib.json` file on disk.
@@ -86,6 +89,48 @@ export function loadStlibFromFile(path: string): StlibArchive {
     );
   }
   return loadStlibFromString(raw, path);
+}
+
+/** The folder of the bundled libraries for those only a dialect loads. */
+const DIALECT_LIBRARIES_FOLDER = "dialects";
+
+function bundledDialectFolders(): string[] {
+  const bundled = findBundledLibsDir();
+  return bundled === null
+    ? []
+    : [join(bundled, DIALECT_LIBRARIES_FOLDER), bundled];
+}
+
+/**
+ * The libraries `dialect` names, from the first of `folders` that has
+ * `<name>.stlib` (default: the bundled ones), without those `loaded` has: a library given by the user replaces the bundled one.
+ */
+export function loadDialectLibraries(
+  dialect: Pick<ResolvedDialect, "id" | "libraries">,
+  loaded: readonly StlibArchive[] = [],
+  folders: readonly string[] = bundledDialectFolders(),
+): StlibArchive[] {
+  const wanted = librariesNotIn(
+    dialect,
+    loaded.map((a) => a.manifest.name),
+  );
+  return wanted.map((name) => {
+    const paths = folders.map((folder) => join(folder, `${name}.stlib`));
+    const path = paths.find((p) => existsSync(p));
+    if (path === undefined) {
+      throw new LibraryManifestError(
+        `${dialectText(dialect)} loads the library '${name}', which is not found` +
+          (paths.length === 0 ? "" : `: there is no ${paths.join(" or ")}`),
+      );
+    }
+    const archive = loadStlibFromFile(path);
+    if (archive.manifest.name.toUpperCase() !== name.toUpperCase()) {
+      throw new LibraryManifestError(
+        `${path} holds the library '${archive.manifest.name}', not '${name}'`,
+      );
+    }
+    return archive;
+  });
 }
 
 /** Each `.stlib` archive in a directory (non-recursive) with its path. */

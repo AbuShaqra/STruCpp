@@ -24,6 +24,7 @@ import {
   AnalysisResult,
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
+import { missingDialectLibraries } from "./library/dialect-libraries.js";
 import { chooseGlobalsByMember } from "./semantic/ambiguous-global-members.js";
 import {
   ambiguousBareNameWarnings,
@@ -2762,6 +2763,28 @@ function runPipeline(
       severity: "warning",
       code: "dialect",
     });
+  }
+  const missingLibraries = missingDialectLibraries(dialect, mergedOptions);
+  if (missingLibraries !== undefined) {
+    errors.push({
+      message: missingLibraries,
+      line: 0,
+      column: 0,
+      severity: "error",
+    });
+    if (!continueOnError) {
+      return {
+        ast,
+        projectModel,
+        symbolTables,
+        errors,
+        warnings,
+        allArchives,
+        mergedOptions,
+        fbInit,
+        stringDefaultLength,
+      };
+    }
   }
   fbInit = hasFeature(dialect.features, FEATURES.fb_init);
   stringByteIndex = hasFeature(dialect.features, FEATURES.string_byte_index);
