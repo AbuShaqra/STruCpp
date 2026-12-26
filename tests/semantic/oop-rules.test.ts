@@ -662,6 +662,49 @@ describe("the access specifier of an OVERRIDE", () => {
     }
   });
 
+  // As XAE 4026.22 and 4024.79: C0286, but PRIVATE over PUBLIC passes
+  it.each([
+    ["PUBLIC", "INTERNAL"],
+    ["PUBLIC", "PROTECTED"],
+    ["PROTECTED", "PUBLIC"],
+    ["PROTECTED", "PRIVATE"],
+    ["PROTECTED", "INTERNAL"],
+    ["INTERNAL", "PUBLIC"],
+    ["INTERNAL", "PRIVATE"],
+    ["INTERNAL", "PROTECTED"],
+  ])("holds without OVERRIDE: %s replaced by %s", (base, own) => {
+    const source = redeclared(base, own);
+    expect(errorsOf(source, TC)).toEqual([message(own, base)]);
+    expect(errorsOf(source, {})).toEqual([]);
+    expect(warningsOf(source, {})).toContain(message(own, base));
+  });
+
+  it("is a warning for PRIVATE over PUBLIC and none where it is the same", () => {
+    expect(errorsOf(redeclared("PUBLIC", "PRIVATE"), TC)).toEqual([]);
+    expect(warningsOf(redeclared("PUBLIC", "PRIVATE"), TC)).toContain(
+      message("PRIVATE", "PUBLIC"),
+    );
+    for (const same of ["PUBLIC", "PROTECTED", "INTERNAL"]) {
+      expect(errorsOf(redeclared(same, same), TC)).toEqual([]);
+      expect(warningsOf(redeclared(same, same), TC)).toEqual([]);
+    }
+    expect(errorsOf(redeclared("PROTECTED", ""), TC)).toEqual([
+      message("PUBLIC", "PROTECTED"),
+    ]);
+  });
+
+  it("is a warning against a library's METHOD, whose archive may lack it", () => {
+    const lib = library(
+      "FUNCTION_BLOCK FA\nMETHOD M : INT\nM := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\n",
+    );
+    const source = `FUNCTION_BLOCK FB EXTENDS FA\nMETHOD PROTECTED M : INT\nM := 2;\nEND_METHOD\nEND_FUNCTION_BLOCK\n${main("y : FB;")}`;
+    const options = { ...TC, libraries: [lib] };
+    expect(errorsOf(source, options)).toEqual([]);
+    expect(warningsOf(source, options)).toContain(
+      message("PROTECTED", "PUBLIC"),
+    );
+  });
+
   it("is PUBLIC when left out, and PROTECTED under iec-3", () => {
     for (const [, options] of VENDOR) {
       expect(warningsOf(redeclared("PUBLIC", "OVERRIDE"), options)).toEqual([]);
@@ -697,6 +740,128 @@ ${main("y : FB;")}`;
     expect(errorsOf(source("PUBLIC"), TC)).toEqual([]);
   });
 
+  it("of a PROPERTY is compared for the GET and SET both have", () => {
+    const get = "GET P := 1; END_GET";
+    const set = "SET v := P; END_SET";
+    const source = (base: string, own: string): string =>
+      `FUNCTION_BLOCK FA VAR v : INT; END_VAR PROPERTY PROTECTED P : INT ${base} END_PROPERTY END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FA PROPERTY P : INT ${own} END_PROPERTY END_FUNCTION_BLOCK
+${main("y : FB;")}`;
+    expect(errorsOf(source(set, get), TC)).toEqual([]);
+    for (const base of [get, `${get} ${set}`]) {
+      expect(errorsOf(source(base, get), TC)).toEqual([
+        "Property 'P' of FUNCTION_BLOCK 'FB' is PUBLIC, the one of 'FA' it overrides is PROTECTED: give both the same access specifier",
+      ]);
+    }
+  });
+
+  const chain = (...properties: string[]): string =>
+    `${properties
+      .map(
+        (p, i) =>
+          `FUNCTION_BLOCK F${i}${i === 0 ? "" : ` EXTENDS F${i - 1}`} ${p} END_PROPERTY END_FUNCTION_BLOCK`,
+      )
+      .join("\n")}\n${main(`y : F${properties.length - 1};`)}`;
+  const GET = "GET P := 1; END_GET";
+  const SET = "SET END_SET";
+
+  it("of a PROPERTY is compared with the nearest GET and SET", () => {
+    const other = (what: string, own: string, base: string): string =>
+      `${what} is ${own}, the one of ${base}: give both the same access specifier`;
+    // OVERRIDE on a PROPERTY that shares no accessor
+    expect(
+      errorsOf(
+        chain(
+          `PROPERTY PROTECTED P : INT ${SET}`,
+          `PROPERTY OVERRIDE P : INT ${GET}`,
+        ),
+        TC,
+      ),
+    ).toEqual([]);
+    // The SET comes from two levels above
+    expect(
+      errorsOf(
+        chain(
+          `PROPERTY PROTECTED P : INT ${SET}`,
+          `PROPERTY P : INT ${GET}`,
+          `PROPERTY P : INT ${GET} ${SET}`,
+        ),
+        TC,
+      ),
+    ).toEqual([
+      other(
+        "Property 'P' of FUNCTION_BLOCK 'F2'",
+        "PUBLIC",
+        "'F0' it overrides is PROTECTED",
+      ),
+    ]);
+    // Only the block in the middle differs from its base
+    expect(
+      errorsOf(
+        chain(
+          `PROPERTY P : INT ${GET}`,
+          "PROPERTY P : INT GET PROTECTED P := 1; END_GET",
+          `PROPERTY PROTECTED P : INT ${GET}`,
+        ),
+        TC,
+      ),
+    ).toEqual([
+      other(
+        "GET of property 'P' of FUNCTION_BLOCK 'F1'",
+        "PROTECTED",
+        "'F0' it overrides is PUBLIC",
+      ),
+    ]);
+  });
+
+  it("cannot reach a PRIVATE PROPERTY by OVERRIDE without a shared accessor", () => {
+    expect(
+      errorsOf(
+        chain(
+          `PROPERTY PRIVATE P : INT ${SET}`,
+          `PROPERTY OVERRIDE P : INT ${GET}`,
+        ),
+        TC,
+      ),
+    ).toEqual([
+      "Property 'P' of FUNCTION_BLOCK 'F1' cannot override the one of 'F0', which is PRIVATE to it",
+    ]);
+  });
+
+  it("is an error for a SET of the sources beside a GET of a library", () => {
+    const lib = library(
+      `FUNCTION_BLOCK FL PROPERTY P : INT ${GET} ${SET} END_PROPERTY END_FUNCTION_BLOCK\n`,
+    );
+    const source = `FUNCTION_BLOCK FM EXTENDS FL PROPERTY P : INT ${SET} END_PROPERTY END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FM PROPERTY PROTECTED P : INT ${GET} ${SET} END_PROPERTY END_FUNCTION_BLOCK
+${main("y : FB;")}`;
+    expect(errorsOf(source, { ...TC, libraries: [lib] })).toEqual([
+      "Property 'P' of FUNCTION_BLOCK 'FB' is PROTECTED, the one of 'FM' it overrides is PUBLIC: give both the same access specifier",
+    ]);
+  });
+
+  it("is a warning for GET PRIVATE over a PUBLIC one", () => {
+    const source = (base: string, own: string): string =>
+      chain(
+        `PROPERTY ${base} P : INT ${GET}`,
+        `PROPERTY P : INT GET ${own} P := 1; END_GET`,
+      );
+    expect(errorsOf(source("", "PRIVATE"), TC)).toEqual([]);
+    expect(warningsOf(source("", "PRIVATE"), TC)).toHaveLength(1);
+    expect(errorsOf(source("PROTECTED", "PRIVATE"), TC)).toHaveLength(1);
+    expect(errorsOf(source("PROTECTED", "PROTECTED"), TC)).toEqual([]);
+  });
+
+  it("is an error against a library's METHOD that is not PUBLIC", () => {
+    const lib = library(
+      "FUNCTION_BLOCK FA\nMETHOD PROTECTED M : INT\nM := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\n",
+    );
+    const source = `FUNCTION_BLOCK FB EXTENDS FA\nMETHOD M : INT\nM := 2;\nEND_METHOD\nEND_FUNCTION_BLOCK\n${main("y : FB;")}`;
+    expect(errorsOf(source, { ...TC, libraries: [lib] })).toEqual([
+      message("PUBLIC", "PROTECTED"),
+    ]);
+  });
+
   it.each(VENDOR)("holds for a PROPERTY (%s)", (_name, options) => {
     const prop = (head: string): string =>
       `PROPERTY ${head} P : INT\nGET\nP := 1;\nEND_GET\nEND_PROPERTY`;
@@ -704,11 +869,16 @@ ${main("y : FB;")}`;
       `FUNCTION_BLOCK FA\n${base}\nEND_FUNCTION_BLOCK
 FUNCTION_BLOCK FB EXTENDS FA\n${own}\nEND_FUNCTION_BLOCK
 ${main("y : FB;")}`;
-    expect(
-      warningsOf(source(prop("PUBLIC"), prop("PROTECTED OVERRIDE")), options),
-    ).toContain(
-      "Property 'P' of FUNCTION_BLOCK 'FB' is PROTECTED, the one of 'FA' it overrides is PUBLIC: give both the same access specifier",
-    );
+    for (const head of ["PROTECTED OVERRIDE", "PROTECTED"]) {
+      expect(
+        (options === TC ? errorsOf : warningsOf)(
+          source(prop("PUBLIC"), prop(head)),
+          options,
+        ),
+      ).toContain(
+        "Property 'P' of FUNCTION_BLOCK 'FB' is PROTECTED, the one of 'FA' it overrides is PUBLIC: give both the same access specifier",
+      );
+    }
     expect(
       errorsOf(source(prop("PRIVATE"), prop("OVERRIDE")), options),
     ).toEqual([

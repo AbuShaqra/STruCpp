@@ -191,35 +191,36 @@ export function missingOverrideProblems(
 const accessText = (m: MethodDeclaration | PropertyDeclaration): string =>
   m.internal === true ? "INTERNAL" : m.visibility;
 
-/** An OVERRIDE keeps the base's access specifier: an error in `iec-3`, a warning elsewhere. */
+/**
+ * A member that replaces a base's keeps its access specifier, written with
+ * OVERRIDE or not. PRIVATE over PUBLIC is a warning outside `iec-3`.
+ */
 export function overrideAccessProblems(
   fb: FunctionBlockDeclaration,
   bases: readonly FunctionBlockDeclaration[],
   iec3: boolean,
   /** Members told of on their own: they replace another library's INTERNAL ones. */
   told: ReadonlySet<MethodDeclaration | PropertyDeclaration> = new Set(),
+  /** Whether a program may not give another access than `base`, the text of `from`'s, says. */
+  refuses: (from: string, base: string) => boolean = () => iec3,
 ): OopProblem[] {
-  type Pair = {
-    own: MethodDeclaration | PropertyDeclaration;
-    base: MethodDeclaration | PropertyDeclaration;
-    from: string;
-  };
-  const pairs: Pair[] = redeclaredMethods(fb, bases);
+  const grade = (own: string, base: string, from: string): typeof error =>
+    iec3 || (!(own === "PRIVATE" && base === "PUBLIC") && refuses(from, base))
+      ? error
+      : warning;
+  const pairs: Overridden[] = redeclaredMethods(fb, bases);
+  const accessors: OopProblem[] = [];
   for (const own of fb.properties) {
-    for (const block of bases) {
-      const base = block.properties.find(
-        (p) => p.name.toUpperCase() === own.name.toUpperCase(),
-      );
-      if (base === undefined) continue;
-      pairs.push({ own, base, from: block.name });
-      break;
-    }
+    const found = accessorOverrides(fb, own, bases, grade, told.has(own));
+    pairs.push(...found.pairs);
+    accessors.push(...found.problems);
   }
-  const accessors = fb.properties.flatMap((own) =>
-    told.has(own) ? [] : accessorOverrideProblems(fb, own, bases),
-  );
   const members = pairs.flatMap(({ own, base, from }) => {
-    if (own.isOverride !== true || told.has(own)) return [];
+    if (told.has(own)) return [];
+    // Under iec-3 the missing OVERRIDE is told; a PRIVATE one is not replaced
+    if (own.isOverride !== true && (iec3 || base.visibility === "PRIVATE")) {
+      return [];
+    }
     const what = `${kindOf(own)} '${own.name}' of FUNCTION_BLOCK '${fb.name}'`;
     if (base.visibility === "PRIVATE") {
       return [
@@ -229,39 +230,50 @@ export function overrideAccessProblems(
         ),
       ];
     }
-    if (accessText(own) === accessText(base) || isLifecycle(own)) return [];
+    const [ownText, baseText] = [accessText(own), accessText(base)];
+    if (ownText === baseText || isLifecycle(own)) return [];
     const why = own.kind === "MethodDeclaration" ? unspecifiedAccess(own) : "";
-    const message = `${what} is ${accessText(own)}${why}, the one of '${from}' it overrides is ${accessText(base)}: give both the same access specifier`;
-    return [(iec3 ? error : warning)(message, own.sourceSpan)];
+    const message = `${what} is ${ownText}${why}, the one of '${from}' it overrides is ${baseText}: give both the same access specifier`;
+    return [grade(ownText, baseText, from)(message, own.sourceSpan)];
   });
   return [...accessors, ...members];
 }
 
-/** A GET or SET keeps the access of the one it replaces, and a PRIVATE one is not replaced. */
-function accessorOverrideProblems(
+interface Overridden {
+  own: MethodDeclaration | PropertyDeclaration;
+  base: MethodDeclaration | PropertyDeclaration;
+  from: string;
+}
+
+/**
+ * Each GET and SET of `own` against the nearest one it replaces: the problems
+ * of those with a specifier of their own, and the PROPERTYs to compare for the
+ * others, one for each different access.
+ */
+function accessorOverrides(
   fb: FunctionBlockDeclaration,
   own: PropertyDeclaration,
   bases: readonly FunctionBlockDeclaration[],
-): OopProblem[] {
-  return (["getter", "setter"] as const).flatMap((accessor) => {
-    if (own[accessor] === undefined) return [];
-    const from = bases.find((b) =>
-      b.properties.some(
-        (p) =>
-          p.name.toUpperCase() === own.name.toUpperCase() &&
-          p[accessor] !== undefined,
-      ),
-    );
-    const base = from?.properties.find(
-      (p) =>
-        p.name.toUpperCase() === own.name.toUpperCase() &&
-        p[accessor] !== undefined,
-    );
-    if (from === undefined || base === undefined) return [];
+  grade: (own: string, base: string, from: string) => typeof error,
+  /** Only what a PRIVATE accessor refuses is still to be told. */
+  privateOnly: boolean,
+): { problems: OopProblem[]; pairs: Overridden[] } {
+  const problems: OopProblem[] = [];
+  const pairs: Overridden[] = [];
+  for (const accessor of ["getter", "setter"] as const) {
+    if (own[accessor] === undefined) continue;
+    const has = (p: PropertyDeclaration): boolean =>
+      p.name.toUpperCase() === own.name.toUpperCase() &&
+      p[accessor] !== undefined;
+    const from = bases.find((b) => b.properties.some(has));
+    const base = from?.properties.find(has);
+    if (from === undefined || base === undefined) continue;
     const specifier = accessor === "getter" ? "getterAccess" : "setterAccess";
-    // Without a specifier of either accessor the PROPERTY's rules apply
     if (own[specifier] === undefined && base[specifier] === undefined) {
-      return [];
+      if (!pairs.some((p) => p.from === from.name)) {
+        pairs.push({ own, base, from: from.name });
+      }
+      continue;
     }
     const ownText = accessorAccessText(accessorAccess(own, accessor));
     const baseText = accessorAccessText(accessorAccess(base, accessor));
@@ -269,22 +281,36 @@ function accessorOverrideProblems(
     const what = `${name} of property '${own.name}' of FUNCTION_BLOCK '${fb.name}'`;
     const at = own[specifier]?.span ?? own.sourceSpan;
     if (baseText === "PRIVATE") {
-      return [
+      problems.push(
         error(
           `${what} cannot override the one of '${from.name}', which is PRIVATE to it`,
           at,
         ),
-      ];
+      );
+    } else if (ownText !== baseText && !privateOnly) {
+      problems.push(
+        grade(
+          ownText,
+          baseText,
+          from.name,
+        )(
+          `${what} is ${ownText}, the one of '${from.name}' it overrides is ${baseText}: give both the same access specifier`,
+          at,
+        ),
+      );
     }
-    return ownText === baseText
-      ? []
-      : [
-          error(
-            `${what} is ${ownText}, the one of '${from.name}' it overrides is ${baseText}: give both the same access specifier`,
-            at,
-          ),
-        ];
-  });
+  }
+  // OVERRIDE names the PROPERTY itself, also where no accessor is shared
+  if (own.isOverride === true && pairs.length + problems.length === 0) {
+    const named = (p: PropertyDeclaration): boolean =>
+      p.name.toUpperCase() === own.name.toUpperCase();
+    const from = bases.find((b) => b.properties.some(named));
+    const base = from?.properties.find(named);
+    if (from !== undefined && base?.visibility === "PRIVATE") {
+      pairs.push({ own, base, from: from.name });
+    }
+  }
+  return { problems, pairs };
 }
 
 /** Why a METHOD written without an access specifier is PROTECTED; empty for any other. */
