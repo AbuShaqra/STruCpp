@@ -14,7 +14,13 @@
  * See docs/DIALECTS.md "Library namespaces".
  */
 
-import type { ASTNode, CompilationUnit, TestFile } from "../frontend/ast.js";
+import type {
+  ASTNode,
+  CompilationUnit,
+  FunctionCallExpression,
+  FunctionDeclaration,
+  TestFile,
+} from "../frontend/ast.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
@@ -28,6 +34,8 @@ import {
   libraryStNamespace,
   type SiblingLibraryNamespace,
 } from "./library-namespaces.js";
+import { isStandardFunctionName } from "../library/library-merged-declarations.js";
+import { fitsDeclaredFunction } from "./library-overload.js";
 import { spellingsOf } from "./declared-spellings.js";
 import type { NameLocator } from "./iec3-rules.js";
 import {
@@ -57,6 +65,8 @@ export interface AmbiguousName {
   name: string;
   /** The declaring libraries, in load order: the first is the one used. */
   declarers: readonly Declarer[];
+  /** A call the first's FUNCTION does not fit: it calls the standard one. */
+  callsStandard?: true;
 }
 
 /** Each upper-cased ambiguous name → how it is declared. */
@@ -172,7 +182,10 @@ export function ambiguousNameWarning(ambiguous: AmbiguousName): string {
         : "";
   return (
     `'${name}' is ambiguous: the libraries ${listed} declare it, and the bare name ` +
-    `takes the declaration of '${declarers[0]!.library}', the first loaded${hint}`
+    (ambiguous.callsStandard === true
+      ? "calls the standard function, as the arguments do not fit the first loaded"
+      : `takes the declaration of '${declarers[0]!.library}', the first loaded`) +
+    hint
   );
 }
 
@@ -266,11 +279,63 @@ export function siblingBareNameWarnings(
     });
   }
   if (ambiguous.size === 0) return [];
+  // Upper-cased `library name` of what a call may mean: no type or block
+  const functions = new Map<string, FunctionDeclaration>();
+  for (const fn of ast.functions) {
+    functions.set(`${ownerOf(fn)} ${fn.name.toUpperCase()}`, fn);
+  }
+  const globals = new Set(
+    ast.globalVarBlocks.flatMap((b) =>
+      b.declarations.flatMap((d) =>
+        d.names.map((n) => `${ownerOf(b)} ${n.toUpperCase()}`),
+      ),
+    ),
+  );
+  /** `name` as `call` may mean it; undefined where only one is meant, or a standard FUNCTION. */
+  const asCalled = (
+    upper: string,
+    name: AmbiguousName,
+    call: FunctionCallExpression,
+  ): AmbiguousName | undefined => {
+    const keyOf = (d: Declarer): string =>
+      `${d.library.toUpperCase()} ${upper}`;
+    const meant = name.declarers.filter(
+      (d) => functions.has(keyOf(d)) || globals.has(keyOf(d)),
+    );
+    const [first] = meant;
+    if (
+      first === undefined ||
+      new Set(meant.map((d) => standsFor(upper, d.library).toUpperCase()))
+        .size < 2
+    ) {
+      return undefined;
+    }
+    const isFitting = (d: Declarer): boolean => {
+      const fn = functions.get(keyOf(d));
+      return fn === undefined || fitsDeclaredFunction(call, fn);
+    };
+    if (!isStandardFunctionName(upper) || isFitting(first)) {
+      return { ...name, declarers: meant };
+    }
+    return meant.some(isFitting)
+      ? { ...name, declarers: meant, callsStandard: true }
+      : undefined;
+  };
+  const rule: NameRule = {
+    bare: (upper, _position, call) => {
+      const name = ambiguous.get(upper);
+      const used =
+        name && call !== undefined && !call.functionName.includes(".")
+          ? asCalled(upper, name, call)
+          : name;
+      return used && ambiguousNameWarning(used);
+    },
+  };
   const warnings: CompileError[] = [];
   for (const sibling of siblings) {
     const view = ownedBy(ast, sibling.name.toUpperCase(), ownerOf);
     const c = new UseCollector(
-      warningsFor(ambiguous),
+      rule,
       namespaces,
       declaredNames(view),
       locate,

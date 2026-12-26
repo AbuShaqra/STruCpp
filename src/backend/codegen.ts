@@ -331,6 +331,7 @@ import {
   adapterName,
   planSignatures,
   type AdaptedMember,
+  type ProvidedAccessor,
   type BlockAncestor,
   type SignaturePlan,
 } from "./signature-adapters.js";
@@ -5990,8 +5991,8 @@ export class CodeGenerator {
       this.generatePropertyDeclarations(fb.properties);
     }
 
-    this.emitAdaptedNames(fb);
-    this.emitInheritedInterfaceOverrides(fb);
+    const used = this.emitAdaptedNames(fb);
+    this.emitInheritedInterfaceOverrides(fb, used);
 
     if (this.fbInitPlan?.needsMembers(fb) === true) {
       this.emitHeader("");
@@ -6184,18 +6185,24 @@ export class CodeGenerator {
           ).map((n) => n.toUpperCase()),
         ]);
         if (member.kind === "property") {
-          const { wanted, provided } = member;
+          const { wanted, getter, setter } = member;
           const type = this.mapTypeRefToCpp(wanted.type);
-          const own = this.mapTypeRefToCpp(provided.type);
-          const { from } = member;
           // Of one C++ type the base's is overridden here: a virtual call comes back
-          const direct =
+          const directly = (
+            { provided, from }: ProvidedAccessor,
+            own: string,
+          ): string | undefined =>
             adapter.onBlock === true &&
             from.name.toUpperCase() !== fb.name.toUpperCase() &&
             provided.isAbstract !== true
               ? `std::is_same<${type}, ${own}>::value`
               : undefined;
-          if (wanted.getter) {
+          if (getter) {
+            const { provided, from } = getter;
+            const direct = directly(
+              getter,
+              this.mapTypeRefToCpp(provided.type),
+            );
             const get = `static_cast<const ${fb.name}&>(*this).get_${provided.name}()`;
             add(
               `${type} get_${wanted.name}(${this.ownTypeParam("P", wanted.name, type, false)})`,
@@ -6203,7 +6210,10 @@ export class CodeGenerator {
               `return static_cast<${type}>(${direct === undefined ? get : `${direct} ? ${from.cppName}::get_${provided.name}() : ${get}`});`,
             );
           }
-          if (wanted.setter) {
+          if (setter) {
+            const { provided, from } = setter;
+            const own = this.mapTypeRefToCpp(provided.type);
+            const direct = directly(setter, own);
             add(
               `void set_${wanted.name}(${type} ${wanted.name})`,
               "",
@@ -6316,26 +6326,72 @@ export class CodeGenerator {
   /** `using` lines for the members a base block provides beside an adapter's of their name. */
   private emitAdaptedNames(
     fb: CompilationUnit["functionBlocks"][number],
-  ): void {
+  ): ReadonlySet<string> {
     const names = new Set<string>();
     for (const adapter of this.signaturePlan().adapters.get(
       fb.name.toUpperCase(),
     ) ?? []) {
       for (const { member } of adapter.members) {
-        const { from, provided } = member;
-        if (from.name.toUpperCase() === fb.name.toUpperCase()) continue;
+        const inherited = (from: { name: string }): boolean =>
+          from.name.toUpperCase() !== fb.name.toUpperCase();
         if (member.kind === "method") {
+          const { from, provided } = member;
+          if (!inherited(from)) continue;
           names.add(
             `${from.cppName}::${this.methodCppName(from.name, provided.name)}`,
           );
           continue;
         }
-        const { getter, setter } = member.provided;
-        if (getter) names.add(`${from.cppName}::get_${provided.name}`);
-        if (setter) names.add(`${from.cppName}::set_${provided.name}`);
+        for (const [prefix, accessor] of [
+          ["get", member.getter],
+          ["set", member.setter],
+        ] as const) {
+          if (accessor === undefined || !inherited(accessor.from)) continue;
+          names.add(
+            `${accessor.from.cppName}::${prefix}_${accessor.provided.name}`,
+          );
+        }
+      }
+    }
+    // An own METHOD, or a forward to an interface's, would hide a base's of
+    // another ST name and its C++ name
+    const declared = fb.methods.map((m) => ({
+      name: m.name,
+      cppName: this.methodCppName(fb.name, m.name),
+    }));
+    const seen = new Set<string>();
+    const queue = [...(fb.implements ?? [])];
+    for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
+      const itf =
+        this.ast && declarationNamed(this.ast.interfaces, name.toUpperCase());
+      if (!itf || seen.has(itf.name)) continue;
+      seen.add(itf.name);
+      queue.push(...(itf.extends ?? []));
+      for (const m of itf.methods) {
+        declared.push({
+          name: m.name,
+          cppName: this.methodCppName(itf.name, m.name),
+        });
+      }
+    }
+    for (const { name, cppName } of declared) {
+      for (const a of this.blockAncestors(fb)) {
+        if (
+          a.methods.some(
+            (m) =>
+              m.visibility !== "PRIVATE" &&
+              m.name.toUpperCase() !== name.toUpperCase() &&
+              this.methodCppName(a.name, m.name).toUpperCase() ===
+                cppName.toUpperCase(),
+          )
+        ) {
+          names.add(`${a.cppName}::${cppName}`);
+          break;
+        }
       }
     }
     for (const name of names) this.emitHeader(`    using ${name};`);
+    return names;
   }
 
   /**
@@ -6345,6 +6401,8 @@ export class CodeGenerator {
    */
   private emitInheritedInterfaceOverrides(
     fb: CompilationUnit["functionBlocks"][number],
+    /** What `using` lines name already. */
+    used: ReadonlySet<string>,
   ): void {
     const ast = this.ast;
     if (!ast) return;
@@ -6433,7 +6491,10 @@ export class CodeGenerator {
           done.add(key);
           const target = this.methodCppName(a.name, base.name);
           // The interface's class of that name would make it ambiguous
-          if (named.has(target.toUpperCase())) {
+          if (
+            named.has(target.toUpperCase()) &&
+            !used.has(`${a.cppName}::${target}`)
+          ) {
             lines.push(`    using ${a.cppName}::${target};`);
           }
           lines.push(

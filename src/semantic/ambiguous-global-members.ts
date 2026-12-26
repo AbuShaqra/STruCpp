@@ -40,6 +40,8 @@ interface Declarer {
   namespace: string;
   /** Of its global: the members, undefined when not known. Absent: it is no global. */
   members?: () => MemberNames | undefined;
+  /** Its global is a block's instance, which has no bits. */
+  isBlock?: boolean;
 }
 
 /** The libraries compiled together, before any of their names changes. */
@@ -49,6 +51,39 @@ export interface GroupUnits {
 }
 
 type Declarers = ReadonlyMap<string, readonly Declarer[]>;
+
+/** Upper-cased names that some POU of `ast` declares as a constant. */
+function localConstantNames(ast: CompilationUnit): ReadonlySet<string> {
+  return new Set(
+    [...ast.functions, ...ast.functionBlocks, ...ast.programs]
+      .flatMap((pou) => [
+        ...pou.varBlocks,
+        ...("methods" in pou ? pou.methods.flatMap((m) => m.varBlocks) : []),
+      ])
+      .filter((b) => b.isConstant)
+      .flatMap((b) => b.declarations.flatMap((d) => d.names))
+      .map((n) => n.toUpperCase()),
+  );
+}
+
+/** Upper-cased global constants, which `w.BIT` may name a bit of `w` with. */
+function constantNames(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+): ReadonlySet<string> {
+  return new Set(
+    [
+      ...ast.globalVarBlocks
+        .filter((b) => b.isConstant)
+        .flatMap((b) => b.declarations.flatMap((d) => d.names)),
+      ...archives.flatMap((a) =>
+        (a.manifest.globals ?? [])
+          .filter((g) => g.constant === true)
+          .map((g) => g.name),
+      ),
+    ].map((n) => n.toUpperCase()),
+  );
+}
 
 /** Each upper-cased name of a global → the libraries declaring the name, the first used first. */
 function declarersOf(
@@ -68,6 +103,14 @@ function declarersOf(
     else if (declarer.members !== undefined) known.members ??= declarer.members;
   };
   const loaded = new MemberLookup(undefined, archives);
+  const blocks = new Set(
+    [
+      ...ast.functionBlocks,
+      ...archives.flatMap((a) => a.manifest.functionBlocks),
+    ].map((b) => b.name.toUpperCase()),
+  );
+  const isBlock = (type: string): boolean =>
+    blocks.has(type.slice(type.lastIndexOf(".") + 1).toUpperCase());
   for (const archive of archives) {
     const m = archive.manifest;
     if (m.name === STD_FUNCTIONS_LIBRARY) continue;
@@ -81,7 +124,11 @@ function declarersOf(
       if (d.internal !== true) add(d.name, { ...from });
     }
     for (const g of m.globals ?? []) {
-      add(g.name, { ...from, members: () => loaded.ofGlobal(g, m) });
+      add(g.name, {
+        ...from,
+        members: () => loaded.ofGlobal(g, m),
+        isBlock: isBlock(g.type),
+      });
     }
   }
   for (const sibling of group?.siblings ?? []) {
@@ -118,7 +165,9 @@ function declarersOf(
             archives,
           ).ofReference(d.type);
         };
-        for (const name of d.names) add(name, { ...from, members });
+        for (const name of d.names) {
+          add(name, { ...from, members, isBlock: isBlock(d.type.name) });
+        }
       }
     }
   }
@@ -186,6 +235,10 @@ class MemberChooser {
 
   constructor(
     private readonly declarers: Declarers,
+    private readonly constants: {
+      global: ReadonlySet<string>;
+      local: ReadonlySet<string>;
+    },
     private readonly declared: SourceNames,
     /** Upper-cased library whose unit it is, its namespace and its lists. */
     private readonly own?: {
@@ -234,6 +287,14 @@ class MemberChooser {
       (d) => d.library.toUpperCase() !== this.own?.library,
     );
     if (first === undefined || has(first) !== false) return;
+    const bit = member.toUpperCase();
+    if (
+      first.isBlock !== true &&
+      first.members?.()?.size === 0 &&
+      (locals.has(bit) ? this.constants.local : this.constants.global).has(bit)
+    ) {
+      return;
+    }
     const meant = others.find((d) => has(d) === true);
     if (meant === undefined) return;
     const space = meant.namespace.toUpperCase();
@@ -290,30 +351,45 @@ export function chooseGlobalsByMember(
 ): CompileError[] {
   const declarers = declarersOf(ast, archives, group);
   if (declarers.size === 0) return [];
+  const constants = {
+    global: constantNames(ast, archives),
+    local: localConstantNames(ast),
+  };
   const choosers: MemberChooser[] = [];
   const listNames = (unit: CompilationUnit): string[] =>
     unit.globalVarBlocks.flatMap((b) => b.globalListName?.toUpperCase() ?? []);
   if (group === undefined) {
-    const chooser = new MemberChooser(declarers, declaredNames(ast), {
-      library: "",
-      hidden: new Set(listNames(ast)),
-    });
+    const chooser = new MemberChooser(
+      declarers,
+      constants,
+      declaredNames(ast),
+      {
+        library: "",
+        hidden: new Set(listNames(ast)),
+      },
+    );
     collectUses(chooser.collector(), ast, ast, archives);
     choosers.push(chooser);
   }
   for (const { name, stNamespace } of group?.siblings ?? []) {
     const library = name.toUpperCase();
     const view = ownedBy(ast, library, group!.ownerOf);
-    const chooser = new MemberChooser(declarers, declaredNames(view), {
-      library,
-      hidden: new Set([stNamespace.toUpperCase(), ...listNames(view)]),
-    });
+    const chooser = new MemberChooser(
+      declarers,
+      constants,
+      declaredNames(view),
+      {
+        library,
+        hidden: new Set([stNamespace.toUpperCase(), ...listNames(view)]),
+      },
+    );
     collectUses(chooser.collector(), view, ast, archives);
     choosers.push(chooser);
   }
   for (const testFile of testFiles) {
     const chooser = new MemberChooser(
       declarers,
+      constants,
       testFileDeclaredNames(testFile, ast),
       { library: "", hidden: new Set(listNames(ast)) },
     );

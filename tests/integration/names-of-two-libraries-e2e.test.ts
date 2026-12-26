@@ -96,6 +96,30 @@ const RUNS: Array<[string, Sources, string, string]> = [
     order,
     "80",
   ]),
+  ...["LB+LE+LC", "|LB LE LC"].map(
+    (order): [string, Sources, string, string] => [
+      "a bit a constant names is no member",
+      {
+        LB: "VAR_GLOBAL ld : WORD := 6; END_VAR\nVAR_GLOBAL CONSTANT e : INT := 1; END_VAR\n",
+        LE: RECORDS.LE,
+        LC: result("SEL(ld.e, 10, 20)"),
+      },
+      order,
+      "20",
+    ],
+  ),
+  ...["LB+LE+LC", "|LB LE LC"].map(
+    (order): [string, Sources, string, string] => [
+      "a member with the name of a local variable",
+      {
+        LB: "VAR_GLOBAL ld : WORD := 6; END_VAR\n",
+        LE: RECORDS.LE,
+        LC: "FUNCTION F_LC : INT\nVAR e : INT; END_VAR\ne := ld.e;\nF_LC := e;\nEND_FUNCTION\n",
+      },
+      order,
+      "80",
+    ],
+  ),
   [
     "a FUNCTION max alone, as a group",
     { LB: sum(50), LC: result("MAX(1, 2)") },
@@ -170,6 +194,41 @@ int main() {
   it("a program reads the member only the second library's global has", () => {
     const { archives } = build(RECORDS, "LB+LE");
     expect(run(MAIN.replace("F_LC()", "ld.e + ld.red"), archives)).toBe("87");
+  });
+});
+
+describe("the warning at a call in a group", () => {
+  const warned = (sources: Sources, order: string): string[] =>
+    build(sources, order).warnings.filter((w) => w.includes("ambiguous"));
+  const two = { LB: sum(50), LE: sum(70) };
+
+  it("is given where two FUNCTIONs fit", () => {
+    expect(
+      warned({ ...two, LC: result("MAX(1, 2)") }, "|LE LB LC").join(),
+    ).toContain("takes the declaration of 'LE'");
+  });
+
+  it("tells that the standard function is called where only the second fits", () => {
+    const LE = sum(70).replace("i1, i2 :", "i1, i2, i3 :");
+    const sources = { LB: sum(50), LE, LC: result("MAX(1, 2, 3)") };
+    expect(warned(sources, "|LB LE LC").join()).toContain(
+      "calls the standard function",
+    );
+  });
+
+  it("is not given where the standard function is called", () => {
+    for (const sources of [
+      { LB: BLOCK_MAX, LE: BLOCK_MAX, LC: result("MAX(1, 2)") },
+      { ...two, LC: result("MAX(1, 2, 3)") },
+      { ...two, LC: result("MAX(IN1 := 1, IN2 := 2)") },
+    ]) {
+      expect(warned(sources, "|LB LE LC")).toEqual([]);
+    }
+  });
+
+  it("is not given where only one FUNCTION can be meant", () => {
+    const sources = { LB: sum(50), LE: BLOCK_MAX, LC: result("MAX(1, 2)") };
+    expect(warned(sources, "|LE LB LC")).toEqual([]);
   });
 });
 

@@ -43,9 +43,16 @@ export type AdaptedMember =
   | {
       kind: "property";
       wanted: PropertyDeclaration;
-      provided: PropertyDeclaration;
-      from: BlockAncestor;
+      /** GET and SET may come from two levels. */
+      getter?: ProvidedAccessor;
+      setter?: ProvidedAccessor;
     };
+
+/** The nearest declaration of an accessor. */
+export interface ProvidedAccessor {
+  provided: PropertyDeclaration;
+  from: BlockAncestor;
+}
 
 export interface SignatureAdapter {
   /** The interface in the block's base clause. */
@@ -163,25 +170,41 @@ export function planSignatures(
         }
         for (const wanted of owner.properties) {
           const upper = wanted.name.toUpperCase();
-          const has = (p: PropertyDeclaration): boolean =>
-            p.name.toUpperCase() === upper;
           const provides = (c: BlockAncestor): boolean =>
-            c.properties.some(has);
-          const from = chain.find(provides);
-          const provided = from?.properties.find(has);
+            c.properties.some((p) => p.name.toUpperCase() === upper);
+          const nearest = (
+            has: "getter" | "setter",
+          ): ProvidedAccessor | undefined => {
+            for (const from of chain) {
+              const provided = from.properties.find(
+                (p) => p.name.toUpperCase() === upper && p[has] !== undefined,
+              );
+              if (provided !== undefined) return { provided, from };
+            }
+            return undefined;
+          };
+          const getter = wanted.getter && nearest("getter");
+          const setter = wanted.setter && nearest("setter");
           if (
-            from === undefined ||
-            provided === undefined ||
             done.has(wanted) ||
             settled(owner, provides) ||
-            cppType(wanted.type) === cppType(provided.type)
+            ![getter, setter].some(
+              (a) =>
+                a !== undefined &&
+                cppType(wanted.type) !== cppType(a.provided.type),
+            )
           ) {
             continue;
           }
           done.add(wanted);
           members.push({
             owner,
-            member: { kind: "property", wanted, provided, from },
+            member: {
+              kind: "property",
+              wanted,
+              ...(getter !== undefined ? { getter } : {}),
+              ...(setter !== undefined ? { setter } : {}),
+            },
           });
         }
       }
