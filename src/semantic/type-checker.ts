@@ -13,6 +13,16 @@
 import { forTargetText } from "../frontend/for-target.js";
 import { bitRuns } from "../backend/bit-runs.js";
 import { escapingAddresses } from "./escaping-addresses.js";
+import {
+  addressInputs,
+  builtinMemoryFunction,
+  libraryMemoryFunction,
+  numericInputs,
+  readAddresses,
+  writtenAddresses,
+  type FunctionRole,
+  type MemoryFunction,
+} from "./memory-roles.js";
 import { declaredBeside } from "../library/clash-renames.js";
 import { isBundledFormOf } from "../library/dialect-precedence.js";
 import {
@@ -679,6 +689,13 @@ type InOutValueKind =
   | "array"
   | "pointer"
   | "reference";
+
+/** `NULL` where a number is taken: the number 0. */
+function nullAsZero(value: LiteralExpression): void {
+  value.literalType = "INT";
+  value.value = 0;
+  value.rawValue = "0";
+}
 
 /** An input or in-out parameter of a call, in declaration order. */
 interface CallInput {
@@ -1676,14 +1693,6 @@ function enumOperatorMessage(operator: string, enumType: IECType): string {
 // =============================================================================
 // Strict mode helpers
 // =============================================================================
-
-/** The inputs of each memory builtin that take an address. */
-const MEMORY_ADDRESS_PARAMS: Readonly<Record<string, readonly string[]>> = {
-  MEMCPY: ["DESTADDR", "SRCADDR"],
-  MEMSET: ["DESTADDR"],
-  MEMMOVE: ["DESTADDR", "SRCADDR"],
-  MEMCMP: ["PBUF1", "PBUF2"],
-};
 
 /** A bare `THIS`: no member, subscript or dereference. */
 function isBareThis(e: Expression): e is VariableExpression {
@@ -8130,25 +8139,40 @@ export class TypeChecker {
     return type;
   }
 
-  /** The arguments of a memory builtin bound to its parameter names. */
-  private memoryBuiltinBindings(
+  /** The memory function `upper` names: a library's FUNCTION with a role, or a built-in one. */
+  private memoryFunctionNamed(
+    upper: string,
+  ): (MemoryFunction & { builtin: boolean }) | undefined {
+    const declared = this.symbolTables.lookupFunction(upper);
+    const library = libraryMemoryFunction(declared);
+    if (library !== undefined) return { ...library, builtin: false };
+    const builtin = builtinMemoryFunction(upper);
+    return builtin === undefined ? undefined : { ...builtin, builtin: true };
+  }
+
+  /** The arguments of a call of a memory function bound to its parameter names. */
+  private memoryCallBindings(
     expr: FunctionCallExpression,
     scope: Scope,
-  ): { fn: string; bound: Map<string, Argument> } | undefined {
+  ):
+    | {
+        fn: string;
+        role: FunctionRole;
+        builtin: boolean;
+        bound: Map<string, Argument>;
+      }
+    | undefined {
     const fn = expr.functionName.toUpperCase();
-    const params =
-      fn === "MEMCPY"
-        ? ["DESTADDR", "SRCADDR", "N"]
-        : fn === "MEMSET"
-          ? ["DESTADDR", "FILLBYTE", "N"]
-          : fn === "MEMMOVE"
-            ? ["DESTADDR", "SRCADDR", "N"]
-            : fn === "MEMCMP"
-              ? ["PBUF1", "PBUF2", "N"]
-              : undefined;
-    if (params === undefined || !this.isStandardFunctionCall(expr, scope)) {
+    const memory = this.memoryFunctionNamed(fn);
+    if (
+      memory === undefined ||
+      (memory.builtin
+        ? !this.isStandardFunctionCall(expr, scope)
+        : this.callsOwnDeclaration(expr, scope))
+    ) {
       return undefined;
     }
+    const { role, builtin, inputs: params } = memory;
     const args = stripEnEno([...expr.arguments]);
     const claimed = new Set(
       args.flatMap((a) => (a.name === undefined ? [] : [a.name.toUpperCase()])),
@@ -8167,7 +8191,7 @@ export class TypeChecker {
       }
       if (param !== undefined) bound.set(param, arg);
     }
-    return { fn, bound };
+    return { fn, role, builtin, bound };
   }
 
   /** `MEMCPY(p, THIS, n)`: a bare THIS as an address input is the own instance's address. */
@@ -8176,9 +8200,10 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (this.currentFBName === undefined) return;
-    const builtin = this.memoryBuiltinBindings(expr, scope);
-    for (const param of MEMORY_ADDRESS_PARAMS[builtin?.fn ?? ""] ?? []) {
-      const value = builtin?.bound.get(param)?.value;
+    const memory = this.memoryCallBindings(expr, scope);
+    if (memory === undefined) return;
+    for (const param of addressInputs(memory.role)) {
+      const value = memory.bound.get(param)?.value;
       if (value !== undefined) {
         this.thisOperandAsAddress(unparenthesized(value));
       }
@@ -8201,25 +8226,64 @@ export class TypeChecker {
     );
   }
 
+  /** What {@link validateMemoryArguments} said of a call's arguments. */
+  private readonly memoryRefusals = new WeakMap<
+    FunctionCallExpression,
+    CompileError[]
+  >();
+
+  /** Leaves out the general checks' errors for the arguments of `expr` a memory check refused; `from`: the first error of the call. */
+  private keepMemoryRefusals(expr: FunctionCallExpression, from: number): void {
+    const refusals = this.memoryRefusals.get(expr);
+    if (refusals === undefined) return;
+    this.memoryRefusals.delete(expr);
+    const own = this.errors.splice(from);
+    this.errors.push(
+      ...own.filter(
+        (e) =>
+          refusals.includes(e) ||
+          !refusals.some(
+            (r) =>
+              r.line === e.line && r.column === e.column && r.file === e.file,
+          ),
+      ),
+    );
+  }
+
+  /** Arguments of a library's memory function that {@link validateMemoryArguments} checks in place of the general check. */
+  private readonly memoryArguments = new WeakSet<Argument>();
+
   /**
-   * Memory builtins take addresses and byte counts: refuse a REFERENCE TO
+   * Memory functions take addresses and byte counts: refuse a REFERENCE TO
    * value (it passes the referent's value, not its address) and non-address
    * values, and check the byte size and fill byte conversions.
    */
-  private validateMemoryBuiltinArguments(
+  private validateMemoryArguments(
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    const builtin = this.memoryBuiltinBindings(expr, scope);
-    if (builtin === undefined) return;
-    if (!hasFeature(this.features, FEATURES.memory_builtins)) {
-      this.refuseVendorCall(expr, FEATURES.memory_builtins, builtin.fn);
+    const before = this.errors.length;
+    this.checkMemoryArguments(expr, scope);
+    if (this.errors.length > before) {
+      this.memoryRefusals.set(expr, this.errors.slice(before));
+    }
+  }
+
+  private checkMemoryArguments(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const memory = this.memoryCallBindings(expr, scope);
+    if (memory === undefined) return;
+    const { fn, role, builtin, bound } = memory;
+    if (builtin && !hasFeature(this.features, FEATURES.memory_builtins)) {
+      this.refuseVendorCall(expr, FEATURES.memory_builtins, fn);
       return;
     }
-    const { fn, bound } = builtin;
-    for (const param of MEMORY_ADDRESS_PARAMS[fn] ?? []) {
+    for (const param of addressInputs(role)) {
       const arg = bound.get(param);
       if (arg === undefined) continue;
+      if (!builtin) this.memoryArguments.add(arg);
       const value = arg.value;
       const inner = unparenthesized(value);
       if (inner.kind === "LiteralExpression" && inner.literalType === "NULL") {
@@ -8270,18 +8334,23 @@ export class TypeChecker {
         value.sourceSpan.file,
       );
     }
-    const numericParams: Array<[string, string]> =
-      fn === "MEMSET"
-        ? [
-            ["FILLBYTE", "USINT"],
-            ["N", "UDINT"],
-          ]
-        : fn === "MEMMOVE" || fn === "MEMCMP" || fn === "MEMCPY"
-          ? [["N", "UDINT"]]
-          : [];
-    for (const [param, targetName] of numericParams) {
+    for (const [param, targetName] of numericInputs(role)) {
       const arg = bound.get(param);
       if (arg === undefined) continue;
+      if (!builtin) {
+        // Its declared type has the general check, which lets a REAL pass
+        const kind = this.operandElementaryName(arg.value, scope);
+        if (kind === "REAL" || kind === "LREAL") {
+          this.memoryArguments.add(arg);
+          this.addError(
+            `Argument '${param}' of '${fn}' expects ANY_INT, got ${kind}`,
+            arg.value.sourceSpan.startLine,
+            arg.value.sourceSpan.startCol,
+            arg.value.sourceSpan.file,
+          );
+        }
+        continue;
+      }
       const targetType = this.elementaryTypes[targetName];
       if (targetType === undefined) continue;
       const value = arg.value;
@@ -8356,13 +8425,15 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    const builtin = this.memoryBuiltinBindings(expr, scope);
-    if (builtin === undefined) return;
-    if (!hasFeature(this.features, FEATURES.memory_builtins)) return;
-    const { fn, bound } = builtin;
-    if (fn !== "MEMCPY" && fn !== "MEMSET" && fn !== "MEMMOVE") return;
-    const dest = bound.get("DESTADDR")?.value;
-    const src = fn === "MEMSET" ? undefined : bound.get("SRCADDR")?.value;
+    const memory = this.memoryCallBindings(expr, scope);
+    if (memory === undefined) return;
+    const { fn, role, builtin, bound } = memory;
+    if (builtin && !hasFeature(this.features, FEATURES.memory_builtins)) return;
+    const [written] = writtenAddresses(role);
+    if (written === undefined) return;
+    const [read] = readAddresses(role);
+    const dest = bound.get(written)?.value;
+    const src = read === undefined ? undefined : bound.get(read)?.value;
     const held =
       dest === undefined ? undefined : this.addressedFbHolder(dest, scope);
     if (held === undefined) return;
@@ -17697,7 +17768,9 @@ export class TypeChecker {
     if (this.refuseQualifiedStandardName(expr)) return undefined;
     const errorsBefore = this.errors.length;
     delete expr.comparisonOperator;
+    const before = this.errors.length;
     const type = this.inferCallType(expr, scope);
+    this.keepMemoryRefusals(expr, before);
     if (this.errors.length === errorsBefore) {
       const sum =
         this.arithmeticAsOperator(expr, scope) ??
@@ -18843,13 +18916,16 @@ export class TypeChecker {
     if (
       expr.arguments.some(
         ({ value }) =>
-          value.kind === "VariableExpression" ||
-          (value.kind === "LiteralExpression" && value.literalType === "NULL"),
+          value.kind === "VariableExpression" || isNullLiteral(value),
       )
     ) {
       const inputs = this.argumentInputs(expr, scope);
       if (inputs !== undefined) {
         const binding = this.argumentBinding(expr, scope);
+        const memory = this.memoryCallBindings(expr, scope);
+        const addresses = new Set(
+          memory && addressInputs(memory.role).map((p) => memory.bound.get(p)),
+        );
         stripEnEno([...expr.arguments]).forEach((arg, i) => {
           if (arg.isOutput) return;
           const input =
@@ -18858,6 +18934,17 @@ export class TypeChecker {
               : boundInput(inputs, arg, i);
           if (input === undefined) return;
           const { name, referenceKind, arrayDimensions } = input.type;
+          // NULL is an address there, also for an input that takes a number
+          const value = unparenthesized(arg.value);
+          if (
+            addresses.has(arg) &&
+            (referenceKind ?? "none") === "none" &&
+            value.kind === "LiteralExpression" &&
+            value.literalType === "NULL"
+          ) {
+            nullAsZero(value);
+            return;
+          }
           this.settleBareValue(
             arg.value,
             arg.value.kind === "LiteralExpression" &&
@@ -18997,7 +19084,7 @@ export class TypeChecker {
     this.refuseBitMemberArguments(expr, scope);
     this.refuseConstantAddressArgument(expr, scope);
     this.refusePropertyAddressArgument(expr, scope);
-    this.validateMemoryBuiltinArguments(expr, scope);
+    this.validateMemoryArguments(expr, scope);
     if (
       expr.functionName.toUpperCase() === "REF_LINK" &&
       !hasFeature(this.features, FEATURES.address_words) &&
@@ -21696,9 +21783,9 @@ export class TypeChecker {
   private resolveMemoryCalls(value: ASTNode, scope: Scope): void {
     if (
       value.kind === "FunctionCallExpression" &&
-      MEMORY_ADDRESS_PARAMS[
-        (value as FunctionCallExpression).functionName.toUpperCase()
-      ] !== undefined
+      this.memoryFunctionNamed(
+        (value as FunctionCallExpression).functionName.toUpperCase(),
+      ) !== undefined
     ) {
       this.resolveExprType(value as FunctionCallExpression, scope);
       return;
@@ -29354,9 +29441,7 @@ export class TypeChecker {
       (address ||
         (compared && INTEGER_STORAGE[base] !== undefined && base !== "BOOL"))
     ) {
-      value.literalType = "INT";
-      value.value = 0;
-      value.rawValue = "0";
+      nullAsZero(value);
     } else if (
       this.elementaryTypes[base] !== undefined ||
       kind === "enum" ||
@@ -40185,24 +40270,22 @@ export class TypeChecker {
 
   /**
    * Mark `ADR(const)` passed directly to a read-only address parameter of a
-   * memory built-in: MEMCMP's PBUF1/PBUF2, MEMMOVE's and MEMCPY's SRCADDR.
+   * memory function: MEMCMP's PBUF1/PBUF2, MEMMOVE's and MEMCPY's SRCADDR.
    * Writable operands and every other call keep the constant address refusal.
    */
   private markReadOnlyConstantAddressArguments(
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    if (!hasFeature(this.features, FEATURES.memory_builtins)) return;
-    const builtin = this.memoryBuiltinBindings(expr, scope);
-    if (builtin === undefined) return;
-    const readOnly =
-      builtin.fn === "MEMCMP"
-        ? ["PBUF1", "PBUF2"]
-        : builtin.fn === "MEMMOVE" || builtin.fn === "MEMCPY"
-          ? ["SRCADDR"]
-          : [];
-    for (const param of readOnly) {
-      const arg = builtin.bound.get(param);
+    const memory = this.memoryCallBindings(expr, scope);
+    if (
+      memory === undefined ||
+      (memory.builtin && !hasFeature(this.features, FEATURES.memory_builtins))
+    ) {
+      return;
+    }
+    for (const param of readAddresses(memory.role)) {
+      const arg = memory.bound.get(param);
       if (arg === undefined) continue;
       const value = unparenthesized(arg.value);
       if (
@@ -56327,24 +56410,26 @@ export class TypeChecker {
     return false;
   }
 
-  /**
-   * `expr` calls a standard function, not a user callable of the name (a
-   * FUNCTION, a method of this POU, an FB instance or PROGRAM, a dotted
-   * method call) or a library function.
-   */
+  /** `expr` calls a user callable: a FUNCTION, a method of this POU, an FB instance or PROGRAM, a dotted method call. */
+  private callsOwnDeclaration(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): boolean {
+    return (
+      expr.instance !== undefined ||
+      expr.functionName.includes(".") ||
+      this.findUserFunction(expr.functionName) !== undefined ||
+      this.ownMethod(expr.functionName) !== undefined ||
+      Boolean(this.calledInstance(expr.functionName, scope))
+    );
+  }
+
+  /** `expr` calls a standard function, neither a user callable of the name nor a library function. */
   private isStandardFunctionCall(
     expr: FunctionCallExpression,
     scope: Scope,
   ): boolean {
-    if (
-      expr.instance !== undefined ||
-      expr.functionName.includes(".") ||
-      this.findUserFunction(expr.functionName) ||
-      this.ownMethod(expr.functionName) !== undefined ||
-      this.calledInstance(expr.functionName, scope)
-    ) {
-      return false;
-    }
+    if (this.callsOwnDeclaration(expr, scope)) return false;
     const fn = this.symbolTables.lookupFunction(expr.functionName);
     // A library FUNCTION of the name stays an overload the C++ call resolves
     return (
@@ -57096,7 +57181,7 @@ export class TypeChecker {
   ): void {
     if (!inputs) return;
     stripEnEno([...args]).forEach((arg, i) => {
-      if (arg.isOutput) return;
+      if (arg.isOutput || this.memoryArguments.has(arg)) return;
       const input =
         binding !== undefined
           ? binding.get(arg)?.input

@@ -15,7 +15,7 @@ This file is the summary; that file is the detail.
   declares it. The built-in had `DEST`/`SRC`, was a ULINT and gave the destination address, so a call with TwinCAT's names was refused
   ("missing parameter 'DEST'"). `DEST`/`SRC` are refused now, as in TwinCAT (`tests/integration/memcpy-parameters-e2e.test.ts`).
   A library that uses the result of MEMCPY as an address must be rebuilt: its archive builds without a message and gets the count.
-- **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): phases 1 and 2 of 5 done.** The plan is
+- **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): phases 1 to 3 of 5 done.** The plan is
   [docs/DIALECT_LIBRARIES_PLAN.md](docs/DIALECT_LIBRARIES_PLAN.md): five phases. The user decided on 2026-12-26: the full
   `Tc2_Standard` (13 blocks, 18 functions, our own code) as `twincat3-standard`, the memory functions as `twincat3-memory` (names are the same in every
   dialect, its id in front); both bundled; a program without a dialect keeps the memory functions. Done: the profile key `libraries`,
@@ -35,7 +35,11 @@ This file is the summary; that file is the detail.
   `word_counters`, `standard_parameter_names` and `no_first_falling_edge` stay for a profile without the library and old archives; tests of them use
   `TWINCAT_WITHOUT_LIBRARIES` (`tests/support/twincat-profile.ts`). Tests: `tests/integration/twincat3-standard-e2e.test.ts`.
   **TC Toolkit must ship `libs/dialects/` beside its other archives before it pins this**, else every TwinCAT project fails with "not found".
-  The standard functions (`ABS`, `MAX`, conversions, and `LEN`, ... for the other dialects) stay built in: a declaration cannot say their generic types. Next: phase 3, roles.
+  The standard functions (`ABS`, `MAX`, conversions, and `LEN`, ... for the other dialects) stay built in: a declaration cannot say their generic types. Phase 3, roles: `src/semantic/memory-roles.ts` holds what a memory function writes and reads; library.json's `roles` give a library's function the
+  same checks as `MEMCPY` (docs/ARCHITECTURE.md "Function roles"; `tests/library/function-roles.test.ts`). Not covered: the functions of the library being compiled
+  and of its group siblings (their roles are known only once built). Open, older, found with it: a pointer sum as an `__XWORD` argument of a library's function
+  (`F(p + 2, ...)`) and `THIS` as an integer argument pass the checks and g++ rejects the C++; a global whose initial value calls a library's function is created after
+  those that do not, whatever their order (`g1 : INT := F(); g2 : INT := 5;`), so a store into `g2` by `F` stays. Next: phase 4, `twincat3-memory`.
   `docs/DIALECT_FEATURES.md` is a matrix of `iec-3`, no dialect and each profile in `dialects/`: `npm run docs:dialect` generates it, the check compares it.
   `CTU` and `CTUD` count past `PV` to the end of their type since 2026-12-26 (user's decision; TwinCAT and IEC Table 45; upstream stopped at `PV` on
   purpose, `602b5dde`: keep ours when merging upstream). A prototype showed that a

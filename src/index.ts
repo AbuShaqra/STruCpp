@@ -9,6 +9,7 @@
 
 import { typeLayoutOptions, typeSizeOptions } from "./semantic/type-sizes.js";
 import { refuseHugeVariables } from "./semantic/variable-sizes.js";
+import { libraryMemoryFunctions } from "./semantic/memory-roles.js";
 import {
   declarationAt,
   unusedDeclarations,
@@ -4634,6 +4635,7 @@ function runPipeline(
     });
   }
   addLibraryInterfaces(ast, allArchives);
+  ast.memoryFunctions = libraryMemoryFunctions(allArchives);
 
   // Auto-merge library globalConstants into effective constants.
   // Library values provide defaults; user-provided values take priority.

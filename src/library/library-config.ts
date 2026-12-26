@@ -32,6 +32,10 @@
 import { globalConstantProblem } from "../global-constants.js";
 import { isPragmaDefineName } from "../frontend/conditional-pragmas.js";
 import type { StlibArchive } from "./library-manifest.js";
+import {
+  parseFunctionRole,
+  type FunctionRole,
+} from "../semantic/memory-roles.js";
 
 /**
  * Parsed shape of a `library.json` file.
@@ -67,6 +71,8 @@ export interface LibraryConfig {
   overloadsStandard?: boolean;
   /** The vendors' libraries it takes the place of in a dialect (manifest `standsFor`). */
   standsFor?: string[];
+  /** What its FUNCTIONs do to memory, by name (memory-roles.ts): their calls get the checks of the built-in with that role. */
+  roles?: Record<string, FunctionRole>;
   /** Compile-time integer constants the library's ST sources reference
    *  (e.g. OSCAT's STRING_LENGTH and LIST_LENGTH). Forwarded to
    *  compileStlib's `globalConstants` option. */
@@ -147,6 +153,25 @@ function validateLibraryConfig(raw: unknown, path: string): LibraryConfig {
       throw new Error(`${path}: 'standsFor' is for a library with isBuiltin`);
     }
     config.standsFor = names;
+  }
+  if (obj.roles !== undefined) {
+    if (
+      typeof obj.roles !== "object" ||
+      obj.roles === null ||
+      Array.isArray(obj.roles)
+    ) {
+      throw new Error(`${path}: 'roles' must be an object by function name`);
+    }
+    // No prototype: any name is a key of its own
+    const roles = Object.create(null) as Record<string, FunctionRole>;
+    for (const [name, value] of Object.entries(obj.roles)) {
+      const role = parseFunctionRole(value);
+      if (typeof role === "string") {
+        throw new Error(`${path}: roles: '${name}' ${role}`);
+      }
+      roles[name] = role;
+    }
+    config.roles = roles;
   }
   if (typeof obj.codesysSource === "string")
     config.codesysSource = obj.codesysSource;

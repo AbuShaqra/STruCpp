@@ -8,6 +8,7 @@
  */
 
 import type { ReferenceKind } from "../frontend/ast.js";
+import type { FunctionRole } from "../semantic/memory-roles.js";
 
 /**
  * Library function entry in a manifest.
@@ -45,6 +46,8 @@ export interface LibraryFunctionEntry {
   cppName?: string;
   /** Effects beyond the parameters (see LibraryEffects). */
   effects?: LibraryEffects;
+  /** What it does to memory (memory-roles.ts), from the `roles` of library.json. Absent without one and in older archives. */
+  role?: FunctionRole;
   /**
    * The global instances with FB_init work (upper-case names, this library's
    * or a dependency's) that calling it reads, through the code it calls too.
