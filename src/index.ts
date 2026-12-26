@@ -2702,15 +2702,6 @@ function runPipeline(
   const errors: CompileError[] = [];
   /** The libraries as given, under the C++ names the others name them by. */
   let namedLibraries: readonly StlibArchive[] = [];
-  if (mergedOptions.libraries !== undefined) {
-    const named = withRecordedCppNames(
-      dedupeStlibArchives(mergedOptions.libraries),
-    );
-    const settled = withDialectLibraries(named.archives);
-    mergedOptions.libraries = settled.archives;
-    namedLibraries = named.archives;
-    errors.push(...[...named.errors, ...settled.errors].map(libraryError));
-  }
   const warnings: CompileError[] = [];
   let ast: CompilationUnit | undefined;
   let libraryBlockNamed: LibraryBlockLookup = () => undefined;
@@ -2769,10 +2760,32 @@ function runPipeline(
       code: "dialect",
     });
   }
-  const missingLibraries = missingDialectLibraries(dialect, mergedOptions);
-  if (missingLibraries !== undefined) {
+  const missing = missingDialectLibraries(
+    dialect,
+    mergedOptions.libraries ?? [],
+    [
+      ...(mergedOptions.libraryGroup?.libraries ?? []).map((l) => l.name),
+      ...(mergedOptions.libraryName !== undefined
+        ? [mergedOptions.libraryName]
+        : []),
+    ],
+    mergedOptions.dialectIO,
+  );
+  if (mergedOptions.libraries !== undefined || missing.archives.length > 0) {
+    const named = withRecordedCppNames(
+      dedupeStlibArchives([
+        ...(mergedOptions.libraries ?? []),
+        ...missing.archives,
+      ]),
+    );
+    const settled = withDialectLibraries(named.archives);
+    mergedOptions.libraries = settled.archives;
+    namedLibraries = named.archives;
+    errors.push(...[...named.errors, ...settled.errors].map(libraryError));
+  }
+  if (missing.error !== undefined) {
     errors.push({
-      message: missingLibraries,
+      message: missing.error,
       line: 0,
       column: 0,
       severity: "error",

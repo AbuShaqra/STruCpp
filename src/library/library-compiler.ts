@@ -42,7 +42,13 @@ import {
   spellingsOf,
 } from "../semantic/declared-spellings.js";
 import type { CompileError, CompileResult } from "../types.js";
-import { FEATURES, hasFeature, resolveDialect } from "../dialect.js";
+import {
+  DialectError,
+  FEATURES,
+  hasFeature,
+  resolveDialect,
+} from "../dialect.js";
+import { missingDialectLibraries } from "./dialect-libraries.js";
 import { defaultStringLength } from "../semantic/string-default-length.js";
 import { buildChunks, buildGroupChunks } from "./library-chunks.js";
 import type { LibraryGroupSourceFile } from "./library-group.js";
@@ -2612,6 +2618,30 @@ function findDuplicateExports(manifest: LibraryManifest): string[] {
   return messages;
 }
 
+/** `options` with the libraries their dialect loads, but those of `building`, among the dependencies. */
+function withDialectDependencies<
+  T extends LibraryDialectOptions & { dependencies?: StlibArchive[] },
+>(options: T, building: readonly string[]): T {
+  let dialect: ReturnType<typeof resolveDialect>;
+  try {
+    dialect = libraryDialect(options);
+  } catch (e) {
+    // The compile reports it
+    if (e instanceof DialectError) return options;
+    throw e;
+  }
+  const given = options.dependencies ?? [];
+  const { archives } = missingDialectLibraries(
+    dialect,
+    given,
+    building,
+    options.dialectIO,
+  );
+  return archives.length === 0
+    ? options
+    : { ...options, dependencies: [...given, ...archives] };
+}
+
 export function compileLibrary(
   sources: Array<{
     source: string;
@@ -2619,7 +2649,7 @@ export function compileLibrary(
     category?: string;
     documentation?: string;
   }>,
-  options: {
+  given: {
     name: string;
     version: string;
     namespace: string;
@@ -2635,6 +2665,7 @@ export function compileLibrary(
     strict?: boolean;
   } & LibraryDialectOptions,
 ): LibraryCompileResult {
+  const options = withDialectDependencies(given, [given.name]);
   if (
     options.stNamespace !== undefined &&
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(options.stNamespace)
@@ -3029,7 +3060,7 @@ export function compileStlib(
     category?: string;
     documentation?: string;
   }>,
-  options: {
+  given: {
     name: string;
     version: string;
     namespace: string;
@@ -3050,6 +3081,7 @@ export function compileStlib(
     strict?: boolean;
   } & LibraryDialectOptions,
 ): StlibCompileResult {
+  const options = withDialectDependencies(given, [given.name]);
   const libResult = compileLibrary(sources, options);
   if (options.builtin) {
     libResult.manifest.isBuiltin = true;
@@ -3234,8 +3266,12 @@ function groupDependencies(
 export function checkLibraries(
   manifest: unknown,
   sources: readonly LibraryGroupSourceFile[],
-  options: CompileLibrariesOptions = {},
+  given: CompileLibrariesOptions = {},
 ): Omit<CompileLibrariesResult, "archives"> {
+  const options = withDialectDependencies(
+    given,
+    sources.map((s) => s.library),
+  );
   const { success, errors, warnings } = compileLibraryGroup(manifest, sources, {
     ...options,
     ...(options.dependencies !== undefined
@@ -3254,8 +3290,12 @@ export function checkLibraries(
 export function compileLibraries(
   manifest: unknown,
   sources: readonly LibraryGroupSourceFile[],
-  given: CompileLibrariesOptions = {},
+  written: CompileLibrariesOptions = {},
 ): CompileLibrariesResult {
+  const given = withDialectDependencies(
+    written,
+    sources.map((s) => s.library),
+  );
   const dependencies = groupDependencies(sources, given);
   const options = given.dependencies ? { ...given, dependencies } : given;
   const initial = compileLibraryGroup(manifest, sources, options);

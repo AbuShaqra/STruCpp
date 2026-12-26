@@ -15,6 +15,7 @@
 
 import {
   STD_FUNCTIONS_LIBRARY,
+  YIELDING_FUNCTIONS_LIBRARY,
   type StlibArchive,
 } from "./library-manifest.js";
 import {
@@ -23,6 +24,7 @@ import {
   renameClashingDeclarations,
   type ClashRenames,
 } from "./clash-renames.js";
+import { WORD_COUNTER_SUFFIX } from "./bundled-forms.js";
 import { declaredNames, replaceDeclarations } from "./override-library.js";
 
 /** A bundled library that a dialect loads in place of a vendor's (manifest `standsFor`). */
@@ -84,6 +86,16 @@ function withDialectNames(
   }
   if (Object.keys(found).length === 0) return archive;
   return { ...archive, reexports: { ...found, ...archive.reexports } };
+}
+
+/** True where `bundled` is the block of the bundled library that a dialect's `own` replaces for new code. */
+export function isBundledFormOf(bundled: string, own: string): boolean {
+  const name = declaredBeside(bundled, YIELDING_FUNCTIONS_LIBRARY);
+  const upper = own.toUpperCase();
+  return (
+    name.toUpperCase() === `${upper}${WORD_COUNTER_SUFFIX}` ||
+    (name !== bundled && name.toUpperCase() === upper)
+  );
 }
 
 /** The bundled declarations {@link withDialectLibraries} renamed, for messages. */

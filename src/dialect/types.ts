@@ -6,6 +6,7 @@
  */
 
 import type { FeatureId } from "./features.js";
+import type { StlibArchive } from "../library/library-manifest.js";
 
 /** One dialect feature's metadata; `id` equals its key in `FEATURES`. */
 export interface FeatureDef {
@@ -66,4 +67,8 @@ export interface DialectIO {
   realPath?: (path: string) => string;
   /** Paths differing only in letter case name one file (true on Windows). */
   foldCase?: boolean;
+  /** The archives of the libraries a dialect loads; throws an Error for one it cannot find. */
+  libraries?: (
+    dialect: Pick<ResolvedDialect, "id" | "libraries">,
+  ) => StlibArchive[];
 }

@@ -13,6 +13,7 @@
 import { forTargetText } from "../frontend/for-target.js";
 import { bitRuns } from "../backend/bit-runs.js";
 import { escapingAddresses } from "./escaping-addresses.js";
+import { isBundledFormOf } from "../library/dialect-precedence.js";
 import {
   firstTold,
   internalToOtherLibrary,
@@ -39523,6 +39524,9 @@ export class TypeChecker {
     let detail = "";
     if (param.kind === "block" && given.kind === "block") {
       if (!this.fbUnrelated(given.name, param.name)) return false;
+      if (isBundledFormOf(param.name, given.name)) {
+        detail = `: the library that declares '${input.name}' was compiled with another ${given.name}; compile it again with this dialect`;
+      }
     } else if (param.kind === "interface" && given.kind === "block") {
       const mismatch = this.interfaceMismatch(param.name, given.name);
       if (mismatch === undefined) return false;
