@@ -1353,6 +1353,7 @@ export class SemanticAnalyzer {
           name: decl.name,
           library: true,
           methods: sym.libraryMethods?.() ?? [],
+          ...(decl.extends !== undefined ? { extends: decl.extends } : {}),
           bases: [
             ...(decl.extends !== undefined ? [decl.extends] : []),
             ...(decl.implements ?? []),
@@ -2859,7 +2860,8 @@ export class SemanticAnalyzer {
         const key = p.name.toUpperCase();
         const nearest = !provided.has(key);
         if (nearest) provided.set(key, p);
-        if (!nearest && p.isAbstract) continue;
+        // An ABSTRACT block may leave an accessor ABSTRACT, as its base does
+        if (!nearest && p.isAbstract && !fb.isAbstract) continue;
         for (const accessor of ["getter", "setter"] as const) {
           const id = `${accessor === "getter" ? "GET" : "SET"}.${key}`;
           if (p[accessor] === undefined || providedAccessors.has(id)) continue;

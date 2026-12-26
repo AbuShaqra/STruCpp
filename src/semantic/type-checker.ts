@@ -208,6 +208,7 @@ import {
   isEnoArgument,
   isNegation,
   stripEnEno,
+  getChildren,
   walkAST,
 } from "../ast-utils.js";
 import { hintFeatures } from "./feature-hints.js";
@@ -8273,7 +8274,7 @@ export class TypeChecker {
             ["FILLBYTE", "USINT"],
             ["N", "UDINT"],
           ]
-        : fn === "MEMMOVE" || fn === "MEMCMP"
+        : fn === "MEMMOVE" || fn === "MEMCMP" || fn === "MEMCPY"
           ? [["N", "UDINT"]]
           : [];
     for (const [param, targetName] of numericParams) {
@@ -21655,6 +21656,7 @@ export class TypeChecker {
             (hasOperator || !this.storesAddress(value))
               ? this.resolveExprType(value, scope)
               : undefined;
+          if (valueType === undefined) this.resolveMemoryCalls(value, scope);
           if (
             targetType !== undefined &&
             valueType !== undefined &&
@@ -21685,6 +21687,22 @@ export class TypeChecker {
           }
         }
       }
+    }
+  }
+
+  /** Checks and binds the outermost calls of a memory built-in in `value`. */
+  private resolveMemoryCalls(value: ASTNode, scope: Scope): void {
+    if (
+      value.kind === "FunctionCallExpression" &&
+      MEMORY_ADDRESS_PARAMS[
+        (value as FunctionCallExpression).functionName.toUpperCase()
+      ] !== undefined
+    ) {
+      this.resolveExprType(value as FunctionCallExpression, scope);
+      return;
+    }
+    for (const child of getChildren(value)) {
+      this.resolveMemoryCalls(child, scope);
     }
   }
 

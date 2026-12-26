@@ -161,17 +161,21 @@ VAR_GLOBAL CONSTANT CN : INT := ${n}; END_VAR
 });
 
 describe("a bare name two siblings declare", () => {
-  it("is the standard function in a library declaring none", () => {
+  it("is the first library's FUNCTION where the arguments fit it, else the standard one", () => {
     const max = (n: number): string =>
       `FUNCTION MAX : INT\nVAR_INPUT a, b : INT; END_VAR\nMAX := ${n};\nEND_FUNCTION\n`;
     const { archives, warnings } = group({
       LA: max(1),
       LB: max(2),
-      LE: "FUNCTION FE1 : INT\nFE1 := MAX(3, 4);\nEND_FUNCTION\n",
+      LE: "FUNCTION FE1 : INT\nFE1 := MAX(3, 4);\nEND_FUNCTION\nFUNCTION FE2 : INT\nFE2 := MAX(3, 4, 5);\nEND_FUNCTION\n",
     });
-    expect(warnings).toEqual([]);
-    const chunk = archives[2]!.chunks.find((c) => c.name === "FE1");
-    expect(chunk?.cpp).not.toMatch(/MAX__/);
+    expect(warnings.join()).toMatch(
+      /'MAX' is ambiguous: the libraries 'LA' and 'LB' declare it/,
+    );
+    const cpp = (name: string): string | undefined =>
+      archives[2]!.chunks.find((c) => c.name === name)?.cpp;
+    expect(cpp("FE1")).toMatch(/MAX__LA/);
+    expect(cpp("FE2")).toMatch(/[^:\w]MAX\(/);
   });
 });
 

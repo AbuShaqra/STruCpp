@@ -27,39 +27,33 @@ This file is the summary; that file is the detail.
   `analyzer.ts`) in place of "does not provide" and "no method/property exists in parent"
   (`tests/library/library-of-an-unloaded-base.test.ts`). The walk does not go on into the sources of the run on purpose: the archive
   may have been built from another version of them. The same mixture still compiles where neither check needs the unknown members.
-- **Interface members provided through a base block, open (found in the review of the entry above, 2026-12-26; none started, older than it).**
-  1. A PROPERTY of another type than the interface's, where a derived interface declares it again: `I_P` with `P : INT`, `I_Q EXTENDS I_P`
-     with it again, `FB_E IMPLEMENTS I_Q` with `P : DINT`. Accepted, g++ stops ("cannot be overloaded with"): `planSignatures`
-     (`signature-adapters.ts`) puts the member of both interfaces into one adapter. With `FB_Base IMPLEMENTS I_P` (DINT) and
-     `FB_D EXTENDS FB_Base IMPLEMENTS I_Q`: "no unique final overrider".
-  2. An ABSTRACT METHOD named as the library block that has it (C++ name `FB_BASE_`), interface and blocks in libraries compiled one by
-     one: g++ calls FB_E abstract when it names the interface itself, when FB_D declares the METHOD again as ABSTRACT, or when a second
-     ABSTRACT block implements the derived interface. One that is not ABSTRACT: the same g++ error when FB_D overrides it and FB_E
-     extends FB_D; when FB_E overrides it and names the interface itself, a call through a REFERENCE TO FB_Base runs the base's.
-     A METHOD `FB_Base_` with the same parameters in a derived block overrides `FB_Base` too: both are `FB_BASE_` in C++.
-  3. Refused although it should work: FB_Base has `PROPERTY ABSTRACT P` with GET and SET, an ABSTRACT FB_D that implements the interface
-     gives only the GET a body: "its property 'P' has no SET accessor". `validateImplementedProperties` skips the farther ABSTRACT one.
-  4. Refused although it should work: libraries LX and LA both declare FB_D and FB_Base, loaded in the order LX, LA, LC, with
+- **Interface members declared again, and names of two libraries (2026-12-26, branch `fix/silent-name-cases`).** Five open cases fixed:
+  a PROPERTY of another type than the interface's where a derived interface declares it again (one adapter for both members,
+  `withOneOverrider`, `signature-adapters.ts`); a METHOD named as the library block that has it, overridden or declared again below it, and a
+  METHOD that is written as such a METHOD's C++ name (`FB_Base_`; `method-mangling.ts`, `emitInheritedInterfaceOverrides`); an ABSTRACT
+  PROPERTY whose GET and SET two blocks provide; a library's FUNCTION named like a standard one, called in a group beside another library's block
+  of the name (`library-shared-declarations.ts`); `ld.e` where only a later library's global `ld` has `e`: that one is taken, with a warning, in
+  every load order (`ambiguous-global-members.ts`). A memory call with ADR in a global's initial value ignored its names (`MEMCPY(srcAddr := ..,
+  destAddr := ..)` copied the wrong way); bound now (`resolveMemoryCalls`, `type-checker.ts`). Tests: `interface-members-again-e2e.test.ts`, `names-of-two-libraries-e2e.test.ts`.
+- **Interface members provided through a base block, open (2026-12-26, not started, older than the entries above).**
+  Refused although it should work: libraries LX and LA both declare FB_D and FB_Base, loaded in the order LX, LA, LC, with
      `FB_E EXTENDS LA.FB_D` in LC: "REFERENCE TO LA.FB_D cannot refer to a FB_E variable". The order LA, LX, LC works.
 - **Names shared between libraries, open (recorded 2026-12-26 after #672, none started).** All rare; LA, LB, LC are libraries, LD is a
   library whose namespace `LD` is also the name `ld` of something else. "Group" is `compileLibraries` (`--compile-libs`). Order: the
   silent ones first.
   Wrong result without a message:
-  1. LB has a FUNCTION `max`, LE a FUNCTION_BLOCK `max`, LC calls `MAX(1, 2)`. In a group (`LB LE LC`, or LE loaded and `LB LC`) it is the
-     standard function (2), one by one it is LB's FUNCTION. Cause: the clash renames LB's to `MAX__LB`, and `planSharedDeclarationNames`
-     (`library-shared-declarations.ts`) leaves a standard function's name out of the names LC borrows, so the call is not redirected.
-     TwinCAT takes `max` for no name at all.
-  2. LB and LE each have a STRUCT global `ld`; `ld.e`, a member of only one of them, depends on the order in a group: a bare name
-     two libraries declare is the first library's.
-  3. In a group LC reads a block's internal VAR of LB (`gg.w`); one by one it is an error (`'w' is an internal variable of ...`).
+  1. In a group LC reads a block's internal VAR of LB (`gg.w`); one by one it is an error (`'w' is an internal variable of ...`).
+  6. LC calls the standard function beside LB's FUNCTION `max` with arguments that do not fit LB's: `MAX(1, 2, 3)`. One by one, LC's C++ is
+     right (`MAX(1, 2, 3)`), and the program's build turns it into `MAX__L(`: g++ stops, or for `MAX(IN1 := 1, IN2 := 2)` LB's runs. In a
+     group with only LB it is refused ("Too many arguments"). Suspected: `clash-renames.ts` (not checked further).
   Refused although it should work:
-  4. `LB.ld.red` where LB has a list `ld` and an elementary global `ld`.
-  5. Two libraries of one group that both have a list `ld` (file `ld.st`), usually `Global variable list 'ld' is declared in both ...`; one
+  2. `LB.ld.red` where LB has a list `ld` and an elementary global `ld`.
+  3. Two libraries of one group that both have a list `ld` (file `ld.st`), usually `Global variable list 'ld' is declared in both ...`; one
      by one it works.
-  6. In a group, in some orders only: `LD.x` beside two globals `ld` where one is of an enumeration type `ld` (`'x' is not a value of
+  4. In a group, in some orders only: `LD.x` beside two globals `ld` where one is of an enumeration type `ld` (`'x' is not a value of
      enumeration ld`), and a call `ld()` of LB's FUNCTION beside LE's STRUCT global `ld` (`Cannot call 'ld'`).
   Not checked:
-  7. A test file's own variable named like a renamed declaration (`X__LB`).
+  5. A test file's own variable named like a renamed declaration (`X__LB`).
 - **Decisions (user, 2026-12-22).** (a) TwinCAT only: an enumeration may be assigned, passed or used as a CASE label where
   another one is expected when its base type is no wider (checked with TwinCAT 4026.29: warning C0327, or C0032 when wider), and
   the other dialects keep the #571 refusal. Done: feature `enum_conversions` (`dialects/twincat3.json`, not in the default set; `enumFitsEnum`,

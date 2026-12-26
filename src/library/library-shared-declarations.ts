@@ -34,7 +34,9 @@ import type { SourceSpan } from "../types.js";
 import {
   groupOwnerOf,
   type MergedDeclarations,
+  isStandardFunctionName,
 } from "./library-merged-declarations.js";
+import { fitsDeclaredFunction } from "../semantic/library-overload.js";
 import type {
   LibraryGroupCompileMetadata,
   LibraryGroupLibrary,
@@ -143,10 +145,11 @@ function namespaceSegment(library: LibraryGroupLibrary): string {
   return text;
 }
 
-/** Whether a bare name reaches a loaded archive or, called, a standard function before a sibling. */
+/** Whether a bare name reaches a loaded archive before a sibling or, as a list's, a standard function. */
 export type NamedElsewhere = (
   upper: string,
-  kind: "function" | "other",
+  /** "call": only what a call may mean, no type or block. */
+  kind: "function" | "other" | "call",
 ) => boolean;
 
 /**
@@ -376,11 +379,29 @@ export function planSharedDeclarationNames(
       if (declarer === library) continue;
       for (const [upper, plan] of byLibrary.get(declarer.name.toUpperCase()) ??
         []) {
-        if (names.has(upper)) continue;
         if (notBorrowed.get(declarer.name.toUpperCase())?.has(upper) === true) {
           continue;
         }
-        if (elsewhere(upper, "other")) continue;
+        const known = names.get(upper);
+        if (known !== undefined) {
+          // The first declares a block or type, which a call does not mean
+          if (
+            plan.functions !== undefined &&
+            known.functions === undefined &&
+            known.globals === undefined &&
+            own?.has(upper) !== true
+          ) {
+            names.set(upper, { ...known, functions: plan.functions });
+          }
+          continue;
+        }
+        if (elsewhere(upper, "other")) {
+          // A block or type of a loaded library is not what a call means
+          if (plan.functions !== undefined && !elsewhere(upper, "call")) {
+            names.set(upper, { functions: plan.functions });
+          }
+          continue;
+        }
         if (own?.has(upper) === true) {
           // `VAR_GLOBAL fb1 : FB1` of another library's FB1: the type alone
           if (
@@ -391,13 +412,8 @@ export function planSharedDeclarationNames(
           }
           continue;
         }
-        if (plan.functions !== undefined && elsewhere(upper, "function")) {
-          const rest = { ...plan };
-          delete rest.functions;
-          names.set(upper, rest);
-        } else {
-          names.set(upper, plan);
-        }
+        // A library's FUNCTION hides a standard one of its name
+        names.set(upper, plan);
       }
     }
     if (names.size > 0) borrowed.set(libUpper, names);
@@ -652,6 +668,26 @@ export function applySharedDeclarationNames(
       ] as const;
     }),
   );
+
+  // Upper-cased `library.name`, as declared
+  const functionByOwner = new Map<string, FunctionDeclaration>();
+  for (const fn of ast.functions) {
+    const library = libraryOf(fn);
+    if (library !== undefined) {
+      functionByOwner.set(`${library}.${fn.name}`.toUpperCase(), fn);
+    }
+  }
+  /** Whether `call` is one of a standard function that the library's FUNCTION of the name does not fit. */
+  const meansStandard = (
+    call: FunctionCallExpression,
+    entry: SharedDeclarationRename,
+  ): boolean => {
+    if (!isStandardFunctionName(call.functionName.toUpperCase())) return false;
+    const fn = functionByOwner.get(
+      `${entry.library}.${entry.name}`.toUpperCase(),
+    );
+    return fn !== undefined && !fitsDeclaredFunction(call, fn);
+  };
 
   const enumMembersByLibrary = new Map<string, Map<string, Set<string>>>();
   for (const type of ast.types) {
@@ -1333,7 +1369,7 @@ export function applySharedDeclarationNames(
         const callUpper = call.functionName.toUpperCase();
         if (!call.functionName.includes(".") && !shadow.has(callUpper)) {
           const entry = map.get(callUpper)?.functions;
-          if (entry !== undefined) {
+          if (entry !== undefined && !meansStandard(call, entry)) {
             call.functionName = entry.emittedName;
           }
           if (callUpper === "SIZEOF" || callUpper === "XSIZEOF") {
