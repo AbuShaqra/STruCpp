@@ -1676,7 +1676,7 @@ function enumOperatorMessage(operator: string, enumType: IECType): string {
 
 /** The inputs of each memory builtin that take an address. */
 const MEMORY_ADDRESS_PARAMS: Readonly<Record<string, readonly string[]>> = {
-  MEMCPY: ["DEST", "SRC"],
+  MEMCPY: ["DESTADDR", "SRCADDR"],
   MEMSET: ["DESTADDR"],
   MEMMOVE: ["DESTADDR", "SRCADDR"],
   MEMCMP: ["PBUF1", "PBUF2"],
@@ -8135,7 +8135,7 @@ export class TypeChecker {
     const fn = expr.functionName.toUpperCase();
     const params =
       fn === "MEMCPY"
-        ? ["DEST", "SRC", "N"]
+        ? ["DESTADDR", "SRCADDR", "N"]
         : fn === "MEMSET"
           ? ["DESTADDR", "FILLBYTE", "N"]
           : fn === "MEMMOVE"
@@ -8358,11 +8358,8 @@ export class TypeChecker {
     if (!hasFeature(this.features, FEATURES.memory_builtins)) return;
     const { fn, bound } = builtin;
     if (fn !== "MEMCPY" && fn !== "MEMSET" && fn !== "MEMMOVE") return;
-    const dest = bound.get(fn === "MEMCPY" ? "DEST" : "DESTADDR")?.value;
-    const src =
-      fn === "MEMSET"
-        ? undefined
-        : bound.get(fn === "MEMCPY" ? "SRC" : "SRCADDR")?.value;
+    const dest = bound.get("DESTADDR")?.value;
+    const src = fn === "MEMSET" ? undefined : bound.get("SRCADDR")?.value;
     const held =
       dest === undefined ? undefined : this.addressedFbHolder(dest, scope);
     if (held === undefined) return;
@@ -40157,7 +40154,7 @@ export class TypeChecker {
 
   /**
    * Mark `ADR(const)` passed directly to a read-only address parameter of a
-   * memory built-in: MEMCMP's PBUF1/PBUF2, MEMMOVE's SRCADDR, MEMCPY's SRC.
+   * memory built-in: MEMCMP's PBUF1/PBUF2, MEMMOVE's and MEMCPY's SRCADDR.
    * Writable operands and every other call keep the constant address refusal.
    */
   private markReadOnlyConstantAddressArguments(
@@ -40170,11 +40167,9 @@ export class TypeChecker {
     const readOnly =
       builtin.fn === "MEMCMP"
         ? ["PBUF1", "PBUF2"]
-        : builtin.fn === "MEMMOVE"
+        : builtin.fn === "MEMMOVE" || builtin.fn === "MEMCPY"
           ? ["SRCADDR"]
-          : builtin.fn === "MEMCPY"
-            ? ["SRC"]
-            : [];
+          : [];
     for (const param of readOnly) {
       const arg = builtin.bound.get(param);
       if (arg === undefined) continue;

@@ -1158,16 +1158,16 @@ export class StdFunctionRegistry {
       category: "system",
     });
 
-    // MEMCPY(dest, src, n) -> ULINT (CODESYS memcpy)
+    // MEMCPY(destAddr, srcAddr, n) -> UDINT (TwinCAT Tc2_System)
     this.register({
       name: "MEMCPY",
       cppName: "MEMCPY",
       returnConstraint: "specific",
       returnMatchesFirstParam: false,
-      specificReturnType: "ULINT",
+      specificReturnType: "UDINT",
       params: [
-        { name: "DEST", constraint: "ANY", isByRef: false },
-        { name: "SRC", constraint: "ANY", isByRef: false },
+        { name: "DESTADDR", constraint: "ANY", isByRef: false },
+        { name: "SRCADDR", constraint: "ANY", isByRef: false },
         { name: "N", constraint: "ANY_INT", isByRef: false },
       ],
       isVariadic: false,

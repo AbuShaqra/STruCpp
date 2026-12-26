@@ -265,7 +265,7 @@ END_PROGRAM
     for (const store of [
       "MEMCPY(ADR(gs), ADR(v), 2);",
       "p := ADR(gs); MEMCPY(p, ADR(v), 2);",
-      "MEMCPY(DEST := ADR(gs), SRC := ADR(v), N := 2);",
+      "MEMCPY(DESTADDR := ADR(gs), SRCADDR := ADR(v), N := 2);",
     ]) {
       expect(
         order(`FUNCTION W : INT

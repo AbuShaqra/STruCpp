@@ -334,7 +334,7 @@ export const FEATURES = Object.freeze(
       constructs: ["ADR() of a constant"],
     },
     memory_builtins: {
-      docs: "the `MEMCPY`, `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2`",
+      docs: "the `MEMCPY`, `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` and `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2`",
       summary:
         "the MEMCPY, MEMSET, MEMMOVE and MEMCMP memory built-ins and read-only ADR(constant) memory operands",
       constructs: [
@@ -342,7 +342,7 @@ export const FEATURES = Object.freeze(
         "MEMSET",
         "MEMMOVE",
         "MEMCMP",
-        "ADR of a constant passed to a read-only memory built-in operand (MEMCPY SRC, MEMMOVE SRCADDR, MEMCMP PBUF1/PBUF2)",
+        "ADR of a constant passed to a read-only memory built-in operand (MEMCPY and MEMMOVE SRCADDR, MEMCMP PBUF1/PBUF2)",
       ],
     },
     library_inout_arguments: {
