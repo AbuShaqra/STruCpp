@@ -29996,7 +29996,7 @@ export class TypeChecker {
       // An argument of a library's FUNCTION, as of any other
       let m = /^Cannot assign (\w+) to (\w+)$/.exec(
         message.replace(
-          /^Argument '[^']*' of '[^']*' expects (\w+), got (\w+)$/,
+          /^Argument '[^']*' of '[^']*' expects (?!ANY_)(\w+), got (\w+)$/,
           "Cannot assign $2 to $1",
         ),
       );
