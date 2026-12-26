@@ -2279,7 +2279,10 @@ export function lowerLibraryNamespaces(
           const called = call.functionName.slice(dot + 1);
           const bare = resolve(ns, called, call.sourceSpan, locals, "call");
           if (bare !== undefined) {
-            const info = namespaces.get(ns.toUpperCase())!;
+            const info = declaringNamespace(
+              ns.toUpperCase(),
+              called.toUpperCase(),
+            )!;
             // A refused call stays qualified: no check of it follows
             if (
               !info.functions.has(renamedIn(info, called).toUpperCase()) &&

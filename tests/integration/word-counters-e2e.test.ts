@@ -20,14 +20,14 @@ import {
   hasGpp,
   runE2ETestPipeline,
 } from "./test-helpers.js";
-import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
+import { TWINCAT_WITHOUT_LIBRARIES } from "../support/twincat-profile.js";
 
 const ROOT = path.resolve(__dirname, "../..");
 const bundled = discoverStlibs(path.join(ROOT, "libs")).filter(
   (a) => a.manifest.name !== "oscat-basic",
 );
-const WORD = TWINCAT_PROFILE;
-const INT = { ...TWINCAT_PROFILE, features: ["-word_counters"] };
+const WORD = TWINCAT_WITHOUT_LIBRARIES;
+const INT = { ...TWINCAT_WITHOUT_LIBRARIES, features: ["-word_counters"] };
 type Dialect = Partial<CompileOptions>;
 
 const build = (
