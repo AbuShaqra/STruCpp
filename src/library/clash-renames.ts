@@ -985,16 +985,13 @@ export function respellClashRenames(
     const archive = archives.find((a) => a.manifest.name === lib);
     if (archive === undefined) continue;
     for (const upper of names) {
-      shown.set(
-        clashRenamedName(upper, lib),
-        () => {
-          // The runtime's is known by the vendor's library
-          const vendor = isRuntimeLibrary(archive)
-            ? archive.manifest.standsFor?.[0]
-            : undefined;
-          return `${vendor ?? libraryStNamespace(archive)}.${declaredSpelling(archive, upper)}`;
-        },
-      );
+      shown.set(clashRenamedName(upper, lib), () => {
+        // The runtime's is known by the vendor's library
+        const vendor = isRuntimeLibrary(archive)
+          ? archive.manifest.standsFor?.[0]
+          : undefined;
+        return `${vendor ?? libraryStNamespace(archive)}.${declaredSpelling(archive, upper)}`;
+      });
     }
   }
   // Of one group compile, two libraries' declarations of a name are recorded so
