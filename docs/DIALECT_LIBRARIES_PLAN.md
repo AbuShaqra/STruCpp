@@ -1,7 +1,7 @@
 # Dialect Libraries Plan
 
-Status: **plan only** (2026-12-26). Nothing is implemented. The decisions under
-[Decisions needed](#decisions-needed) are open.
+Status: **decided, not started** (2026-12-26). The [decisions](#decisions) are
+made. Of the plan itself nothing is implemented; only the counters' limit changed.
 
 ## Goal
 
@@ -68,16 +68,16 @@ END_FUNCTION
 - One message got worse: a STRING as `destAddr` gives "Cannot assign STRING to
   __XWORD" instead of "expects an address".
 - The special checks of the built-ins do not run, because they ask for a
-  standard function of that name (`isStandardFunctionCall`). Phase 2 is about
+  standard function of that name (`isStandardFunctionCall`). Phase 3 is about
   this; it is the main work.
 
 ## Which functions move
 
 | Group | Examples | Where it goes |
 |---|---|---|
-| Vendor functions | `MEMCPY`, `MEMSET`, `MEMMOVE`, `MEMCMP` | vendor library, first |
-| Other names of standard functions | TwinCAT's `WLEN`, `WCONCAT`, ... | vendor library, as thin declarations |
-| Standard strings, timers, counters, triggers | `LEN`, `TON`, `CTU`, `R_TRIG` | stay ours, shared by all dialects ([scope](#scope)) |
+| Vendor functions | `MEMCPY`, `MEMSET`, `MEMMOVE`, `MEMCMP` | vendor library |
+| TwinCAT's standard strings, timers, counters, triggers | `LEN`, `WLEN`, `TON`, `CTU`, `R_TRIG` | vendor library, complete ([scope](#scope)) |
+| The same names for the other dialects | `LEN`, `TON`, `CTU` | stay in the registry and in `iec-standard-fb` |
 | IEC standard functions | `ABS`, `MAX`, `SEL`, `LIMIT`, `SHL`, the conversions | stay in the registry |
 | Operators | `ADR`, `SIZEOF`, `REF`, `__NEW` | stay in the compiler |
 
@@ -91,9 +91,10 @@ generic in-out parameters; until then they need compiler support.
 
 ## Scope
 
-Decided from a comparison of the vendors' libraries with ours (2026-12-26):
-**we do not reimplement `Tc2_Standard` or `SysMem`.** The dialect library holds
-only what is missing or has another signature. Everything else stays shared.
+Decided by the user (2026-12-26): **`twincat3` gets the full `Tc2_Standard` as
+one library**, also the parts that equal ours. The library is then maintained in
+one place, not split between built-ins and a selection of extra functions. This
+replaces the smaller scope decided earlier the same day.
 
 ### `Tc2_Standard`: 13 blocks and 18 functions
 
@@ -105,17 +106,23 @@ statements for the test.)
 |---|---|
 | `TON`, `TOF`, `TP`, `LTON`, `LTOF`, `LTP` | `Q` and `ET` equal in 40,000 random scans |
 | `RS`, `SR`, `R_TRIG`, `F_TRIG`, `CTD` | equal in 3,000 random calls |
-| `CTU`, `CTUD` | **different:** ours stop at `PV`, TwinCAT counts on to 65535 |
+| `CTU`, `CTUD` | differed: ours stopped at `PV`, TwinCAT counts on to 65535; ours now do too |
 | `LEN`, `LEFT`, `RIGHT`, `MID`, `FIND`, `CONCAT` | equal in all cases tried, also positions below 1 and past the end |
 | `INSERT`, `DELETE`, `REPLACE` | equal for positions inside the string and lengths of 1 or more; some cases outside differ |
 | Texts past 255 characters | TwinCAT cuts them; ours do not (`LEN` of 300 characters is 300) |
 | `WLEN`, `WCONCAT`, ... (9) | missing without TC Toolkit's pack; `LEN`, `CONCAT`, ... already take a WSTRING |
 
-- Add the nine `W...` names as declarations that call our functions.
-- Do not copy the 255 limit or the results for positions outside the string.
-  CODESYS itself calls its result for [position 0 of `DELETE`][cds-delete] incorrect.
-- Do not copy the vendor's source. It is Beckhoff's code; ours must be our own.
-- The counters need a decision, see below.
+- All 31 are declared in `twincat3-standard`, with TwinCAT's parameter names and
+  types (`RESET`, `LOAD`, `STR`, `WORD` counters).
+- The code is our own. The vendor's source is Beckhoff's and is not copied.
+- A body may call a runtime function of ours. The declaration is still in the
+  library, so it can be replaced there without a compiler change.
+- Where the table shows a difference, the library follows TwinCAT, also for the
+  255 characters and for positions outside the string. Each such case is measured
+  in TwinCAT first, not taken from the decoded library alone.
+- The features that patch the shared blocks and functions for TwinCAT
+  (`standard_parameter_names` and the `WORD` counters) are then not needed by
+  `twincat3`. Whether they are removed is decided in that phase.
 
 ### `Tc2_System`
 
@@ -133,7 +140,25 @@ Nothing now, because there is no CODESYS profile. When there is one:
 | `SysMemAllocData`, `SysMemReallocData`, `SysMemFreeData`, `SysMemGetCurrentHeapSize`, `SysMemIsValidPointer` | leave out: they manage the CODESYS runtime's own memory |
 
 CODESYS `Standard` has the same nine string functions as `Tc2_Standard`, with
-the same parameter names, so that part can be shared.
+the same parameter names. A CODESYS profile gets its own complete library too.
+
+## Names
+
+Decided by the user (2026-12-26): a library has the same name in every dialect,
+with the dialect's id in front. The vendor's own library name is not used for ours.
+
+| Content | TwinCAT | CODESYS (later) |
+|---|---|---|
+| strings, timers, counters, triggers, bistables | `twincat3-standard` | `codesys-standard` |
+| memory functions | `twincat3-memory` | `codesys-memory` |
+
+- The vendor's name (`Tc2_Standard`) appears only in `standsFor`, because
+  programs write `Tc2_Standard.TON` and must keep compiling.
+- Functions and blocks keep the names that programs call.
+- The name says what a library is compatible with. That the code is ours is a
+  separate rule, see [Scope](#scope).
+- The existing `iec-standard-fb` and `iec-std-functions` keep their names;
+  existing archives refer to them.
 
 ## Design
 
@@ -144,7 +169,7 @@ the same parameter names, so that part can be shared.
   "id": "twincat3",
   "extends": "iec-3",
   "features": ["..."],
-  "libraries": ["twincat3-system"]
+  "libraries": ["twincat3-standard", "twincat3-memory"]
 }
 ```
 
@@ -154,8 +179,8 @@ the same parameter names, so that part can be shared.
 - An archive that cannot be found is an error that names the profile and the
   library. It is never skipped silently.
 - `iec-3` names no vendor library. The default set (no dialect selected) names
-  `twincat3-system`, because it has `memory_builtins` today and existing
-  programs must keep compiling.
+  `twincat3-memory`, because it has `memory_builtins` today and existing
+  programs must keep compiling. It keeps our own strings and blocks.
 
 ### 2. Loading
 
@@ -177,18 +202,20 @@ the same parameter names, so that part can be shared.
 
 TC Toolkit loads its own `Tc2_System` archive with the rest of that library's
 declarations, without `MEMCPY`. Two archives of one name cannot both be loaded,
-so ours is named `twincat3-system` and records what it stands for:
+so ours is named `twincat3-memory` and records what it stands for:
 
 ```json
-{ "name": "twincat3-system", "standsFor": ["Tc2_System"] }
+{ "name": "twincat3-memory", "standsFor": ["Tc2_System"] }
 ```
 
+`twincat3-standard` stands for `Tc2_Standard` in the same way.
 `Tc2_System.MEMCPY(...)` is then looked up in the loaded `Tc2_System` first and
-in `twincat3-system` second. This replaces the fixed list `STANDARD_LIBRARIES`.
+in `twincat3-memory` second. This replaces the fixed list `STANDARD_LIBRARIES`.
 
 Order when a bare name has several declarations: the program's own, then a
 library the user loaded, then the dialect library, then the IEC registry. A
-dialect library gives no "ambiguous name" warning.
+dialect library gives no "ambiguous name" warning. So `TON` under `twincat3` is
+the one of `twincat3-standard`, although `iec-standard-fb` is loaded as well.
 
 ### 4. Checks follow a role, not a name
 
@@ -224,55 +251,59 @@ Each phase is one PR and leaves every existing program compiling.
 1. **Profile key and loading.** `libraries` in the profile, `ResolvedDialect`,
    the Node loader, the API helper, the missing-library error, both library
    compile modes. Proven with a small test library; no function moves.
-2. **Roles.** The memory checks read the role. The built-ins get their roles
-   from the registry, so behaviour does not change. This phase carries the most
-   risk and is separate for that reason.
-3. **Move the memory functions.** Add `twincat3-system` and `standsFor`, and
+2. **The full `Tc2_Standard`.** `twincat3-standard` with all 31 declarations, and
+   `standsFor`. First to settle: a block compiled into an existing archive has the
+   C++ type of `iec-standard-fb`, so passing a `TON` between such an archive and a
+   program must keep working or give a clear error.
+3. **Roles.** The memory checks read the role. The built-ins get their roles
+   from the registry, so behaviour does not change. This phase is separate
+   because a lost check gives no message.
+4. **Move the memory functions.** Add `twincat3-memory`, and
    remove the four functions from the registry. The feature `memory_builtins`
    keeps only the rule for `ADR` of a constant; its new name and what happens to
    profiles that list the old one are decided in this phase.
-4. **The nine `W...` names** of `Tc2_Standard`, as thin declarations. A loaded
-   pack of TC Toolkit that declares them wins, by the order under Design.
-5. **A second vendor.** A small CODESYS profile with the four `SysMem` functions
-   proves that a new dialect needs no compiler change for its functions.
+5. **A second vendor.** A small CODESYS profile proves that a new dialect needs
+   no compiler change for its functions.
 
-Phases 1 to 3 give the benefit asked for. 4 is small. 5 can wait.
+Phases 1 to 4 give the benefit asked for. 5 can wait.
 
-**TC Toolkit has to follow at phase 3:** it calls the API and must pass the
+**TC Toolkit has to follow at phase 2:** it calls the API and must pass the
 dialect libraries, and its bundle must contain them. Pinning a compiler with
-phase 3 before that gives the missing-library error in every TwinCAT project.
+phase 2 before that gives the missing-library error in every TwinCAT project.
 
 ## Tests
 
 - Profile: inheritance of `libraries`, an unknown archive, a wrong type.
 - Every phase: each moved function under `twincat3`, the default set and
   `iec-3` (refused there), through the CLI, the API and both library compiles.
-- Phase 2: the existing memory tests pass unchanged, and a test library with
+- Phase 2: each block and function against values measured in TwinCAT, and an
+  archive built before the change used beside the new library.
+- Phase 3: the existing memory tests pass unchanged, and a test library with
   other names and the same roles gets the same errors and warnings.
-- Phase 3: an archive built before the change still links and gives the same
+- Phase 4: an archive built before the change still links and gives the same
   result; `Tc2_System.MEMCPY` works with and without a loaded `Tc2_System`.
 - Real projects: the same error and warning counts before and after each phase.
 
 ## Risks
 
 - **A check is lost without a message.** The prototype shows it: the call still
-  compiles, but the check is gone. Hence phase 2 comes before phase 3.
-- **API callers.** Any tool that calls `compile()` breaks at phase 3 unless it
+  compiles, but the check is gone. Hence phase 3 comes before phase 4.
+- **API callers.** Any tool that calls `compile()` breaks at phase 2 unless it
   passes the libraries. The error must say what to do.
 
-## Decisions needed
+## Decisions
 
-1. **What does a program without a dialect get?** Recommended: keep the memory
-   functions there, as today. The alternative, IEC functions only, is cleaner
-   but refuses programs that compile now.
-2. **Where do `CTU` and `CTUD` stop?** Recommended: at the end of the type, in
-   every dialect. IEC 61131-3 Table 45 has `CV < PVmax`, and TwinCAT's code does
-   the same. Upstream stops at `PV` on purpose (`602b5dde`), because CODESYS
-   documents `PV` as the "[upper limit for incrementing][cds-ctu]"; that page
-   does not say that `CV` stops there. The change alters `CV` in running programs.
-3. **Where do vendor libraries live?** Recommended: bundled with the compiler,
-   so a dialect works without an extra download. TC Toolkit could supply them
-   instead, but then the command line alone could not compile TwinCAT code.
+Made by the user on 2026-12-26:
+
+1. **A program without a dialect keeps the memory functions**, as today.
+2. **`CTU` and `CTUD` count on past `PV`** to the end of the type, in every
+   dialect, as IEC 61131-3 Table 45 (`CV < PVmax`) and TwinCAT do. Upstream
+   stopped at `PV` on purpose (`602b5dde`), because CODESYS documents `PV` as the
+   "[upper limit for incrementing][cds-ctu]". Done in `counter.st`.
+3. **Vendor libraries are bundled with the compiler**, so the command line alone
+   compiles TwinCAT code.
+4. **`Tc2_Standard` is implemented in full**, see [Scope](#scope).
+5. **The libraries have common names with the dialect in front**, see [Names](#names).
 
 [tc-memcpy]: https://infosys.beckhoff.com/content/1033/tcplclib_tc2_system/31044235.html
 [cds-memcpy]: https://help.plc.abb.com/Libraries/AB290/CODESYS%20-%20System/SysLibs/SysMem.library_Library/SysMemCpy.html
