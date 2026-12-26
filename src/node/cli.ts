@@ -109,6 +109,7 @@ import {
   loadDialectLibraries,
 } from "./library-loader.js";
 import { discoverSTFiles } from "./library-utils.js";
+import { librariesNotIn } from "../library/dialect-libraries.js";
 import { defineValue } from "./define-value.js";
 import { compileOutputs, outputProblem } from "./output-paths.js";
 import { generateReplMain } from "../backend/repl-main-gen.js";
@@ -1181,7 +1182,7 @@ function loadDependencies(
     console.error(`Warning: ${droppedLibraryWarning(d).message}`),
   );
   const dialect = selectedDialect(options);
-  const libraries = dialect.libraries.filter((name) => !own.includes(name));
+  const libraries = librariesNotIn(dialect, own);
   try {
     return [
       ...found,

@@ -2755,26 +2755,6 @@ function runPipeline(
       stringDefaultLength,
     };
   }
-  const missingLibraries = missingDialectLibraries(dialect, mergedOptions);
-  if (missingLibraries !== undefined) {
-    errors.push({
-      message: missingLibraries,
-      line: 0,
-      column: 0,
-      severity: "error",
-    });
-    return {
-      ast,
-      projectModel,
-      symbolTables,
-      errors,
-      warnings,
-      allArchives,
-      mergedOptions,
-      fbInit,
-      stringDefaultLength,
-    };
-  }
   for (const message of dialect.warnings) {
     warnings.push({
       message,
@@ -2783,6 +2763,28 @@ function runPipeline(
       severity: "warning",
       code: "dialect",
     });
+  }
+  const missingLibraries = missingDialectLibraries(dialect, mergedOptions);
+  if (missingLibraries !== undefined) {
+    errors.push({
+      message: missingLibraries,
+      line: 0,
+      column: 0,
+      severity: "error",
+    });
+    if (!continueOnError) {
+      return {
+        ast,
+        projectModel,
+        symbolTables,
+        errors,
+        warnings,
+        allArchives,
+        mergedOptions,
+        fbInit,
+        stringDefaultLength,
+      };
+    }
   }
   fbInit = hasFeature(dialect.features, FEATURES.fb_init);
   stringByteIndex = hasFeature(dialect.features, FEATURES.string_byte_index);

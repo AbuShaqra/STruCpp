@@ -24,7 +24,7 @@ import type {
   StlibArchive,
 } from "../library/library-manifest.js";
 import { dedupeStlibArchives } from "../library/library-base.js";
-import { dialectText } from "../library/dialect-libraries.js";
+import { dialectText, librariesNotIn } from "../library/dialect-libraries.js";
 import type { ResolvedDialect } from "../dialect.js";
 import { findBundledLibsDir } from "./build-utils.js";
 
@@ -91,35 +91,40 @@ export function loadStlibFromFile(path: string): StlibArchive {
   return loadStlibFromString(raw, path);
 }
 
-/** The archives of the libraries a dialect loads: `<name>.stlib` in this folder of the bundled libraries. */
+/** The folder of the bundled libraries for those only a dialect loads. */
 const DIALECT_LIBRARIES_FOLDER = "dialects";
 
+function bundledDialectFolders(): string[] {
+  const bundled = findBundledLibsDir();
+  return bundled === null
+    ? []
+    : [join(bundled, DIALECT_LIBRARIES_FOLDER), bundled];
+}
+
 /**
- * The libraries `dialect` names, from `folder` (default: the bundled ones),
- * without those `loaded` has: a library given by the user replaces the bundled one.
+ * The libraries `dialect` names, from the first of `folders` that has
+ * `<name>.stlib` (default: the bundled ones), without those `loaded` has: a library given by the user replaces the bundled one.
  */
 export function loadDialectLibraries(
   dialect: Pick<ResolvedDialect, "id" | "libraries">,
   loaded: readonly StlibArchive[] = [],
-  folder?: string,
+  folders: readonly string[] = bundledDialectFolders(),
 ): StlibArchive[] {
-  const has = new Set(loaded.map((a) => a.manifest.name));
-  const wanted = dialect.libraries.filter((name) => !has.has(name));
-  if (wanted.length === 0) return [];
-  const bundled = findBundledLibsDir();
-  const from =
-    folder ??
-    (bundled === null ? undefined : join(bundled, DIALECT_LIBRARIES_FOLDER));
+  const wanted = librariesNotIn(
+    dialect,
+    loaded.map((a) => a.manifest.name),
+  );
   return wanted.map((name) => {
-    const path = from === undefined ? undefined : join(from, `${name}.stlib`);
-    if (path === undefined || !existsSync(path)) {
+    const paths = folders.map((folder) => join(folder, `${name}.stlib`));
+    const path = paths.find((p) => existsSync(p));
+    if (path === undefined) {
       throw new LibraryManifestError(
         `${dialectText(dialect)} loads the library '${name}', which is not found` +
-          (path === undefined ? "" : `: there is no ${path}`),
+          (paths.length === 0 ? "" : `: there is no ${paths.join(" or ")}`),
       );
     }
     const archive = loadStlibFromFile(path);
-    if (archive.manifest.name !== name) {
+    if (archive.manifest.name.toUpperCase() !== name.toUpperCase()) {
       throw new LibraryManifestError(
         `${path} holds the library '${archive.manifest.name}', not '${name}'`,
       );

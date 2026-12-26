@@ -258,6 +258,8 @@ Each phase is one PR and leaves every existing program compiling.
    `standsFor`. First to settle: a block compiled into an existing archive has the
    C++ type of `iec-standard-fb`, so passing a `TON` between such an archive and a
    program must keep working or give a clear error.
+   The order under Design has to come with it: today a bundled library's `TON`
+   loses to the one of `iec-standard-fb`.
 3. **Roles.** The memory checks read the role. The built-ins get their roles
    from the registry, so behaviour does not change. This phase is separate
    because a lost check gives no message.
@@ -265,6 +267,9 @@ Each phase is one PR and leaves every existing program compiling.
    remove the four functions from the registry. The feature `memory_builtins`
    keeps only the rule for `ADR` of a constant; its new name and what happens to
    profiles that list the old one are decided in this phase.
+   `rebuild-libs.mjs` builds the two TwinCAT libraries as one group, and
+   `compileNativeEntries` (`library-compiler.ts`) must pass its dialect on: it
+   compiles with the default set, which names `twincat3-memory` from here.
 5. **A second vendor.** A small CODESYS profile proves that a new dialect needs
    no compiler change for its functions.
 

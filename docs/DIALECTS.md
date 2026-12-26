@@ -97,15 +97,16 @@ built-in `iec-3` profile. CODESYS-only `conditional_return` is not part of the T
 ### Libraries of a profile
 
 `"libraries": ["vendor-a-standard"]` makes every compile under the profile load that library. A name is the
-library's name, not a file. No profile that comes with the compiler names one yet.
+library's name, not a file, and has no letter case. No profile that comes with the compiler names one yet.
 
-- The CLI takes `<name>.stlib` from the `-L` folders or, if none has it, from `libs/dialects/` of the
+- The CLI takes `<name>.stlib` from the `-L` folders or, if none has it, from `libs/dialects/` or `libs/` of the
   compiler. This holds for a program, `--check`, `--test`, `--compile-lib`, `--compile-libs` and `--import-lib`;
   a library compile records it as a dependency. `--no-default-libs` does not leave it out. One that is not
-  found ends the run: `dialect '<id>' loads the library '<name>', which is not found: there is no <path>`.
+  found ends the run: `dialect '<id>' loads the library '<name>', which is not found: there is no <path> or <path>`.
 - A caller of `compile()`, `compileStlib()` or `compileLibraries()` passes them itself. `loadDialectLibraries(dialect,
-  loaded)` of `strucpp/node` reads those that `loaded` lacks. Without them the compile ends with an error that names them.
-- Building a library the profile itself names needs no copy of it.
+  loaded)` of `strucpp/node` reads those that `loaded` lacks. Without them the compile ends with an error that names them;
+  `analyze()` reports it and goes on.
+- Building a library the profile itself names needs no copy of it. Several of them are built as one group (`--compile-libs`).
 - An archive built with `--builtin` gives way to the program's and other libraries' declarations of the same name.
 - `--print-dialect` shows them under `libraries` when there are any.
 

@@ -124,7 +124,9 @@ function validateProfile(raw: unknown, where: string): DialectProfile {
       `${where}: 'libraries' must be an array of library names`,
     );
   }
-  const path = libraries?.find((l) => /[\\/]|\.stlib$/i.test(l));
+  const path = libraries?.find(
+    (l) => /[\\/:]|\.stlib$|^\.+$|^\s|\s$/i.test(l) || l.includes("\0"),
+  );
   if (path !== undefined) {
     throw new DialectError(
       `${where}: 'libraries' holds names of libraries, not files: '${path}'`,
@@ -145,7 +147,7 @@ function validateProfile(raw: unknown, where: string): DialectProfile {
     features: [...new Set(featureList as FeatureId[])],
     semantics: {},
   };
-  if (libraries !== undefined) profile.libraries = [...new Set(libraries)];
+  if (libraries !== undefined) profile.libraries = uniqueLibraries(libraries);
   if (typeof parent === "string") profile.extends = parent;
   return profile;
 }
@@ -173,6 +175,11 @@ function uniqueBy<T>(list: readonly T[], key: (t: T) => string): T[] {
     seen.add(k);
     return true;
   });
+}
+
+/** Library names, each once: they differ by more than letter case. */
+function uniqueLibraries(names: readonly string[]): string[] {
+  return uniqueBy(names, (name) => name.toUpperCase());
 }
 
 function joinPath(dir: string, name: string): string {
@@ -249,7 +256,7 @@ function effectiveContents(
     }
     current = parent;
   }
-  return { features, libraries: [...new Set(libraries)] };
+  return { features, libraries: uniqueLibraries(libraries) };
 }
 
 function applyFeatureOverrides(

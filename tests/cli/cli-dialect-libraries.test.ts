@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { tmpdir } from "os";
 import {
+  analyze,
   compile,
   resolveDialect,
   type DialectProfile,
@@ -83,7 +84,7 @@ describe("libraries of a profile", () => {
       ...PROFILE,
       id: "child",
       extends: "parent",
-      libraries: ["b", "a", "b"],
+      libraries: ["b", "A", "B"],
     };
     const parent = { id: "parent", extends: "iec-3", libraries: ["a", "p"] };
     expect(resolved(child, { "parent.json": parent })).toEqual(["a", "p", "b"]);
@@ -100,6 +101,9 @@ describe("libraries of a profile", () => {
     [[""], "must be an array of library names"],
     [["../x"], "holds names of libraries, not files: '../x'"],
     [["x.stlib"], "holds names of libraries, not files: 'x.stlib'"],
+    [[".."], "holds names of libraries, not files: '..'"],
+    [["C:x"], "holds names of libraries, not files: 'C:x'"],
+    [[" x"], "holds names of libraries, not files: ' x'"],
   ])("refuses %j", (libraries, message) => {
     const files = { "p.json": { id: "p", libraries } };
     expect(() =>
@@ -124,6 +128,18 @@ describe("compile() under a profile with libraries", () => {
       `dialect 'vendor-x' loads the library '${LIBRARY}', which this compile was not given: ` +
         "add what loadDialectLibraries() of strucpp/node returns to its libraries",
     ]);
+  });
+
+  it("still analyzes a source without them", () => {
+    const r = analyze(
+      USE + "PROGRAM P\nVAR s : STRING; END_VAR\ns := 1;\nEND_PROGRAM\n",
+      {
+        dialect: PROFILE,
+      },
+    );
+    expect(errorsOf(r)[0]).toContain("which this compile was not given");
+    expect(errorsOf(r).join()).toContain("STRING");
+    expect(r.ast).toBeDefined();
   });
 
   it("builds a library that uses them, and records the dependency", () => {
@@ -202,11 +218,13 @@ describe("loadDialectLibraries", () => {
     file("folder/renamed.stlib", JSON.stringify(archive()));
     const folder = join(TMP, "folder");
     const names = (libraries: string[], loaded: StlibArchive[] = []) =>
-      loadDialectLibraries({ id: "vendor-x", libraries }, loaded, folder).map(
-        (a) => a.manifest.name,
-      );
+      loadDialectLibraries({ id: "vendor-x", libraries }, loaded, [
+        join(TMP, "empty"),
+        folder,
+      ]).map((a) => a.manifest.name);
     expect(names([LIBRARY])).toEqual([LIBRARY]);
     expect(names([LIBRARY], [archive()])).toEqual([]);
+    expect(names([LIBRARY.toUpperCase()], [archive()])).toEqual([]);
     expect(names([])).toEqual([]);
     expect(() => names(["absent"])).toThrow(
       "dialect 'vendor-x' loads the library 'absent', which is not found: there is no ",
@@ -283,6 +301,47 @@ describe("the CLI under a profile with libraries", () => {
     }
     const built = loadStlibFromFile(join(out("lib"), "User.stlib"));
     expect(built.dependencies.map((d) => d.name)).toEqual([LIBRARY]);
+  });
+
+  it("builds the library itself in another letter case, an earlier build loaded", () => {
+    const source = file("v.st", vendor(4));
+    const name = LIBRARY.toUpperCase();
+    const manifest = file(
+      "own.json",
+      JSON.stringify({
+        libraries: [
+          { name, version: "1.0.0", namespace: "v", files: ["v.st"] },
+        ],
+      }),
+    );
+    for (const args of [
+      ["--compile-lib", source, "--lib-name", name],
+      ["--compile-libs", manifest],
+    ]) {
+      const r = run(
+        ...args,
+        ...["-o", out("own"), "--dialect-file", profile, "-L", libs],
+      );
+      expect([r.status, r.status === 0 ? "" : r.text]).toEqual([0, ""]);
+    }
+  });
+
+  it("finds a default library in a library compile too", () => {
+    const own = file(
+      "timers.json",
+      JSON.stringify({
+        ...PROFILE,
+        id: "timers",
+        libraries: ["iec-standard-fb"],
+      }),
+    );
+    const source = file(
+      "ton.st",
+      "FUNCTION_BLOCK FB\nVAR t : TON; END_VAR\nt(IN := TRUE, PT := T#1s);\nEND_FUNCTION_BLOCK\n",
+    );
+    const args = ["--compile-lib", source, "--lib-name", "Timers"];
+    const r = run(...args, "-o", out("timers"), "--dialect-file", own);
+    expect([r.status, r.status === 0 ? "" : r.text]).toEqual([0, ""]);
   });
 
   it("ends every mode with one that is not found", () => {
