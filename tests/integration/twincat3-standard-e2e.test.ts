@@ -413,6 +413,42 @@ END_FUNCTION_BLOCK`,
     }
   });
 
+  it("keeps a plain name in a library compiled beside one that names a block past another's", () => {
+    const TON =
+      "FUNCTION_BLOCK TON VAR_INPUT IN : BOOL; PT : TIME; END_VAR VAR_OUTPUT Q : BOOL; ET : TIME; END_VAR Q := FALSE; END_FUNCTION_BLOCK";
+    const past = library(
+      "Past",
+      "FUNCTION_BLOCK P VAR k : Tc2_Standard.TON; END_VAR k(); END_FUNCTION_BLOCK",
+      {
+        ...TWINCAT_PROFILE,
+        dependencies: [...bundled, library("Other", TON)],
+      },
+      ["replaces"],
+    );
+    const plain = library(
+      "Plain",
+      "FUNCTION_BLOCK U VAR_IN_OUT k : TON; END_VAR k(IN := TRUE, PT := T#1ms); END_FUNCTION_BLOCK",
+      { ...TWINCAT_PROFILE, dependencies: [...bundled, past] },
+    );
+    expect(plain.chunks![0]!.deps).toEqual([
+      { library: "twincat3-standard", name: "TON" },
+    ]);
+    for (const [name, libs] of [
+      ["plain_alone", [plain]],
+      ["plain_beside", [past, plain]],
+    ] as const) {
+      const out = run(
+        name,
+        "u : U; t : TON;",
+        "u(k := t);",
+        "std::cout << p.T.Q.get();",
+        [...libs],
+        3,
+      );
+      expect(out.trim()).toBe("1");
+    }
+  });
+
   it("is named past another library's in a test file", () => {
     const dir = fs.mkdtempSync(path.join(tempDir, "names-"));
     const file = (name: string, text: string): string => {

@@ -127,10 +127,7 @@ export function isBundledFormOf(bundled: string, own: string): boolean {
   const upper = own.toUpperCase();
   return (
     name.toUpperCase() === `${upper}${WORD_COUNTER_SUFFIX}` ||
-    (name !== bundled && name.toUpperCase() === upper) ||
-    // Of a dialect's library: they are named `<dialect>-standard`
-    (bundled.toUpperCase().startsWith(`${upper}__`) &&
-      bundled.toUpperCase().endsWith("_STANDARD"))
+    (name !== bundled && name.toUpperCase() === upper)
   );
 }
 

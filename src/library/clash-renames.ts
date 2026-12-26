@@ -784,11 +784,22 @@ export function withRecordedCppNames(archives: readonly StlibArchive[]): {
   archives: StlibArchive[];
   errors: string[];
 } {
-  const named = renameClashingDeclarations(
-    archives,
-    recordedCppRenames(archives, archives),
-    () => true,
-  );
+  const recorded = recordedCppRenames(archives, archives);
+  // A dialect's library has such a name only beside another library's
+  for (const { manifest } of archives) {
+    if (!manifest.isBuiltin || manifest.standsFor === undefined) continue;
+    for (const name of recorded.get(manifest.name) ?? []) {
+      const isTaken = archives.some(
+        (a) =>
+          !a.manifest.isBuiltin &&
+          allDeclarations(a.manifest).some(
+            (d) => d.name.toUpperCase() === name.toUpperCase(),
+          ),
+      );
+      if (!isTaken) recorded.get(manifest.name)!.delete(name);
+    }
+  }
+  const named = renameClashingDeclarations(archives, recorded, () => true);
   const outdated = outdatedReferences(named.archives);
   if (outdated.length === 0) return named;
   const updated = applyRenamings(named.archives, outdated);
