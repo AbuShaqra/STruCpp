@@ -82,16 +82,32 @@ names the resolved id in `dialect`, and a bad profile exits 2.
 | `name`      | no       | A display name (defaults to the id)                                                      |
 | `extends`   | no       | A parent profile id (`iec-3` or another loaded profile); its features are inherited      |
 | `features`  | no       | Feature ids from the table below                                                         |
+| `libraries` | no       | Names of libraries every compile under the profile loads, see [below](#libraries-of-a-profile) |
 | `semantics` | no       | Reserved: no key is defined yet, so it must be empty                                     |
 
 The effective features of a profile are its own plus every feature its `extends` chain gives; `iec-3` is
-the root. A profile without `extends` has only its own features.
+the root. A profile without `extends` has only its own features. Libraries are inherited the same way.
 
 A backup copy of the TwinCAT 3 add-on profile is kept in `dialects/twincat3.json`; it is input data, not a
 built-in profile, and loads like any other add-on (`--dialect-file dialects/twincat3.json` or
 `--dialect-path dialects --dialect twincat3`). It lists the TwinCAT-specific feature ids; IEC-common
 behaviour (`METHOD`/`PROPERTY INTERNAL`, default initialization, unqualified enum members) stays in the
 built-in `iec-3` profile. CODESYS-only `conditional_return` is not part of the TwinCAT profile.
+
+### Libraries of a profile
+
+`"libraries": ["vendor-a-standard"]` makes every compile under the profile load that library. A name is the
+library's name, not a file. No profile that comes with the compiler names one yet.
+
+- The CLI takes `<name>.stlib` from the `-L` folders or, if none has it, from `libs/dialects/` of the
+  compiler. This holds for a program, `--check`, `--test`, `--compile-lib`, `--compile-libs` and `--import-lib`;
+  a library compile records it as a dependency. `--no-default-libs` does not leave it out. One that is not
+  found ends the run: `dialect '<id>' loads the library '<name>', which is not found: there is no <path>`.
+- A caller of `compile()`, `compileStlib()` or `compileLibraries()` passes them itself. `loadDialectLibraries(dialect,
+  loaded)` of `strucpp/node` reads those that `loaded` lacks. Without them the compile ends with an error that names them.
+- Building a library the profile itself names needs no copy of it.
+- An archive built with `--builtin` gives way to the program's and other libraries' declarations of the same name.
+- `--print-dialect` shows them under `libraries` when there are any.
 
 ## Features
 
@@ -1926,11 +1942,13 @@ through the API):
 - `dialect path <dir>: <read error>` (the folder cannot be listed)
 - `dialect file <path>: <JSON parse message>`
 - `<where>: a profile must be a JSON object`
-- `<where>: key '<k>' is not known` (a top-level key other than `id`, `name`, `extends`, `features`, `semantics`)
+- `<where>: key '<k>' is not known` (a top-level key other than `id`, `name`, `extends`, `features`, `libraries`, `semantics`)
 - `<where>: 'id' must be a non-empty string`
 - `<where>: 'name' must be a string`
 - `<where>: 'extends' must be a non-empty string`
 - `<where>: 'features' must be an array of strings`
+- `<where>: 'libraries' must be an array of library names`
+- `<where>: 'libraries' holds names of libraries, not files: '<name>'`
 - `<where>: 'semantics' must be an object`
 - `<where>: semantics key '<k>' is not known`
 - `dialect file <path>: id '<x>' does not match the file name` (`--dialect-path` only)

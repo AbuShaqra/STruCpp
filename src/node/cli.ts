@@ -91,6 +91,7 @@ import {
   KNOWN_FEATURES,
   hasFeature,
   resolveDialect,
+  type ResolvedDialect,
 } from "../dialect.js";
 import { isGlobalListName } from "../semantic/global-lists.js";
 import { isPragmaDefineName } from "../frontend/conditional-pragmas.js";
@@ -105,6 +106,7 @@ import {
   discoverStlibsFromPaths,
   loadStlibFromFile,
   type DroppedStlib,
+  loadDialectLibraries,
 } from "./library-loader.js";
 import { discoverSTFiles } from "./library-utils.js";
 import { defineValue } from "./define-value.js";
@@ -910,6 +912,17 @@ function dialectCompileOptions(
   return out;
 }
 
+/** The dialect the flags select. */
+function selectedDialect(options: CLIOptions): ResolvedDialect {
+  return resolveDialect(
+    dialectCompileOptions(options),
+    nodeDialectIO.readFile,
+    nodeDialectIO.listDir,
+    nodeDialectIO.realPath,
+    nodeDialectIO.foldCase,
+  );
+}
+
 /**
  * Check the dialect flags before any mode runs: a bad profile prints one
  * `error:` line and exits 1; `--print-dialect` prints the result and exits 0.
@@ -918,13 +931,7 @@ function checkDialect(options: CLIOptions): void {
   const req = dialectCompileOptions(options);
   if (Object.keys(req).length === 0 && !options.printDialect) return;
   try {
-    const d = resolveDialect(
-      req,
-      nodeDialectIO.readFile,
-      nodeDialectIO.listDir,
-      nodeDialectIO.realPath,
-      nodeDialectIO.foldCase,
-    );
+    const d = selectedDialect(options);
     // compile, build, --test and --check report these with their own output
     if (
       options.printDialect ||
@@ -936,7 +943,11 @@ function checkDialect(options: CLIOptions): void {
     }
     if (options.printDialect) {
       console.log(
-        JSON.stringify({ id: d.id, features: [...d.features].sort() }),
+        JSON.stringify({
+          id: d.id,
+          features: [...d.features].sort(),
+          ...(d.libraries.length > 0 ? { libraries: d.libraries } : {}),
+        }),
       );
       process.exit(0);
     }
@@ -1132,21 +1143,29 @@ function loadLibraries(
   fail: (message: string) => never,
 ): StlibArchive[] | undefined {
   const paths = getEffectiveLibraryPaths(options);
-  if (paths.length === 0) return undefined;
   try {
-    return discoverStlibsFromPaths(paths, (d) =>
+    const found = discoverStlibsFromPaths(paths, (d) =>
       warnings.push(droppedLibraryWarning(d)),
     );
+    const all = [
+      ...found,
+      ...loadDialectLibraries(selectedDialect(options), found),
+    ];
+    return paths.length === 0 && all.length === 0 ? undefined : all;
   } catch (e) {
     return fail(`Error: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
 /**
- * The libraries a library compile may use: those of the `-L` folders. One that
- * cannot be read, or is left out for another of its name, is a warning.
+ * The libraries a library compile may use: those of the `-L` folders and those
+ * its dialect loads, but `own`, the ones it builds. One of a folder that cannot
+ * be read, or is left out for another of its name, is a warning.
  */
-function loadDependencies(options: CLIOptions): StlibArchive[] {
+function loadDependencies(
+  options: CLIOptions,
+  own: readonly string[],
+): StlibArchive[] {
   const readable = options.libraryPaths.filter((libPath) => {
     try {
       discoverStlibs(libPath);
@@ -1158,9 +1177,20 @@ function loadDependencies(options: CLIOptions): StlibArchive[] {
       return false;
     }
   });
-  return discoverStlibsFromPaths(readable, (d) =>
+  const found = discoverStlibsFromPaths(readable, (d) =>
     console.error(`Warning: ${droppedLibraryWarning(d).message}`),
   );
+  const dialect = selectedDialect(options);
+  const libraries = dialect.libraries.filter((name) => !own.includes(name));
+  try {
+    return [
+      ...found,
+      ...loadDialectLibraries({ id: dialect.id, libraries }, found),
+    ];
+  } catch (e) {
+    console.error(`Error: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
 }
 
 /**
@@ -1359,10 +1389,8 @@ function compileLibraryMode(options: CLIOptions): void {
     `Compiling library "${libName}" from ${sources.length} source file(s)...`,
   );
 
-  // Load dependency libraries from explicit -L paths only.
-  // Unlike normal compilation, library compilation should not auto-add
-  // bundled system libraries as dependencies — only user-specified paths.
-  const dependencies = loadDependencies(options);
+  // Unlike a normal compile, only the -L folders and the dialect's libraries.
+  const dependencies = loadDependencies(options, [libName]);
 
   const stlibOpts: Parameters<typeof compileStlib>[1] = {
     name: libName,
@@ -1460,7 +1488,10 @@ function readLibraryGroup(
     }
   }
 
-  const dependencies = loadDependencies(options);
+  const dependencies = loadDependencies(
+    options,
+    manifest.libraries.map((l) => l.name),
+  );
 
   const compileOptions: CompileLibrariesOptions = {
     noSource: options.noSource,
@@ -2155,7 +2186,7 @@ async function importLibMode(options: CLIOptions): Promise<void> {
   const libNamespace =
     options.libNamespace ?? libName.replace(/[^a-zA-Z0-9_]/g, "_");
 
-  const dependencies = loadDependencies(options);
+  const dependencies = loadDependencies(options, [libName]);
 
   console.log(
     `\nCompiling library "${libName}" from ${importResult.sources.length} extracted source(s)...`,

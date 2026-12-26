@@ -11,7 +11,7 @@
  * compile pipeline, the rebuild scripts.
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
@@ -24,6 +24,9 @@ import type {
   StlibArchive,
 } from "../library/library-manifest.js";
 import { dedupeStlibArchives } from "../library/library-base.js";
+import { dialectText } from "../library/dialect-libraries.js";
+import type { ResolvedDialect } from "../dialect.js";
+import { findBundledLibsDir } from "./build-utils.js";
 
 /**
  * Load a library manifest from a `.stlib.json` file on disk.
@@ -86,6 +89,43 @@ export function loadStlibFromFile(path: string): StlibArchive {
     );
   }
   return loadStlibFromString(raw, path);
+}
+
+/** The archives of the libraries a dialect loads: `<name>.stlib` in this folder of the bundled libraries. */
+const DIALECT_LIBRARIES_FOLDER = "dialects";
+
+/**
+ * The libraries `dialect` names, from `folder` (default: the bundled ones),
+ * without those `loaded` has: a library given by the user replaces the bundled one.
+ */
+export function loadDialectLibraries(
+  dialect: Pick<ResolvedDialect, "id" | "libraries">,
+  loaded: readonly StlibArchive[] = [],
+  folder?: string,
+): StlibArchive[] {
+  const has = new Set(loaded.map((a) => a.manifest.name));
+  const wanted = dialect.libraries.filter((name) => !has.has(name));
+  if (wanted.length === 0) return [];
+  const bundled = findBundledLibsDir();
+  const from =
+    folder ??
+    (bundled === null ? undefined : join(bundled, DIALECT_LIBRARIES_FOLDER));
+  return wanted.map((name) => {
+    const path = from === undefined ? undefined : join(from, `${name}.stlib`);
+    if (path === undefined || !existsSync(path)) {
+      throw new LibraryManifestError(
+        `${dialectText(dialect)} loads the library '${name}', which is not found` +
+          (path === undefined ? "" : `: there is no ${path}`),
+      );
+    }
+    const archive = loadStlibFromFile(path);
+    if (archive.manifest.name !== name) {
+      throw new LibraryManifestError(
+        `${path} holds the library '${archive.manifest.name}', not '${name}'`,
+      );
+    }
+    return archive;
+  });
 }
 
 /** Each `.stlib` archive in a directory (non-recursive) with its path. */

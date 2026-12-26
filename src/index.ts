@@ -24,6 +24,7 @@ import {
   AnalysisResult,
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
+import { missingDialectLibraries } from "./library/dialect-libraries.js";
 import { chooseGlobalsByMember } from "./semantic/ambiguous-global-members.js";
 import {
   ambiguousBareNameWarnings,
@@ -2742,6 +2743,26 @@ function runPipeline(
   } catch (e) {
     if (!(e instanceof DialectError)) throw e;
     errors.push({ message: e.message, line: 0, column: 0, severity: "error" });
+    return {
+      ast,
+      projectModel,
+      symbolTables,
+      errors,
+      warnings,
+      allArchives,
+      mergedOptions,
+      fbInit,
+      stringDefaultLength,
+    };
+  }
+  const missingLibraries = missingDialectLibraries(dialect, mergedOptions);
+  if (missingLibraries !== undefined) {
+    errors.push({
+      message: missingLibraries,
+      line: 0,
+      column: 0,
+      severity: "error",
+    });
     return {
       ast,
       projectModel,

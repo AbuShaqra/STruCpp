@@ -25,6 +25,8 @@ export interface DialectProfile {
   name: string;
   extends?: string;
   features: FeatureId[];
+  /** Names of the libraries every compile under the profile loads. */
+  libraries?: string[];
   semantics: Record<string, never>;
 }
 
@@ -43,6 +45,8 @@ export interface ResolvedDialect {
   /** Selected profile id, or null when none is selected. */
   id: string | null;
   features: Set<FeatureId>;
+  /** Names of the libraries the profile loads, those it inherits first. */
+  libraries: string[];
   /** Every profile read from files, folders or the request (never a built-in). */
   loaded: DialectProfile[];
   /**

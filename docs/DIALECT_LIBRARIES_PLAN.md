@@ -1,7 +1,7 @@
 # Dialect Libraries Plan
 
-Status: **decided, not started** (2026-12-26). The [decisions](#decisions) are
-made. Of the plan itself nothing is implemented; only the counters' limit changed.
+Status: **decided, in progress** (2026-12-26). The [decisions](#decisions) are
+made. Phase 1 and the counters' limit are done; no profile names a library yet.
 
 ## Goal
 
@@ -196,7 +196,8 @@ with the dialect's id in front. The vendor's own library name is not used for ou
 - `--compile-lib` and `--compile-libs` load the dialect's libraries too, and
   record them as dependencies in the archive.
 - `--no-default-libs` leaves dialect libraries in; they are part of the
-  language. A separate `--no-dialect-libs` leaves them out.
+  language. A profile without the name leaves one out.
+- A library of that name in a `-L` folder replaces the bundled one.
 
 ### 3. The vendor's library name still works
 
@@ -214,7 +215,9 @@ in `twincat3-memory` second. This replaces the fixed list `STANDARD_LIBRARIES`.
 
 Order when a bare name has several declarations: the program's own, then a
 library the user loaded, then the dialect library, then the IEC registry. A
-dialect library gives no "ambiguous name" warning. So `TON` under `twincat3` is
+dialect library gives no "ambiguous name" warning; the existing warning that a
+library replaces a bundled one's declaration stays, except for the library it
+stands for. So `TON` under `twincat3` is
 the one of `twincat3-standard`, although `iec-standard-fb` is loaded as well.
 
 ### 4. Checks follow a role, not a name
@@ -248,7 +251,7 @@ functions stay, so it keeps working and needs no rebuild.
 
 Each phase is one PR and leaves every existing program compiling.
 
-1. **Profile key and loading.** `libraries` in the profile, `ResolvedDialect`,
+1. **Profile key and loading. Done.** `libraries` in the profile, `ResolvedDialect`,
    the Node loader, the API helper, the missing-library error, both library
    compile modes. Proven with a small test library; no function moves.
 2. **The full `Tc2_Standard`.** `twincat3-standard` with all 31 declarations, and
