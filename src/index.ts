@@ -3295,7 +3295,12 @@ function runPipeline(
     );
     recordSourceTokens(ast, tokensByFile);
     if (hasFeature(dialect.features, FEATURES.assignment_expressions)) {
-      errors.push(...lowerAssignmentExpressions(ast));
+      errors.push(
+        ...lowerAssignmentExpressions(
+          ast,
+          (mergedOptions.libraries ?? []).map((a) => a.manifest),
+        ),
+      );
     }
     const leavesUnusedOut =
       unusedDeclarationsEnabled &&

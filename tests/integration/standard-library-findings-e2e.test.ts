@@ -347,12 +347,16 @@ END_PROGRAM
   });
 
   const VARS =
-    "a, b, c : INT; x : BOOL; p1 : POINTER TO INT; s1 : STRING; fb : FB_G; st : ST; sa : ARRAY[0..1] OF ST;";
+    "a, b, c : INT; x : BOOL; p1 : POINTER TO INT; s1 : STRING; fb : FB_G; st : ST; sa : ARRAY[0..1] OF ST; " +
+    "r3 : RK; ra : ARRAY[0..1] OF RI; pp : ARRAY[0..1] OF PI; tn : TON; e : EE; w : WORD; sx : SX; in : BOOL;";
   const F = `FUNCTION F : INT
 VAR_INPUT v : INT; END_VAR
 F := v;
 END_FUNCTION
 TYPE ST : STRUCT r : REFERENCE TO INT; n : INT; END_STRUCT; END_TYPE
+TYPE SX EXTENDS ST : STRUCT k : RK; END_STRUCT; END_TYPE
+TYPE RI : REFERENCE TO INT; RJ : RI; RK : RJ; PI : POINTER TO INT; EE : (e1, e2); END_TYPE
+VAR_GLOBAL gn : INT; END_VAR
 FUNCTION_BLOCK FB_G
 VAR_INPUT v : INT; END_VAR
 PROPERTY G : INT
@@ -373,6 +377,13 @@ END_FUNCTION_BLOCK`;
     ["c := a + (b := fb.G);", CHANGES],
     ["c := st.r + (a := 3);", CHANGES],
     ["c := fb.G + (a := 3);", CHANGES],
+    ["c := r3 + (a := 3);", CHANGES],
+    ["c := a + (r3 := 3);", CHANGES],
+    ["c := sx.k + (a := 3);", CHANGES],
+    ["c := ra[1] + (a := 3);", CHANGES],
+    ["c := a + (ra[1] := 3);", CHANGES],
+    ["c := pp[1][0] + (a := 3);", CHANGES],
+    ["c := a + (pp[1][0] := 3);", CHANGES],
     ["IF x AND_THEN (a := b) = 0 THEN ; END_IF", MAYBE],
     ["c := SEL(x, (a := 1), 2);", MAYBE],
     ["FOR b := 1 TO (a := 3) DO ; END_FOR", MAYBE],
@@ -387,6 +398,20 @@ END_FUNCTION_BLOCK`;
   it("takes what no store can change before it", () => {
     const body =
       "c := st.n + sa[1].n + (a := 3); c := b + (a := st.n); c := (a := fb.G) + b;";
+    expect(messages(program(VARS, body, F)).errors).toEqual([]);
+  });
+
+  it.each([
+    "IF a = 1 AND (e := EE.e2) = EE.e2 THEN ; END_IF",
+    "IF a = 1 AND NOT (x := tn.Q) THEN ; END_IF",
+    "IF NOT tn.Q AND (b := 3) = 3 THEN ; END_IF",
+    "IF w.0 AND (a := 4) = 4 THEN ; END_IF",
+    "IF a = 1 AND (w.0 := TRUE) THEN ; END_IF",
+    "c := fb.v + (b := 3);",
+    "c := sx.n + (b := 3);",
+    "c := a + (b := gn);",
+    "IF NOT (in := a = 0) THEN ; END_IF",
+  ])("accepts %s", (body) => {
     expect(messages(program(VARS, body, F)).errors).toEqual([]);
   });
 

@@ -17,7 +17,8 @@ This file is the summary; that file is the detail.
   `codegen.ts`); a `POINTER TO ARRAY` is an address (`pointsToArray`); an untyped constant shifted by a variable goes into any integer (`untypedShifts`;
   XAE types the constant UDINT); a longer STRING given to a VAR_IN_OUT is bound, so its rest stays (`shorterStringLength`, `iec_same_storage` in
   `iec_string.hpp`; a UNION member and a shared global are copied by `iec_string_start` / `iec_with_start`); feature `assignment_expressions`
-  (`src/semantic/assignment-expressions.ts`; IEC has an assignment as a statement only). Tests: `tests/integration/standard-library-findings-e2e.test.ts`.
+  (`src/semantic/assignment-expressions.ts`; IEC has an assignment as a statement only; `path-shapes.ts` tells a plain variable from a PROPERTY, a reference
+  or a pointer by the declarations, so a store never silently moves over one of them; what it cannot tell is refused). Tests: `tests/integration/standard-library-findings-e2e.test.ts`.
   Kept differences: a **shorter** STRING given to a VAR_IN_OUT is a warning with a copy, XAE refuses it (C0418); `SHL(-1, n)` into a UDINT is refused, XAE
   takes it; `IF a := b THEN` without parentheses, `NOT (t.m := x)` and the positions listed in docs/DIALECTS.md "Assignments inside expressions" are refused,
   XAE takes them; a library compiled before keeps copying longer strings in its own calls until it is compiled again; a `TEST` body does not take
