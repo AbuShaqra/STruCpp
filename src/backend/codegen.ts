@@ -342,6 +342,8 @@ import {
   valuesStoredLate,
 } from "./initial-value-order.js";
 import { orderedInputs } from "../library/block-parameter-order.js";
+import { declaredBeside } from "../library/clash-renames.js";
+import { MEMORY_LIBRARY } from "../library/runtime-library.js";
 import { bitConversionOf } from "../semantic/bit-conversions.js";
 import { memoryEffects, recordedRole } from "../semantic/memory-roles.js";
 
@@ -386,6 +388,11 @@ const MAX_EXPANDED_CASE_LABELS = 1024n;
 interface CaseValues {
   from: bigint;
   to: bigint;
+}
+
+/** The C++ name of the FUNCTION `call` names: the runtime's own where the sources reach it beside another of its name. */
+function emittedFunctionName({ functionName }: FunctionCallExpression): string {
+  return declaredBeside(functionName, MEMORY_LIBRARY);
 }
 
 /** What a call may change or read beyond its arguments' values (see callEffects). */
@@ -12603,7 +12610,7 @@ export class CodeGenerator {
     shared: Map<string, string>,
   ): string | undefined {
     if (type === undefined || this.runsCode(value)) return undefined;
-    const key = `${this.mapTypeRefToCpp(type)}|${copyIn.replace(/__gri_\d+/g, "__gri")}`;
+    const key = `${this.mapTypeRefToCpp(type)}|${copyIn.replace(/__gri_\d+/g, "__gri").replace(/decltype\([^)]*\)::value_type/, "")}`;
     const earlier = shared.get(key);
     if (earlier === undefined) shared.set(key, tmp);
     return earlier;
@@ -12615,12 +12622,20 @@ export class CodeGenerator {
     value: Expression,
     /** The parameter as this unit declares it. */
     own: { name: string; type: TypeReference | undefined },
+    /** The C++ type of the copy. */
+    copyType: string,
   ): { copyIn: string; copyBack: (from: string) => string } {
     const read = this.generateLvalue(value);
     const plain =
       value.kind === "VariableExpression" && value.unionMember === true
         ? `union_value(${read})`
         : read;
+    if (value.inOutStringStart === true) {
+      return {
+        copyIn: `strucpp::iec_string_start<${copyType}>(${plain})`,
+        copyBack: (from) => `strucpp::iec_with_start(${plain}, ${from})`,
+      };
+    }
     const copyIn =
       value.inOutEnum !== undefined
         ? this.inOutEnumCast(value, plain, true)
@@ -12820,27 +12835,38 @@ export class CodeGenerator {
         : undefined;
     if (intoProperty !== undefined) return intoProperty;
     const read = this.generateVariableExpression(arg);
+    // The start of a longer string, and that string with it
+    const longer =
+      arg.inOutStringStart === true &&
+      cppType !== undefined &&
+      copyArg.output !== true
+        ? arg.unionMember === true
+          ? `union_value(${read})`
+          : read
+        : undefined;
     const copyIn =
-      copyArg.ltimeIntoTime === true
-        ? `TO_LTIME(${read})`
-        : copyArg.negated === true
-          ? `!${arg.unionMember === true ? `union_value(${read})` : read}`
-          : arg.inOutEnum !== undefined
-            ? this.inOutEnumCast(
-                arg,
-                arg.unionMember === true ? `union_value(${read})` : read,
-                true,
-              )
-            : arg.unionMember === true
-              ? `union_value(${read})`
-              : arg.structCopyFrom !== undefined &&
-                  arg.structCopyTo !== undefined
-                ? this.structBaseCopyExpression(
-                    read,
-                    arg.structCopyFrom,
-                    arg.structCopyTo,
-                  )
-                : read;
+      longer !== undefined
+        ? `strucpp::iec_string_start<${cppType}>(${longer})`
+        : copyArg.ltimeIntoTime === true
+          ? `TO_LTIME(${read})`
+          : copyArg.negated === true
+            ? `!${arg.unionMember === true ? `union_value(${read})` : read}`
+            : arg.inOutEnum !== undefined
+              ? this.inOutEnumCast(
+                  arg,
+                  arg.unionMember === true ? `union_value(${read})` : read,
+                  true,
+                )
+              : arg.unionMember === true
+                ? `union_value(${read})`
+                : arg.structCopyFrom !== undefined &&
+                    arg.structCopyTo !== undefined
+                  ? this.structBaseCopyExpression(
+                      read,
+                      arg.structCopyFrom,
+                      arg.structCopyTo,
+                    )
+                  : read;
     const upper = arg.name.toUpperCase();
     // A pointer output into an integer: no copy in, its address copied out.
     // An enumeration output into another type, or the reverse: its value cast.
@@ -12885,11 +12911,13 @@ export class CodeGenerator {
     const outRaw =
       cppType === undefined
         ? outOf(tmp)
-        : this.realIntoRawInteger(
-            arg,
-            cppType.replace(/^IEC_/, ""),
-            outOf(tmp),
-          );
+        : longer !== undefined
+          ? `strucpp::iec_with_start(${longer}, ${tmp})`
+          : this.realIntoRawInteger(
+              arg,
+              cppType.replace(/^IEC_/, ""),
+              outOf(tmp),
+            );
     const out = capture
       ? this.structBaseCopyExpression(outRaw, captureFrom, captureTo)
       : this.subrangeCopyOut(copyArg, this.inOutEnumCast(arg, outRaw, false));
@@ -24460,10 +24488,12 @@ export class CodeGenerator {
           const tmp = `__io_${this.tempVarCounter++}`;
           held.push(...this.holdIndices(arg.value, inner));
           const type = this.fbInOutType(ownerType, upper);
-          const { copyIn, copyBack } = this.copiedInOut(type, arg.value, {
-            name,
+          const { copyIn, copyBack } = this.copiedInOut(
             type,
-          });
+            arg.value,
+            { name, type },
+            `decltype(${member})::value_type`,
+          );
           const earlier = this.sharedFbCopy(
             type,
             arg.value,
@@ -27103,7 +27133,7 @@ export class CodeGenerator {
       }
       const reordered = reorder();
       if (reordered) {
-        return `${expr.functionName}(${reordered.join(", ")})`;
+        return `${emittedFunctionName(expr)}(${reordered.join(", ")})`;
       }
     }
 
@@ -27201,7 +27231,7 @@ export class CodeGenerator {
     if (expr.firstOutputResult === true && calleeBlocks !== undefined) {
       return this.firstOutputOfCall(expr, calleeBlocks, generateArgs);
     }
-    return `${expr.functionName}(${generateArgs().join(", ")})`;
+    return `${emittedFunctionName(expr)}(${generateArgs().join(", ")})`;
   }
 
   /** A call of a FUNCTION without a result used as a value: its first VAR_OUTPUT. */
@@ -30918,10 +30948,12 @@ export class CodeGenerator {
         held.push(...this.holdIndices(arg.value, indent));
         const type = this.inOutTypeRef(fbTypeName, param);
         const ownType = this.fbInOutType(fbTypeName, param);
-        const { copyIn, copyBack } = this.copiedInOut(type, arg.value, {
-          name: param,
-          type: ownType,
-        });
+        const { copyIn, copyBack } = this.copiedInOut(
+          type,
+          arg.value,
+          { name: param, type: ownType },
+          `decltype(${member})::value_type`,
+        );
         const earlier = this.sharedFbCopy(
           ownType,
           arg.value,

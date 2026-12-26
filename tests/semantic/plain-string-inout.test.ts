@@ -3,8 +3,8 @@
 /**
  * A STRING or WSTRING VAR_IN_OUT written without a length has the default
  * length of the compilation (254, or 80 with string_default_80). A variable
- * of that length binds to it by reference, with no warning; one of another
- * length is passed by copy-in / copy-out with a warning, for a user FUNCTION,
+ * of that length binds to it by reference, with no warning; a longer one
+ * too, with a warning; a shorter one is passed by copy-in / copy-out, for a user FUNCTION,
  * FUNCTION_BLOCK and METHOD alike.
  */
 import { describe, it, expect } from "vitest";
@@ -36,7 +36,7 @@ function copies(
   type: "STRING" | "WSTRING",
   length: number,
   features: string[],
-): { warnings: string[]; copied: boolean } {
+): { warnings: string[]; copied: boolean; whole: boolean } {
   const r = compile(SOURCE(type, length), {
     headerFileName: "generated.hpp",
     features,
@@ -45,8 +45,9 @@ function copies(
   return {
     warnings: r.warnings
       .map((w) => w.message)
-      .filter((m) => m.includes("copy-in / copy-out")),
+      .filter((m) => m.includes(" is bound to a variable of type ")),
     copied: r.cppCode.includes("__gio_"),
+    whole: r.cppCode.includes("iec_same_storage<"),
   };
 }
 
@@ -60,12 +61,14 @@ describe("a plain STRING / WSTRING VAR_IN_OUT", () => {
         expect(copies(type, same, [...features])).toEqual({
           warnings: [],
           copied: false,
+          whole: false,
         });
       });
 
-      it(`copies a ${type}(${other}) with a warning (${mode})`, () => {
+      it(`warns for a ${type}(${other}) (${mode})`, () => {
         const c = copies(type, other, [...features]);
         expect(c.copied).toBe(true);
+        expect(c.whole).toBe(other === 254);
         expect(c.warnings).toHaveLength(4);
         for (const w of c.warnings) {
           expect(w).toMatch(
@@ -133,7 +136,7 @@ END_PROGRAM
     expect(r.errors).toEqual([]);
     return r.warnings
       .map((x) => x.message)
-      .filter((x) => x.includes("copy-in / copy-out"))
+      .filter((x) => x.includes(" is bound to a variable of type "))
       .map((x) => x.slice(0, x.indexOf(";")));
   };
 
@@ -194,7 +197,9 @@ END_PROGRAM
     );
     expect(r.errors).toEqual([]);
     expect(
-      r.warnings.filter((w) => w.message.includes("copy-in / copy-out")),
+      r.warnings.filter((w) =>
+        w.message.includes(" is bound to a variable of type "),
+      ),
     ).toHaveLength(1);
   });
 });
@@ -253,7 +258,7 @@ END_PROGRAM
     expect(r.errors).toEqual([]);
     return r.warnings
       .map((w) => w.message)
-      .filter((m) => m.includes("copy-in / copy-out"))
+      .filter((m) => m.includes(" is bound to a variable of type "))
       .map((m) => m.slice(0, m.indexOf(" is bound")));
   };
 
@@ -268,7 +273,7 @@ END_PROGRAM
     });
   }
 
-  it("copies one of another length with a warning, FUNCTION, METHOD and FB alike", () => {
+  it("warns for one of another length, FUNCTION, METHOD and FB alike", () => {
     expect(
       warned(
         "STRING(254)",
@@ -329,7 +334,9 @@ END_PROGRAM
     );
     expect(r.errors).toEqual([]);
     expect(
-      r.warnings.filter((w) => w.message.includes("copy-in / copy-out")),
+      r.warnings.filter((w) =>
+        w.message.includes(" is bound to a variable of type "),
+      ),
     ).toHaveLength(2);
   });
 });

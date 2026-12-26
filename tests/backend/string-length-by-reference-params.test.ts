@@ -50,7 +50,7 @@ END_PROGRAM
         );
       });
 
-      it("binds an argument of the length and copies another one", () => {
+      it("binds an argument of the length and the start of a longer one", () => {
         const r = compile(
           `${POUS}PROGRAM Main
 VAR f : FB; i : INT; t5, w5 : STRING(5); u, w : STRING; END_VAR
@@ -66,7 +66,7 @@ END_PROGRAM
           "I = strucpp::iec_add<DINT_t>({strucpp::iec_add<DINT_t>({FL(T5), FO(W5)}), F.M(T5, W5)});",
         );
         expect(r.cppCode).toMatch(
-          /IECStringVar<5> (__gio_\d+); \1 = U;\n\s*I = FL\(\1\);\n\s*U = \1;/,
+          /auto& (__gio_\d+) = strucpp::iec_same_storage<IECStringVar<5>>\(U\);\n\s*I = FL\(\1\);/,
         );
         expect(r.cppCode).toMatch(
           /auto& (__gio_\d+)_ref = W; IECStringVar<5> \1; \1 = \1_ref;\n\s*I = FO\(\1\);\n\s*\1_ref = \1;/,
@@ -98,7 +98,7 @@ END_PROGRAM
       { libraries: [lib.archive!] },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toMatch(/IECStringVar<5> (__gio_\d+); \1 = U;/);
+    expect(r.cppCode).toMatch(/iec_same_storage<IECStringVar<5>>\(U\);/);
     expect(r.cppCode).toContain("FL(T5)");
   });
 });

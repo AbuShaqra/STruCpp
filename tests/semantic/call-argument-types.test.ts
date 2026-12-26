@@ -329,10 +329,10 @@ END_FUNCTION
       "Implicit narrowing conversion from INT to BOOL",
     ]);
     expect(run("b := F_LB(w, 'abc');").errors.map((e) => e.message)).toEqual([
-      "Cannot assign STRING to BOOL",
+      "Argument 'b' of 'F_LB' expects BOOL, got STRING",
     ]);
     expect(run("b := F_LB(s, b);").errors.map((e) => e.message)).toEqual([
-      "Cannot assign STRING to DWORD",
+      "Argument 'x' of 'F_LB' expects DWORD, got STRING",
     ]);
     expect(
       run("b := F_LB(w, x);", { strict: true }).errors.map((e) => e.message),

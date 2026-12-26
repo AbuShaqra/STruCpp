@@ -267,6 +267,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `library_internal_access`       | a library that uses an `INTERNAL` declaration of another library, or gives an INTERFACE's member as `INTERNAL`, builds, with a warning ([below](#internal-declarations-of-a-library)); a program's use is an error in every set                                                                                                                                                                                                               |
 | `any_to_conversions`            | `ANY_TO_UDINT(x)` and the like, TwinCAT's other name of the overloaded conversions; IEC 61131-3 names them `TO_UDINT` (Table 22)                                                                                                                                                                                                                                                                                                              |
 | `empty_arrays`                  | an `ARRAY` whose upper bound is below its lower one, `ARRAY[1..0] OF INT`, has no element ([below](#arrays-without-elements)); without it the bounds are refused                                                                                                                                                                                                                                                                              |
+| `assignment_expressions`        | an assignment in parentheses inside an expression, `IF (a := b) = 0 THEN`, stores and gives the value of its target ([below](#assignments-inside-expressions)); without it `(a := b)` is a structure initializer, which a statement does not take                                                                                                                                                                                             |
 
 ### Query operators
 
@@ -713,6 +714,7 @@ When a feature is off the compile fails with an error at the construct's own lin
 | `F()`, `INTERNAL` to another library, in a library | `library_internal_access` | `Library 'LibB' uses INTERNAL FUNCTION 'F' of library 'LibA', which is open to 'LibA' only` |
 | `ANY_TO_UDINT(x)` | `any_to_conversions` | `ANY_TO_UDINT needs the feature any_to_conversions; write TO_UDINT` |
 | `ARRAY[1..0] OF INT` | `empty_arrays` | `The upper bound 0 of an ARRAY dimension is below its lower bound 1; an ARRAY without elements needs the feature empty_arrays` |
+| `IF (a := b) = 0 THEN` | `assignment_expressions` | `A structure initializer '(NAME := value, ...)' is only valid as a variable's initial value in a declaration, not inside a statement. ...`; the note names the feature |
 | `TO_DT(p)` of a `POINTER TO` | `pointer_time_conversions` | `'TO_DT' cannot convert an address, got POINTER TO BYTE: write '^' after the pointer to convert what it points to` |
 | `ARRAY[0..E1#B + 1]`, `V1 := E1#B + 1` (an operator on an enumeration in a constant) | `enum_integer_ops` | `'+' on the enumeration value 'E1#B' in a constant needs the feature enum_integer_ops`; an enumeration's own values may define its others, `White := Red OR Blue` |
 | `x := fb.M()`, `x := F()` of a METHOD or FUNCTION without a result | `void_call_results` | `METHOD 'M' returns no value: call it as a statement`; with the feature `x` gets its first `VAR_OUTPUT`, and one without any is refused with the same message, as is an ACTION |
@@ -1332,6 +1334,19 @@ libraries compiled one by one and as a group.
 The same holds for an `INTERNAL` `METHOD`, `PROPERTY`, `GET` or `SET` of a library's block (TwinCAT C0292, C0293), also in a block derived
 from it, bare or through `THIS^` and `SUPER^`: `Cannot call INTERNAL method 'M' of 'FB': it is open to library 'LibA' only.` A derived
 block outside the library cannot override it either. An archive of an older version has it as `PROTECTED`.
+
+### Assignments inside expressions
+
+With `assignment_expressions` (TwinCAT set) an assignment in parentheses is an expression: `IF (a := b) = 0 THEN`, `WHILE (n := n + 1) < 5 DO`,
+`c := ABS((a := b))`, `(t.PT := T#1S)`, `a := (b := c)`. It stores as the statement `a := b;` does, with the same checks, and its value is
+the target's, in the target's type. In IEC 61131-3 an assignment is a statement only, so the other sets refuse it.
+
+The store runs before the statement it stands in. Where that would change what the program does, it is refused with
+`An assignment inside an expression is not supported here, as ...; write it as a statement of its own`: to the right of `AND_THEN` or
+`OR_ELSE`, in a selected input of `SEL` or `MUX`, in a call with `EN`, in the end or step of a `FOR`, in an `UNTIL` whose loop has a
+`CONTINUE`; and after a part of the same expression that calls something, reads the target or a `PROPERTY`, or reads or writes through a global, a
+pointer or a reference. TwinCAT takes these too. Without the parentheses (`IF a := b THEN`) it is a syntax error here, and a `TEST` of a
+test file does not take the form.
 
 ### Arrays without elements
 
@@ -2018,7 +2033,8 @@ test file); without the feature it is 254.
 - A library compiled with the feature records `stringDefaultLength: 80` in its manifest; one without it
   is read as 254. A library's plain STRING keeps the library's length.
 - A plain STRING bound to a library's plain STRING `VAR_IN_OUT` of the other default length is passed by
-  copy-in / copy-out with no warning; a length written on either side still warns. A plain STRING bound
+  copy-in / copy-out, or by reference where the variable is the longer one, with no warning; a length
+  written on either side still warns. A plain STRING bound
   to a `REFERENCE TO STRING` of the other length is refused, as for any two lengths.
   The same copy applies to a library FUNCTION's or FUNCTION_BLOCK METHOD's VAR_IN_OUT and VAR_OUTPUT,
   element by element to an `ARRAY OF STRING` one, and to an `ARRAY[*] OF STRING` VAR_IN_OUT of a library
@@ -2036,9 +2052,11 @@ test file); without the feature it is 254.
   names the library type instead (`It is declared in the library type FB_X, so it cannot be exposed
   here`).
 - A STRING or WSTRING `VAR_IN_OUT` written without a length has the default length (80 with the feature,
-  254 without): a variable of that length binds to it by reference; one of another length, `STRING(254)`
-  under the feature or `STRING(80)` without it, is passed by copy-in / copy-out with a warning, the copy
-  back cut at the variable's length. This holds for a program's own FUNCTION, FUNCTION_BLOCK, METHOD and
+  254 without): a variable of that length binds to it by reference. A longer one, `STRING(254)` under the
+  feature, does too, with a warning: the parameter is its first 80 characters, and the rest stays as it is
+  (TwinCAT binds it without a message; a UNION member and a shared global are copied, to the same effect). A
+  shorter one, `STRING(80)` without the feature, is passed by copy-in / copy-out with a warning, the copy
+  back cut at the variable's length (TwinCAT refuses it, C0418). This holds for a program's own FUNCTION, FUNCTION_BLOCK, METHOD and
   interface METHOD as for a library's FUNCTION, FUNCTION_BLOCK and METHOD, with the same warning. A
   length written as a constant's name (`STRING(LEN_C)`) compares by the constant's value. A library
   in/out written without a length has the library's default length when its archive records every

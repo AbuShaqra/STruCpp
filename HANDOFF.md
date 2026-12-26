@@ -11,6 +11,21 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-22)
 
+- **Seven findings after the dialect libraries (2026-12-26, asked by the user).** Fixed, with what XAE 4026 does (build only):
+  a wrong argument of any library's FUNCTION is `Argument 'STR' of 'LEN' expects STRING, got INT` (`nameLibraryArguments`, `type-checker.ts`); messages never
+  show `CONCAT__L` (`respellClashRenames`); `Tc2_System.MEMCPY` works beside a library's own `MEMCPY` (`clash-renames.ts`, `emittedFunctionName` in
+  `codegen.ts`); a `POINTER TO ARRAY` is an address (`pointsToArray`); an untyped constant shifted by a variable goes into any integer (`untypedShifts`;
+  XAE types the constant UDINT); a longer STRING given to a VAR_IN_OUT is bound, so its rest stays (`shorterStringLength`, `iec_same_storage` in
+  `iec_string.hpp`; a UNION member and a shared global are copied by `iec_string_start` / `iec_with_start`); feature `assignment_expressions`
+  (`src/semantic/assignment-expressions.ts`; IEC has an assignment as a statement only; `path-shapes.ts` tells a plain variable from a PROPERTY, a reference
+  or a pointer by the declarations, so a store never silently moves over one of them; what it cannot tell is refused). Tests: `tests/integration/standard-library-findings-e2e.test.ts`.
+  Kept differences: a **shorter** STRING given to a VAR_IN_OUT is a warning with a copy, XAE refuses it (C0418); `SHL(-1, n)` into a UDINT is refused, XAE
+  takes it; `IF a := b THEN` without parentheses, `NOT (t.m := x)` and the positions listed in docs/DIALECTS.md "Assignments inside expressions" are refused,
+  XAE takes them; a library compiled before keeps copying longer strings in its own calls until it is compiled again; a `TEST` body does not take
+  assignment expressions. A changed value: `SHL(1, w)` stored in a 64-bit type shifts in 64 bits (2^40 for w = 40, 0 before).
+  Open, older, found by its review: one UNION member given to two in-outs of a library FUNCTION_BLOCK (`fb(s := un.s, t := un.s)`) gives a wrong text (right
+  for a block of the sources); `(l AND SHL(1, w)) <> 0` with a 64-bit `l` and w past 31 is FALSE, as the shift in a comparison stays 32 bits wide;
+  `ud := MAX(SHL(1, w), 3)` is refused (INT to UDINT).
 - **MEMCPY has TwinCAT's signature (2026-12-26):** `MEMCPY(destAddr, srcAddr, n) : UDINT`, the number of bytes copied, as `Tc2_System`
   declares it. The built-in had `DEST`/`SRC`, was a ULINT and gave the destination address, so a call with TwinCAT's names was refused
   ("missing parameter 'DEST'"). `DEST`/`SRC` are refused now, as in TwinCAT (`tests/integration/memcpy-parameters-e2e.test.ts`).

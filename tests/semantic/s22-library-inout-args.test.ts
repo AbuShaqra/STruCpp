@@ -124,7 +124,7 @@ END_PROGRAM`,
       { headerFileName: "generated.hpp", libraries: [library()] },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign INT to STRING",
+      "Argument 's' of 'FS' expects STRING, got INT",
     ]);
   });
   it("keeps REFERENCE TO and POINTER TO library in-outs variable-only", () => {

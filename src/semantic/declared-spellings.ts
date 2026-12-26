@@ -633,6 +633,7 @@ const BARE_NAME_PARTS: readonly RegExp[] = [
   /^Operator '[^'\n]+' does not apply to (.+?)(?=;|$)/d,
   /^\S+ cannot order values of (.+?);/d,
   /^Cannot assign (.+?) to (?:parameter '[^'\n]*' of type )?(.+?)(?=: |$)(?:: ([A-Za-z_][A-Za-z0-9_]*) does not implement ([A-Za-z_][A-Za-z0-9_]*)$)?/d,
+  /^Argument '[^'\n]*' of '[^'\n]*' expects (.+?), got (.+?)(?=: |$| without )(?:: ([A-Za-z_][A-Za-z0-9_]*) does not implement ([A-Za-z_][A-Za-z0-9_]*)$)?/d,
   /^FOR control variable '[^'\n]*' must be an integer type, got (?:REF_TO )?(.+)$/d,
   /^Cannot store (.+?) in a variable of type (.+?)(?=;|$)/d,
   /depend on each other \(([^()]*)\)$/d,
@@ -1199,7 +1200,10 @@ export function respellDiagnostics(
     };
     const bare = bareNameParts(d.message);
     if (bare.length > 0 && context !== undefined) {
-      const pous = quotedHeads(d.message);
+      // `Argument 'i' of 'F' expects I, got X` names types, no member of F
+      const pous = d.message.startsWith("Argument '")
+        ? []
+        : quotedHeads(d.message);
       d.message = withBareSpellings(d.message, bare, {
         get: (upper) => {
           for (const pou of pous) {

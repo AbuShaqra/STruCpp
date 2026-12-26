@@ -717,6 +717,11 @@ export const FEATURES = Object.freeze(
       summary: "an ARRAY without elements, ARRAY[1..0]",
       constructs: ["ARRAY without elements"],
     },
+    assignment_expressions: {
+      docs: "an assignment in parentheses inside an expression, `IF (a := b) = 0 THEN`, stores and gives the value of its target ([below](#assignments-inside-expressions)); without it `(a := b)` is a structure initializer, which a statement does not take",
+      summary: "an assignment inside an expression, IF (a := b) = 0",
+      constructs: ["Assignment inside an expression"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

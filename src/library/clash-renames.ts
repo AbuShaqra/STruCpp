@@ -43,6 +43,7 @@ import type {
   StlibArchive,
 } from "./library-manifest.js";
 import { isRuntimeWord } from "./cpp-words.js";
+import { isRuntimeLibrary } from "./runtime-library.js";
 import { LibraryBlockResolver } from "./library-base.js";
 
 /** Each library's upper-cased declaration names to rename. */
@@ -51,6 +52,15 @@ export type ClashRenames = Map<string, Set<string>>;
 /** The ST and C++ name of `library`'s declaration `name` once renamed. */
 export function clashRenamedName(name: string, library: string): string {
   return `${name.toUpperCase()}__${stNamespaceOfName(library).toUpperCase()}`;
+}
+
+/** `cppName` is the C++ name `X__L` of a declaration `X` (see pou-naming.ts). */
+function isBesideRuntime(cppName: string, name: string): boolean {
+  const upper = name.toUpperCase();
+  return (
+    cppName.startsWith(`${upper}__L`) &&
+    /^_*$/.test(cppName.slice(upper.length + 3))
+  );
 }
 
 /** The declared name behind `name`, a declaration of `library` renamed or not. */
@@ -155,6 +165,8 @@ export function clashRenameRefusal(
 ): string | undefined {
   const entry = clashEntry(archive, upper);
   if (entry === undefined) return "not a declaration of the library";
+  // The runtime's own function: only its name in the sources changes
+  if (isRuntimeLibrary(archive)) return undefined;
   const emitted = emittedName(archive, upper);
   const chunkNamed = (name: string): boolean =>
     (archive.chunks ?? []).some((c) => c.name.toUpperCase() === name);
@@ -973,17 +985,22 @@ export function respellClashRenames(
     const archive = archives.find((a) => a.manifest.name === lib);
     if (archive === undefined) continue;
     for (const upper of names) {
-      shown.set(
-        clashRenamedName(upper, lib),
-        () =>
-          `${libraryStNamespace(archive)}.${declaredSpelling(archive, upper)}`,
-      );
+      shown.set(clashRenamedName(upper, lib), () => {
+        // A dialect's library is known by the vendor's name of it
+        const vendor = archive.manifest.standsFor?.[0];
+        return `${vendor ?? libraryStNamespace(archive)}.${declaredSpelling(archive, upper)}`;
+      });
     }
   }
   // Of one group compile, two libraries' declarations of a name are recorded so
   for (const archive of archives) {
     const lib = archive.manifest.name;
     for (const { name, cppName } of allDeclarations(archive.manifest)) {
+      // `CONCAT__L`: beside a name of the runtime, shown as declared
+      if (cppName !== undefined && isBesideRuntime(cppName, name)) {
+        shown.set(cppName, () => declaredSpelling(archive, name.toUpperCase()));
+        continue;
+      }
       const renamed = clashRenamedName(name, lib);
       if (cppName !== renamed || shown.has(renamed)) continue;
       shown.set(
@@ -994,7 +1011,11 @@ export function respellClashRenames(
     }
   }
   if (shown.size === 0) return;
-  const re = new RegExp(`\\b(${[...shown.keys()].join("|")})\\b`, "g");
+  // A message about the C++ name itself keeps it
+  const re = new RegExp(
+    `(?<!C\\+\\+ name )\\b(${[...shown.keys()].join("|")})\\b(?!' is the name the compiler)`,
+    "g",
+  );
   for (const d of diagnostics) {
     d.message = d.message.replace(re, (m) => shown.get(m)?.() ?? m);
   }

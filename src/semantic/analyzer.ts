@@ -82,6 +82,7 @@ import type {
   VariableExpression,
   CallResultAccessExpression,
   Statement,
+  StructInitializerExpression,
   TestFile,
   TestStatement,
   Visibility,
@@ -5628,6 +5629,14 @@ export class SemanticAnalyzer {
         span.startCol,
         span.file,
       );
+      if (
+        argument === undefined &&
+        (node as StructInitializerExpression).elements.length === 1
+      ) {
+        hintFeatures(this.errors, this.features, [
+          FEATURES.assignment_expressions,
+        ]);
+      }
       // One diagnostic per initializer, not one per nesting level.
       return false;
     });

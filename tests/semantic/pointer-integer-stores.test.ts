@@ -524,7 +524,7 @@ END_FUNCTION_BLOCK
 
   it("refuses REF of an INT member of a library STRUCT into REF_TO DINT", () => {
     expect(errors("ls : LS;", "n := F_R(REF(ls.i));")).toEqual([
-      "Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "Argument 'r' of 'F_R' expects REF_TO DINT, got REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
     expect(errors("ls : LS;", "n := F_R(REF(ls.d));")).toEqual([]);
   });

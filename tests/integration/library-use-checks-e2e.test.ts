@@ -156,19 +156,24 @@ END_FUNCTION_BLOCK
     const own = from === "library" ? "" : LIBRARY;
     const of = (body: string): string[] =>
       messages(build(own + main(VARS, body), libraries, dialect).errors);
-    const noInstance = "Cannot assign Fc to It: Fc does not implement It";
+    // A library's FUNCTION is named; a METHOD, a block and the sources' are not
+    const refused = (call: string, got: string, why = ""): string =>
+      from === "library" && call.startsWith("F")
+        ? `Argument 'i' of '${call.replace(/\(.*/, "")}' expects It, got ${got}${why}`
+        : `Cannot assign ${got} to It${why}`;
+    const noInstance = ": Fc does not implement It";
     for (const call of ["Fp(", "Fp(i := ", "Fal(", "Fio(", "b.Q("]) {
-      expect(of(`r := ${call}c);`)).toEqual([noInstance]);
-      expect(of(`r := ${call}n);`)).toEqual(["Cannot assign INT to It"]);
-      expect(of(`r := ${call}s);`)).toEqual(["Cannot assign Sx to It"]);
-      expect(of(`r := ${call}e);`)).toEqual(["Cannot assign En to It"]);
+      expect(of(`r := ${call}c);`)).toEqual([refused(call, "Fc", noInstance)]);
+      expect(of(`r := ${call}n);`)).toEqual([refused(call, "INT")]);
+      expect(of(`r := ${call}s);`)).toEqual([refused(call, "Sx")]);
+      expect(of(`r := ${call}e);`)).toEqual([refused(call, "En")]);
       expect(of(`r := ${call}u);`)).toEqual([
-        "Cannot assign Iu to It: IU does not extend IT",
+        refused(call, "Iu", ": IU does not extend IT"),
       ]);
       expect(of(`r := ${call}ok);`)).toEqual([]);
     }
-    expect(of("b(i := c);")).toEqual([noInstance]);
-    expect(of("r := Fp(3);")).toEqual(["Cannot assign INT to It"]);
+    expect(of("b(i := c);")).toEqual([refused("b(", "Fc", noInstance)]);
+    expect(of("r := Fp(3);")).toEqual([refused("Fp(", "INT")]);
     expect(of("r := Fp(p);")).toHaveLength(1);
   });
 

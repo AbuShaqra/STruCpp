@@ -234,13 +234,13 @@ END_FUNCTION
       ).errors.map((e) => e.message);
     for (const options of [{}, { strict: true }] as Options[]) {
       expect(errors("r := F_LL(x := s);", options)).toEqual([
-        "Cannot assign LST to parameter 'x' of type LWORD",
+        "Argument 'x' of 'F_LL' expects LWORD, got LST",
       ]);
       expect(errors("r := F_LS(x := o);", options)).toEqual([
-        "Cannot assign LFB to parameter 'x' of type LST",
+        "Argument 'x' of 'F_LS' expects LST, got LFB",
       ]);
       expect(errors("r := F_LF(x := s);", options)).toEqual([
-        "Cannot assign LST to parameter 'x' of type LFB",
+        "Argument 'x' of 'F_LF' expects LFB, got LST",
       ]);
       expect(
         errors(

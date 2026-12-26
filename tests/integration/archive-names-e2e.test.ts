@@ -286,7 +286,9 @@ FUNCTION Fs : INT VAR_INPUT x : LA.S; END_VAR Fs := x.q; END_FUNCTION`,
       "o := Fs(y);",
     );
     expect(Object.keys(seen)).toHaveLength(1);
-    expect(Object.keys(seen)[0]).toMatch(/^Cannot assign LB\.S to .*LA\.S$/);
+    expect(Object.keys(seen)[0]).toMatch(
+      /^Argument 'x' of 'Fs' expects LA\.S, got LB\.S$/,
+    );
   });
 
   it.each(["namespaces", "twincat"] as const)(

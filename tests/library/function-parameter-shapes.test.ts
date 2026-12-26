@@ -162,7 +162,9 @@ END_PROGRAM
     expect(call("REF(dx)")).toEqual([]);
     for (const arg of ["REF(x)", "rx"]) {
       expect(call(arg)).toEqual([
-        expect.stringMatching(/^Cannot assign REF_TO INT to REF_TO DINT/),
+        expect.stringMatching(
+          /^Argument 'r' of 'F_R' expects REF_TO DINT, got REF_TO INT/,
+        ),
       ]);
     }
   });
@@ -207,11 +209,13 @@ END_PROGRAM
     expect(call("F_RStr(r := REF(s20))")).toEqual([]);
     expect(call("F_RWStr(r := REF(w10))")).toEqual([]);
     expect(call("F_RStr(r := REF(i))")).toEqual([
-      expect.stringMatching(/^Cannot assign REF_TO INT to REF_TO STRING/),
+      expect.stringMatching(
+        /^Argument 'r' of 'F_RStr' expects REF_TO STRING\(20\), got REF_TO INT/,
+      ),
     ]);
     expect(call("F_RStr(r := REF(w10))")).toEqual([
       expect.stringMatching(
-        /^Cannot assign REF_TO WSTRING\(10\) to REF_TO STRING/,
+        /^Argument 'r' of 'F_RStr' expects REF_TO STRING\(20\), got REF_TO WSTRING\(10\)/,
       ),
     ]);
   });

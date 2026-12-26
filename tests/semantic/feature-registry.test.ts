@@ -142,6 +142,7 @@ const EXPECTED_FEATURE_IDS = [
   "library_internal_access",
   "any_to_conversions",
   "empty_arrays",
+  "assignment_expressions",
 ];
 
 const DEFAULT_FEATURE_IDS = [

@@ -269,7 +269,9 @@ END_PROGRAM
     const lib = library(TYPES);
     for (const body of ["i := a;", "a := f;", "x := Fp(a);", "x := Fa(f);"]) {
       const { errors } = build(main(body), [lib]);
-      expect(messages(errors).join(), body).toContain("Cannot");
+      expect(messages(errors).join(), body).toMatch(
+        /^Cannot|^Argument 'i' of 'Fp'/,
+      );
     }
   });
 

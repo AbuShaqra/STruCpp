@@ -740,7 +740,7 @@ END_PROGRAM`;
       );
       expect(other.errors).toEqual([
         "Cannot assign MS to parameter 'p' of type LS",
-        "Cannot assign LB to parameter 'p' of type LS: a structured variable is assignment-compatible only with the same type (LS EXTENDS LB)",
+        "Argument 'p' of 'LF' expects LS, got LB: a structured variable is assignment-compatible only with the same type (LS EXTENDS LB)",
       ]);
     },
   );

@@ -1594,6 +1594,10 @@ const ADDRESS_VALUE_FUNCTIONS: ReadonlySet<string> = new Set([
   "LE",
 ]);
 
+/** The general checks' error for an argument of another type; what follows the type is kept. */
+const ARGUMENT_MISMATCH =
+  /^Cannot assign (.+?) to (?:parameter '\w+' of type )?(.+?)(?=$|: | without a conversion)/;
+
 /** The general checks' errors for a value that is no address. */
 const NO_ADDRESS_ERROR =
   /^Cannot assign | is not an address; |^An integer cannot be passed to the POINTER TO |, which the \w+ input '\w+' cannot take; pass its address/;
@@ -8246,6 +8250,64 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * The errors since `from` for an argument of a library's FUNCTION, as those
+   * of a standard function: `Cannot assign INT to STRING` names neither.
+   */
+  private nameLibraryArguments(
+    expr: FunctionCallExpression,
+    from: number,
+    scope: Scope,
+  ): void {
+    const refused = this.errors
+      .slice(from)
+      .filter((e) => ARGUMENT_MISMATCH.test(e.message));
+    if (refused.length === 0) return;
+    const fn = this.symbolTables.lookupFunction(expr.functionName);
+    if (
+      fn?.libraryName === undefined ||
+      fn.libraryName === STD_FUNCTIONS_LIBRARY ||
+      this.callsOwnDeclaration(expr, scope)
+    ) {
+      return;
+    }
+    for (const [arg, param] of this.argumentBinding(expr, scope) ?? []) {
+      // `q => x` stores into x: the plain error has the right direction
+      if (arg.isOutput) continue;
+      const at = arg.value.sourceSpan;
+      for (const e of refused) {
+        if (
+          e.line !== at.startLine ||
+          e.column !== at.startCol ||
+          e.file !== at.file
+        ) {
+          continue;
+        }
+        e.message = e.message.replace(
+          ARGUMENT_MISMATCH,
+          (_, got: string, expected: string) =>
+            `Argument '${param.name.toUpperCase()}' of '${expr.functionName.toUpperCase()}' expects ${expected}, got ${got}`,
+        );
+      }
+    }
+  }
+
+  /** A `POINTER TO ARRAY[...] OF T` variable or member, also moved by a number (`p + 2`). */
+  private pointsToArray(value: Expression, scope: Scope): boolean {
+    let first = unparenthesized(value);
+    while (
+      first.kind === "BinaryExpression" &&
+      (first.operator === "+" || first.operator === "-")
+    ) {
+      first = unparenthesized(first.left);
+    }
+    const type = this.accessedDeclaredType(first, scope);
+    return (
+      type?.arrayDimensions !== undefined &&
+      (type.referenceChain?.[0] ?? type.referenceKind) === "pointer_to"
+    );
+  }
+
   /** Refuses MEMCPY and its like while memory_builtins, which loads their library, is off. */
   private refuseMemoryBuiltin(
     expr: FunctionCallExpression,
@@ -8327,7 +8389,12 @@ export class TypeChecker {
       if (shape?.chain[0] === "pointer_to" || shape?.chain[0] === "ref_to") {
         continue;
       }
-      if (this.isAddressValue(value, scope)) continue;
+      if (
+        this.isAddressValue(value, scope) ||
+        this.pointsToArray(value, scope)
+      ) {
+        continue;
+      }
       const valueType =
         value.resolvedType ?? this.resolveExprType(value, scope);
       if (
@@ -14604,6 +14671,9 @@ export class TypeChecker {
           }
           continue;
         }
+        const shifts = this.untypedShifts(e);
+        for (const shift of shifts ?? []) shift.constantShiftType = name;
+        if (shifts !== undefined) continue;
         // A selection call of untyped operands (`MAX(SHL(1, 40), 1)`) takes
         // the width as a whole: visit its value arguments
         const fnUpper = e.functionName.toUpperCase();
@@ -15122,6 +15192,57 @@ export class TypeChecker {
     const shifted = upper === "SHL" ? value << n : value >> n;
     // A nested shift is done in an LWORD (markShiftChain)
     return nested ? BigInt.asUintN(64, shifted) : shifted;
+  }
+
+  /**
+   * The SHL and SHR calls of a value made of shifts and rotations of
+   * non-negative untyped integer constants by any count (`SHL(1, n)`,
+   * `SHL(1, n) - 1`), which fits its target as the constants do; undefined
+   * for any other value.
+   */
+  private untypedShifts(
+    root: Expression,
+  ): FunctionCallExpression[] | undefined {
+    const calls: FunctionCallExpression[] = [];
+    let found = false;
+    const rest = [root];
+    while (rest.length > 0) {
+      const e = unparenthesized(rest.pop()!);
+      if (e.kind === "BinaryExpression" && /^[-+*]$/.test(e.operator)) {
+        rest.push(e.left, e.right);
+        continue;
+      }
+      if (e.kind !== "FunctionCallExpression") {
+        if (
+          this.untypedConstantKind(e) !== "INT" ||
+          (this.constantIntegerValue(e) ?? -1n) < 0n
+        ) {
+          return undefined;
+        }
+        continue;
+      }
+      const upper = e.functionName.toUpperCase();
+      const args = stripEnEno(e.arguments);
+      const operand =
+        args.find((a) => a.name?.toUpperCase() === "IN") ??
+        args.find((a) => a.name === undefined);
+      if (
+        e.instance !== undefined ||
+        !SHIFT_FUNCTIONS.has(upper) ||
+        this.findUserFunction(upper) !== undefined ||
+        this.ownMethod(upper) !== undefined ||
+        args.length !== 2 ||
+        args.some((a) => a.isOutput) ||
+        operand === undefined
+      ) {
+        return undefined;
+      }
+      found = true;
+      // A rotation has the target's width already (markConstantRotate)
+      if (upper === "SHL" || upper === "SHR") calls.push(e);
+      rest.push(operand.value);
+    }
+    return found ? calls : undefined;
   }
 
   /**
@@ -17732,6 +17853,7 @@ export class TypeChecker {
     const before = this.errors.length;
     const type = this.inferCallType(expr, scope);
     this.keepMemoryRefusals(expr, before);
+    this.nameLibraryArguments(expr, before, scope);
     if (this.errors.length === errorsBefore) {
       const sum =
         this.arithmeticAsOperator(expr, scope) ??
@@ -29871,7 +29993,13 @@ export class TypeChecker {
             : stripEnEno([...value.arguments]).map((a) => a.value)
           ).some((o) => long(this.operandElementaryName(o, scope) ?? ""))));
     const builds = (message: string): boolean => {
-      let m = /^Cannot assign (\w+) to (\w+)$/.exec(message);
+      // An argument of a library's FUNCTION, as of any other
+      let m = /^Cannot assign (\w+) to (\w+)$/.exec(
+        message.replace(
+          /^Argument '[^']*' of '[^']*' expects (?!ANY_)(\w+), got (\w+)$/,
+          "Cannot assign $2 to $1",
+        ),
+      );
       if (m !== null) {
         return (
           raw(m[2]!) && (raw(m[1]!) || (rawDuration && base(m[1]!) === "TIME"))
@@ -34541,6 +34669,13 @@ export class TypeChecker {
       ) {
         return;
       }
+      // `SHL(1, w)` has no type of its own either
+      if (
+        this.isIntegerType(targetType) &&
+        this.untypedShifts(value) !== undefined
+      ) {
+        return;
+      }
 
       const tName = typeNameUtil(targetType);
       const vName = typeNameUtil(valueType);
@@ -38073,6 +38208,7 @@ export class TypeChecker {
         ? { ...argType, referenceKind: "none" }
         : argType;
     delete value.inOutEnum;
+    delete value.inOutStringStart;
     const strictTarget = this.resolveNamedType(input.type.name);
     if (
       input.type.arrayDimensions === undefined &&
@@ -38232,6 +38368,25 @@ export class TypeChecker {
       param: differs.param,
       arg: this.inOutTypeText(argType).toUpperCase(),
     };
+    // A longer string: the parameter refers to its start, as on a PLC
+    const seen = this.shorterStringLength(input, boundType);
+    if (seen !== undefined) {
+      value.inOutStringStart = true;
+      arg.inOutCopy = true;
+      if (
+        this.bindsAliasValue(value, variable?.isExternal === true, declaredType)
+      ) {
+        arg.inOutSameStorage = true;
+      }
+      if (!defaultStringsOnly(input.type, boundType)) {
+        this.inOutDiagnostic(
+          `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
+          `it uses the first ${seen} characters of the variable, and the rest stays as it is`,
+          value,
+        );
+      }
+      return;
+    }
     // STRING and STRING of two default lengths (80 and 254): copied, unremarked
     if (defaultStringsOnly(input.type, boundType)) {
       arg.inOutCopy = true;
@@ -38288,6 +38443,46 @@ export class TypeChecker {
       value,
     );
     arg.inOutCopy = true;
+  }
+
+  /** The length of the STRING or WSTRING in-out `input` when `arg` is a longer string of its kind; undefined when not, or not known. */
+  private shorterStringLength(
+    input: CallInput,
+    arg: AccessType,
+  ): number | undefined {
+    const text = (
+      type: AccessType,
+      isLibrary: boolean,
+    ): { base: string; length: number } | undefined => {
+      if (type.arrayDimensions !== undefined) return undefined;
+      const shape = referenceShapeOf(type);
+      if (shape === undefined || shape.chain.length > 0) return undefined;
+      const { chain, base: name, length } = this.aliasExpandedShape(shape);
+      const base = name.toUpperCase();
+      if (chain.length > 0 || (base !== "STRING" && base !== "WSTRING")) {
+        return undefined;
+      }
+      // An older library does not record it
+      if (length === undefined) {
+        return isLibrary
+          ? undefined
+          : { base, length: IEC_DEFAULT_STRING_LENGTH };
+      }
+      const known =
+        typeof length === "number"
+          ? length
+          : Object.entries(this.symbolTables.globalConstants).find(
+              ([k]) => k.toUpperCase() === length.toUpperCase(),
+            )?.[1];
+      return typeof known === "number" ? { base, length: known } : undefined;
+    };
+    const param = text(input.type, input.fromLibrary === true);
+    const given = text(arg, false);
+    return param !== undefined &&
+      param.base === given?.base &&
+      param.length < given.length
+      ? param.length
+      : undefined;
   }
 
   /** Whether `name` is a TYPE alias of an elementary type or string, whose variables C++ holds as plain values. */
