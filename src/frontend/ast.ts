@@ -1090,6 +1090,8 @@ export interface WhileStatement extends ASTNode {
   /** Set for a FOR written out (for-target.ts): its header, for the checks only; not walked. */
   forLoop?: {
     target: VariableExpression;
+    /** Set by the type checker: `target` as written, where its names were replaced since. */
+    written?: string;
     start: Expression;
     end: Expression;
     step?: Expression;

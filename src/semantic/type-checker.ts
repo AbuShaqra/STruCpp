@@ -15801,7 +15801,7 @@ export class TypeChecker {
    * variable may be besides. False when it is refused here.
    */
   private checkForTarget(stmt: WhileStatement, scope: Scope): boolean {
-    const { target, withoutBody } = stmt.forLoop!;
+    const { target, withoutBody, written } = stmt.forLoop!;
     if (this.strict && withoutBody === true) {
       this.addStrictErrorAt("A FOR loop must have a body", stmt.sourceSpan);
     }
@@ -15815,7 +15815,7 @@ export class TypeChecker {
       this.elementaryTypes[
         this.subrangeAsBase(typeNameUtil(type))?.toUpperCase() ?? ""
       ] ?? this.elementaryAliasBase(type);
-    const name = forTargetText(target);
+    const name = written ?? forTargetText(target);
     if (
       !_isTypeInCategory(base, "ANY_INT") &&
       !(type.typeKind === "enum" && this.enumsAreNumbers()) &&
@@ -15842,7 +15842,7 @@ export class TypeChecker {
     end: Expression,
     scope: Scope,
   ): void {
-    const { target, start, step } = stmt.forLoop!;
+    const { target, start, step, written } = stmt.forLoop!;
     const type = target.resolvedType;
     if (
       type === undefined ||
@@ -15853,7 +15853,7 @@ export class TypeChecker {
     }
     this.warnEndlessFor(
       { start, end, body: stmt.body, ...(step !== undefined ? { step } : {}) },
-      forTargetText(target),
+      written ?? forTargetText(target),
       type,
       scope,
       stmt,
@@ -16001,6 +16001,41 @@ export class TypeChecker {
       this.addError(message, startLine, startCol, file);
     } else {
       this.addWarning(message, startLine, startCol, file);
+    }
+  }
+
+  /**
+   * The target and the end of a FOR written out with the names its condition
+   * has now: a library's namespace or list is replaced there only.
+   */
+  private refreshForHeader(
+    header: NonNullable<WhileStatement["forLoop"]>,
+    comparison: BinaryExpression | undefined,
+  ): void {
+    if (comparison === undefined) return;
+    const namesOf = (e: Expression): string => {
+      const names: string[] = [];
+      walkAST(e, (n) => {
+        if (n.kind === "VariableExpression") {
+          names.push(forTargetText(n as VariableExpression));
+        }
+      });
+      return names.join(" ");
+    };
+    const { left, right } = comparison;
+    if (
+      left.kind === "VariableExpression" &&
+      namesOf(left) !== namesOf(header.target)
+    ) {
+      header.written ??= forTargetText(header.target);
+      header.target = structuredClone(left);
+    }
+    const end =
+      right.kind === "ParenthesizedExpression" && right.made === "node"
+        ? right.expression
+        : right;
+    if (namesOf(end) !== namesOf(header.end)) {
+      header.end = { ...structuredClone(end), made: "copy" };
     }
   }
 
@@ -30849,6 +30884,7 @@ export class TypeChecker {
         const start = this.lastForStart;
         const beforeCondition = this.reportedSoFar();
         if (stmt.forLoop !== undefined) {
+          this.refreshForHeader(stmt.forLoop, comparisons[0]);
           if (!this.checkForTarget(stmt, scope)) {
             // The test and the step would repeat the error of the target
             const { end, step } = stmt.forLoop;

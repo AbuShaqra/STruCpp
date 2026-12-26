@@ -52,7 +52,8 @@ import type {
 import { clashRenamedName } from "./clash-renames.js";
 import { listQualifiedName } from "../semantic/global-lists.js";
 import {
-  isMemberlessGlobal,
+  elementaryTypeOfGlobal,
+  libraryTypeLookup,
   libraryStNamespace,
 } from "../semantic/library-namespaces.js";
 import {
@@ -721,9 +722,12 @@ export function applySharedDeclarationNames(
     ].map((d) => d.name.toUpperCase()),
   );
   const globalNames = new Set(varNames(ast.globalVarBlocks));
+  const typeNamed = libraryTypeLookup(dependencies);
   for (const { manifest } of dependencies) {
     const globals = manifest.globals ?? [];
-    const hiding = globals.filter((g) => !isMemberlessGlobal(g));
+    const hiding = globals.filter(
+      (g) => elementaryTypeOfGlobal(g, manifest, typeNamed) === undefined,
+    );
     for (const n of manifestNames({ ...manifest, globals: hiding })) {
       notLists.add(n);
     }

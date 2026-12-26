@@ -34,6 +34,8 @@ import type {
 } from "../frontend/ast.js";
 import type {
   LibraryGlobalEntry,
+  LibraryManifest,
+  LibraryTypeEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
 import {
@@ -49,6 +51,7 @@ import {
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { isElementaryType } from "./type-registry.js";
+import { INTEGER_TYPES } from "./calculation-type.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { resolveFieldDeclaration } from "./type-utils.js";
 import {
@@ -529,11 +532,14 @@ export function lowerLibraryNamespaces(
   const nonFunctionNames = new Set<string>();
   /** Of these, the names that may have members: more than a global of an elementary type. */
   const membersOf = new Set<string>();
-  /** Upper-cased constants of the archives: `g.K` is the bit K of a global g. */
+  /** Upper-cased integer constants of the archives: `g.K` is the bit K of a global g. */
   const constants = new Set<string>();
+  /** Upper-cased globals of the archives that have bits. */
+  const withBits = new Set<string>();
   /** Upper-cased names a sibling library declares -> its library name. */
   const sourceOwnerByName = new Map<string, string>();
   const declaredByOwner = new Map<string, Set<string>>();
+  const typeNamed = libraryTypeLookup(archives);
   for (const archive of archives) {
     const ns = libraryStNamespace(archive).toUpperCase();
     const m = archive.manifest;
@@ -545,10 +551,16 @@ export function lowerLibraryNamespaces(
     ]) {
       const upper = d.name.toUpperCase();
       nonFunctionNames.add(upper);
-      if (!("type" in d) || !isMemberlessGlobal(d)) membersOf.add(upper);
+      if (!("type" in d)) membersOf.add(upper);
     }
     for (const g of m.globals ?? []) {
-      if (g.constant === true) constants.add(g.name.toUpperCase());
+      const upper = g.name.toUpperCase();
+      const type = elementaryTypeOfGlobal(g, m, typeNamed);
+      if (type === undefined) membersOf.add(upper);
+      else if (INTEGER_TYPES[type] !== undefined) {
+        withBits.add(upper);
+        if (g.constant === true) constants.add(upper);
+      }
     }
     const info = namespaces.get(ns) ?? {
       library: m.name,
@@ -933,14 +945,23 @@ export function lowerLibraryNamespaces(
       : ns === ownNamespace;
     // A list of the library's own name is no declaration of it
     if ((isOwn ? info.names : declaredForSpan(span)).has(ns)) return false;
+    const enumValue = [...info.enumMembers].some(
+      ([type, members]) =>
+        members.has(member) && !info.qualifiedOnlyEnums.has(type),
+    );
     const reaches =
-      info.names.has(member) ||
-      info.lists?.has(member) === true ||
-      [...info.enumMembers].some(
-        ([type, members]) =>
-          members.has(member) && !info.qualifiedOnlyEnums.has(type),
-      );
-    if (reaches && constants.has(member) && !bitsWarned.has(span)) {
+      enumValue || info.names.has(member) || info.lists?.has(member) === true;
+    // A type, a FUNCTION or a value with members is in no doubt
+    const plainValue =
+      enumValue ||
+      (info.globals?.has(member) === true && !membersOf.has(member));
+    if (
+      reaches &&
+      plainValue &&
+      withBits.has(ns) &&
+      constants.has(member) &&
+      !bitsWarned.has(span)
+    ) {
       bitsWarned.add(span);
       options.warn?.(
         `'${ns}.${member}' is the '${member}' of library ${info.library}, not a bit of the global variable '${ns}'`,
@@ -2726,13 +2747,65 @@ function variableNames(blocks: readonly VarBlock[], pou: ASTNode): Set<string> {
   return names;
 }
 
-/** Whether the library global `g` is of an elementary type: `g.x` names nothing of it. */
-export function isMemberlessGlobal(g: LibraryGlobalEntry): boolean {
-  return (
-    g.arrayDimensions === undefined &&
-    (g.referenceKind ?? "none") === "none" &&
-    isElementaryType(g.type)
-  );
+/** Finds the type `name` for a global of `manifest`: its library's, else the first of the others'. */
+export type LibraryTypeLookup = (
+  name: string,
+  manifest: LibraryManifest,
+) => LibraryTypeEntry | undefined;
+
+/** The {@link LibraryTypeLookup} of `archives`. */
+export function libraryTypeLookup(
+  archives: readonly StlibArchive[],
+): LibraryTypeLookup {
+  const byLibrary = new Map<LibraryManifest, Map<string, LibraryTypeEntry>>();
+  for (const { manifest } of archives) {
+    byLibrary.set(
+      manifest,
+      new Map(manifest.types.map((t) => [t.name.toUpperCase(), t])),
+    );
+  }
+  return (name, manifest) => {
+    const upper = name.toUpperCase();
+    const own = byLibrary.get(manifest)?.get(upper);
+    if (own !== undefined) return own;
+    for (const types of byLibrary.values()) {
+      const found = types.get(upper);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+}
+
+/**
+ * The elementary type of the library global `g`, through aliases and
+ * subranges: `g.x` names nothing of it. Undefined for any other type.
+ */
+export function elementaryTypeOfGlobal(
+  g: LibraryGlobalEntry,
+  manifest: LibraryManifest,
+  typeNamed: LibraryTypeLookup,
+): string | undefined {
+  if (
+    g.arrayDimensions !== undefined ||
+    (g.referenceKind ?? "none") !== "none"
+  ) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  let name = g.type.toUpperCase();
+  while (!isElementaryType(name)) {
+    const type = seen.has(name) ? undefined : typeNamed(name, manifest);
+    if (
+      type?.kind !== "alias" ||
+      type.baseType === undefined ||
+      type.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    seen.add(name);
+    name = type.baseType.toUpperCase();
+  }
+  return name;
 }
 
 /** Upper-cased names the sources declare at the top: POUs, types, globals, global lists. */
