@@ -25,6 +25,10 @@ import {
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
 import { missingDialectLibraries } from "./library/dialect-libraries.js";
+import {
+  dialectRenames,
+  withDialectLibraries,
+} from "./library/dialect-precedence.js";
 import { chooseGlobalsByMember } from "./semantic/ambiguous-global-members.js";
 import {
   ambiguousBareNameWarnings,
@@ -2702,9 +2706,10 @@ function runPipeline(
     const named = withRecordedCppNames(
       dedupeStlibArchives(mergedOptions.libraries),
     );
-    mergedOptions.libraries = named.archives;
+    const settled = withDialectLibraries(named.archives);
+    mergedOptions.libraries = settled.archives;
     namedLibraries = named.archives;
-    errors.push(...named.errors.map(libraryError));
+    errors.push(...[...named.errors, ...settled.errors].map(libraryError));
   }
   const warnings: CompileError[] = [];
   let ast: CompilationUnit | undefined;
@@ -4835,6 +4840,9 @@ function runPipeline(
   }
 
   // Spelled as the caller's archives declare them
+  const besideDialect = dialectRenames(mergedOptions.libraries ?? []);
+  respellClashRenames(errors, besideDialect, namedLibraries);
+  respellClashRenames(warnings, besideDialect, namedLibraries);
   respellClashRenames(errors, clashRenames, namedLibraries);
   respellClashRenames(warnings, clashRenames, namedLibraries);
   if (ast !== undefined) {

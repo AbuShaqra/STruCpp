@@ -8,6 +8,7 @@
 import { dedupeStlibArchives } from "./library-base.js";
 import { manifestNames } from "./library-shared-declarations.js";
 import { declaredBeside, renamedManifest } from "./clash-renames.js";
+import { withDialectLibraries } from "./dialect-precedence.js";
 import type { LibraryManifest, StlibArchive } from "./library-manifest.js";
 
 /** `archive` with its copies of what `isOwn` libraries declare left out. */
@@ -61,7 +62,10 @@ export function dependenciesOf(
     library !== undefined && compiled.has(library.toUpperCase());
   const earlier = archives.filter((a) => isOwn(a.manifest.name));
   const known = earlier.flatMap((a) => cppNamed(a.manifest));
-  const others = archives.filter((a) => !isOwn(a.manifest.name));
+  // The names mean a dialect's declarations, as in the compile
+  const others = withDialectLibraries(
+    archives.filter((a) => !isOwn(a.manifest.name)),
+  ).archives;
   return dedupeStlibArchives(
     others.map((archive) => {
       const declared = new Map<string, string>();

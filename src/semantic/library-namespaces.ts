@@ -788,6 +788,15 @@ export function lowerLibraryNamespaces(
     namespaces.set(ns, info);
   }
   if (namespaces.size === 0) return [];
+  // `Tc2_Standard.TON` without that library: of the one a dialect has for it
+  for (const { manifest: m } of archives) {
+    const info = [...namespaces.values()].find((n) => n.library === m.name);
+    if (info === undefined || !m.isBuiltin) continue;
+    for (const name of m.standsFor ?? []) {
+      const ns = stNamespaceOfName(name).toUpperCase();
+      if (!namespaces.has(ns)) namespaces.set(ns, info);
+    }
+  }
 
   // Names a qualifier could otherwise be: the sources' and every library's,
   // but a library FUNCTION's (a FUNCTION has no members: `LN.NEG`)

@@ -3038,6 +3038,8 @@ export function compileStlib(
     noSource?: boolean;
     /** Mark this library as a built-in runtime library */
     builtin?: boolean;
+    /** The vendors' libraries it takes the place of (manifest `standsFor`); with `builtin`. */
+    standsFor?: string[];
     /** Its FUNCTIONs named like standard ones overload them (manifest `overloadsStandard`). */
     overloadsStandard?: boolean;
     /** Library archives this library depends on */
@@ -3054,6 +3056,9 @@ export function compileStlib(
   }
   if (options.overloadsStandard === true) {
     libResult.manifest.overloadsStandard = true;
+  }
+  if (options.standsFor !== undefined) {
+    libResult.manifest.standsFor = options.standsFor;
   }
 
   if (!libResult.success) {

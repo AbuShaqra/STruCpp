@@ -657,6 +657,11 @@ export function loadLibraryManifest(json: unknown): LibraryManifest {
   };
 
   if (obj.overloadsStandard === true) result.overloadsStandard = true;
+  if (Array.isArray(obj.standsFor)) {
+    result.standsFor = obj.standsFor.filter(
+      (n): n is string => typeof n === "string",
+    );
+  }
   if (Array.isArray(obj.globals)) {
     result.globals = globals;
   }
@@ -931,7 +936,9 @@ export function registerLibrarySymbols(
     }
     if (fn.cppName !== undefined) symbol.cppName = fn.cppName;
     // Under a name of the runtime, C++ would pick between the two
-    const yields = manifest.isBuiltin || manifest.overloadsStandard === true;
+    const yields =
+      (manifest.isBuiltin && manifest.standsFor === undefined) ||
+      manifest.overloadsStandard === true;
     if (
       !yields &&
       (fn.cppName !== undefined ||

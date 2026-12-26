@@ -59,7 +59,15 @@ export function bundledFormNames(
     for (const n of COUNTERS) names.push([n, `${n}${WORD_COUNTER_SUFFIX}`]);
   }
   if (forms.firstFallingEdge === true) names.push(["F_TRIG", IEC_F_TRIG]);
-  return new Map(names.filter(([, form]) => blocks.has(form)));
+  // A dialect's library has the one block that its name means
+  const ofDialect = new Set(
+    archives
+      .filter((a) => a.manifest.isBuiltin && a.manifest.standsFor !== undefined)
+      .flatMap((a) => a.manifest.functionBlocks.map((b) => b.name.toUpperCase())),
+  );
+  return new Map(
+    names.filter(([n, form]) => blocks.has(form) && !ofDialect.has(n)),
+  );
 }
 
 /** `diagnostics` with `CTU__WORD` shown as `CTU`, or `CTU (WORD)` beside the INT counter of that name; so `F_TRIG__IEC`. */
