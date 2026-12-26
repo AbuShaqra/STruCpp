@@ -8226,6 +8226,30 @@ export class TypeChecker {
     );
   }
 
+  /** What {@link validateMemoryArguments} said of a call's arguments. */
+  private readonly memoryRefusals = new WeakMap<
+    FunctionCallExpression,
+    CompileError[]
+  >();
+
+  /** Leaves out the general checks' errors for the arguments of `expr` a memory check refused; `from`: the first error of the call. */
+  private keepMemoryRefusals(expr: FunctionCallExpression, from: number): void {
+    const refusals = this.memoryRefusals.get(expr);
+    if (refusals === undefined) return;
+    this.memoryRefusals.delete(expr);
+    const own = this.errors.splice(from);
+    this.errors.push(
+      ...own.filter(
+        (e) =>
+          refusals.includes(e) ||
+          !refusals.some(
+            (r) =>
+              r.line === e.line && r.column === e.column && r.file === e.file,
+          ),
+      ),
+    );
+  }
+
   /** Arguments of a library's memory function that {@link validateMemoryArguments} checks in place of the general check. */
   private readonly memoryArguments = new WeakSet<Argument>();
 
@@ -8235,6 +8259,17 @@ export class TypeChecker {
    * values, and check the byte size and fill byte conversions.
    */
   private validateMemoryArguments(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const before = this.errors.length;
+    this.checkMemoryArguments(expr, scope);
+    if (this.errors.length > before) {
+      this.memoryRefusals.set(expr, this.errors.slice(before));
+    }
+  }
+
+  private checkMemoryArguments(
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
@@ -17733,7 +17768,9 @@ export class TypeChecker {
     if (this.refuseQualifiedStandardName(expr)) return undefined;
     const errorsBefore = this.errors.length;
     delete expr.comparisonOperator;
+    const before = this.errors.length;
     const type = this.inferCallType(expr, scope);
+    this.keepMemoryRefusals(expr, before);
     if (this.errors.length === errorsBefore) {
       const sum =
         this.arithmeticAsOperator(expr, scope) ??
@@ -40240,9 +40277,13 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    if (!hasFeature(this.features, FEATURES.memory_builtins)) return;
     const memory = this.memoryCallBindings(expr, scope);
-    if (memory === undefined) return;
+    if (
+      memory === undefined ||
+      (memory.builtin && !hasFeature(this.features, FEATURES.memory_builtins))
+    ) {
+      return;
+    }
     for (const param of readAddresses(memory.role)) {
       const arg = memory.bound.get(param);
       if (arg === undefined) continue;

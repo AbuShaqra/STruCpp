@@ -37,7 +37,9 @@ This file is the summary; that file is the detail.
   **TC Toolkit must ship `libs/dialects/` beside its other archives before it pins this**, else every TwinCAT project fails with "not found".
   The standard functions (`ABS`, `MAX`, conversions, and `LEN`, ... for the other dialects) stay built in: a declaration cannot say their generic types. Phase 3, roles: `src/semantic/memory-roles.ts` holds what a memory function writes and reads; library.json's `roles` give a library's function the
   same checks as `MEMCPY` (docs/ARCHITECTURE.md "Function roles"; `tests/library/function-roles.test.ts`). Not covered: the functions of the library being compiled
-  and of its group siblings (their roles are known only once built). Next: phase 4, `twincat3-memory`.
+  and of its group siblings (their roles are known only once built). Open, older, found with it: a pointer sum as an `__XWORD` argument of a library's function
+  (`F(p + 2, ...)`) and `THIS` as an integer argument pass the checks and g++ rejects the C++; a global whose initial value calls a library's function is created after
+  those that do not, whatever their order (`g1 : INT := F(); g2 : INT := 5;`), so a store into `g2` by `F` stays. Next: phase 4, `twincat3-memory`.
   `docs/DIALECT_FEATURES.md` is a matrix of `iec-3`, no dialect and each profile in `dialects/`: `npm run docs:dialect` generates it, the check compares it.
   `CTU` and `CTUD` count past `PV` to the end of their type since 2026-12-26 (user's decision; TwinCAT and IEC Table 45; upstream stopped at `PV` on
   purpose, `602b5dde`: keep ours when merging upstream). A prototype showed that a

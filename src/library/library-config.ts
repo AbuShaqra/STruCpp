@@ -162,7 +162,8 @@ function validateLibraryConfig(raw: unknown, path: string): LibraryConfig {
     ) {
       throw new Error(`${path}: 'roles' must be an object by function name`);
     }
-    const roles: Record<string, FunctionRole> = {};
+    // No prototype: any name is a key of its own
+    const roles = Object.create(null) as Record<string, FunctionRole>;
     for (const [name, value] of Object.entries(obj.roles)) {
       const role = parseFunctionRole(value);
       if (typeof role === "string") {

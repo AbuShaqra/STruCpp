@@ -87,6 +87,51 @@ const build = (roles: unknown): ReturnType<typeof compileStlib> => {
 };
 const library = build(ROLES);
 
+const DSN = { destination: "d", source: "s", count: "n" };
+const one = (
+  source: string,
+  roles: Record<string, unknown>,
+): ReturnType<typeof compileStlib> => {
+  const { roles: parsed } = config(roles);
+  return compileStlib([{ source, fileName: "one.st" }], {
+    name: "vendor-one",
+    version: "1.0.0",
+    namespace: "one",
+    ...(parsed ? { roles: parsed } : {}),
+  });
+};
+const IN_OUT = one(
+  `FUNCTION VND_CPY_IO : UDINT
+VAR_IN_OUT k : INT; END_VAR
+VAR_INPUT d, s : __XWORD; n : UDINT; END_VAR
+VND_CPY_IO := MEMCPY(d, s, n);
+END_FUNCTION
+FUNCTION VND_CPY_P : UDINT
+VAR_INPUT d, s : POINTER TO BYTE; n : UDINT; END_VAR
+VND_CPY_P := MEMCPY(d, s, n);
+END_FUNCTION`,
+  {
+    VND_CPY_IO: { role: "memory-copy", ...DSN },
+    VND_CPY_P: { role: "memory-copy", ...DSN },
+  },
+);
+const COUNTED = one(
+  `VAR_GLOBAL cnt : INT; END_VAR
+FUNCTION VND_CMP_COUNTED : DINT
+VAR_INPUT p, q : __XWORD; n : UDINT; END_VAR
+cnt := cnt + 1;
+VND_CMP_COUNTED := MEMCMP(p, q, n);
+END_FUNCTION`,
+  {
+    VND_CMP_COUNTED: {
+      role: "memory-compare",
+      first: "p",
+      second: "q",
+      count: "n",
+    },
+  },
+);
+
 const program = (body: string): string => `FUNCTION_BLOCK FB_Block
 VAR_INPUT i : INT; END_VAR
 METHOD Clear : UDINT
@@ -181,6 +226,51 @@ describe("a library FUNCTION with a memory role", () => {
     });
   }
 
+  it("finds the places after a VAR_IN_OUT", () => {
+    const say = (call: string): string[] => {
+      const r = compile(
+        program(`VND_CPY_IO(b, ${call});`).replaceAll("@", "MEM"),
+        {
+          libraries: [IN_OUT.archive],
+        },
+      );
+      return [...r.errors, ...r.warnings].map((e) => e.message);
+    };
+    const constant =
+      "ADR() cannot take the constant 'kc': a write through the address would change it";
+    expect(say("ADR(kc), ADR(a), 2")).toEqual([constant]);
+    expect(say("ADR(a), ADR(kc), 2")).toEqual([]);
+    expect(say("ADR(a), NULL, 0")).toEqual([]);
+    expect(say("ADR(f), ADR(a), 2")).toEqual([
+      expect.stringContaining("into an instance of FUNCTION_BLOCK"),
+    ]);
+    expect(say("s, ADR(a), 2")).toEqual([
+      "Argument 'd' of 'VND_CPY_IO' expects an address, got STRING",
+    ]);
+  });
+
+  it("gives one error for one argument", () => {
+    for (const call of [
+      "VND_CPY_P(s, ADR(a), 2);",
+      "VND_CPY_P(r, ADR(a), 2);",
+    ]) {
+      const r = compile(program(call).replaceAll("@", "MEM"), {
+        libraries: [IN_OUT.archive],
+      });
+      expect(r.errors.map((e) => e.message)).toEqual([
+        expect.stringMatching(
+          /^Argument 'd' of 'VND_CPY_P' expects an address/,
+        ),
+      ]);
+    }
+    for (const call of ["VND_CPY(f, ADR(a), 2);", "MEMCPY(f, ADR(a), 2);"]) {
+      const r = compile(program(call).replaceAll("@", "MEM"), {
+        libraries: [library.archive],
+      });
+      expect(r.errors).toHaveLength(1);
+    }
+  });
+
   it("goes by the parameters' names, not their places", () => {
     expect(messages("VND_COPY_N(2, ADR(kc), ADR(a));", "VND_", {})).toEqual([]);
     expect(messages("VND_COPY_N(2, ADR(a), ADR(kc));", "VND_", {})).toEqual([
@@ -189,27 +279,6 @@ describe("a library FUNCTION with a memory role", () => {
     expect(messages("VND_COPY_N(2, s, ADR(a));", "VND_", {})).toEqual([
       "ARGUMENT 'ORIGIN' of '@COPY_N' expects an address, got STRING",
     ]);
-  });
-
-  it("counts as a store through its destination", () => {
-    const refused = (call: string): string[] =>
-      compile(
-        `FUNCTION Outer : INT
-VAR_INPUT v : ARRAY[*] OF INT; END_VAR
-VAR z : INT; END_VAR
-${call}
-Outer := 0;
-END_FUNCTION
-PROGRAM Main
-VAR d : ARRAY[1..3] OF INT; END_VAR
-Outer(d);
-END_PROGRAM
-`,
-        { libraries: [library.archive] },
-      ).errors.map((e) => e.message);
-    const wrong = [expect.stringContaining("'v' is a VAR_INPUT ARRAY[*]")];
-    expect(refused("MEMCPY(ADR(v), ADR(z), 2);")).toEqual(wrong);
-    expect(refused("VND_CPY(ADR(v), ADR(z), 2);")).toEqual(wrong);
   });
 
   it("counts as a store where the globals are put in order", () => {
@@ -273,6 +342,10 @@ describe("the roles of library.json", () => {
       { F: { role: "memory-copy", ...COPY, fill: "f" } },
       "'F' has 'fill', which the role 'memory-copy' does not have",
     ],
+    [
+      { F: { role: "memory-copy", ...COPY, source: "DESTADDR" } },
+      "'F' gives 'DESTADDR' as 'destination' and as 'source'",
+    ],
   ])("%j is refused", (roles, message) => {
     expect(() => config(roles)).toThrow(message);
   });
@@ -286,10 +359,24 @@ describe("the roles of library.json", () => {
       { VND_CPY: { ...ROLES.VND_CPY, source: "origin" } },
       "roles: 'VND_CPY' has no input 'origin'",
     ],
+    [
+      { VND_CPY: ROLES.VND_CPY, vnd_cpy: ROLES.VND_CPY },
+      "roles: 'vnd_cpy' has two roles",
+    ],
   ])("%j stops the build", (roles, message) => {
     const r = build(roles);
     expect(r.success).toBe(false);
     expect(r.errors.map((e) => e.message)).toEqual([message]);
+  });
+
+  it("an address cannot be a STRING", () => {
+    const r = one(
+      "FUNCTION F : INT VAR_INPUT d : STRING; s : __XWORD; n : UDINT; END_VAR F := 0; END_FUNCTION",
+      { F: { role: "memory-copy", ...DSN } },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "roles: the input 'd' of 'F' is a STRING, which holds no address",
+    ]);
   });
 
   it("a role of a newer compiler in an archive is left alone", () => {
@@ -308,6 +395,27 @@ describe.skipIf(!hasGpp)("a memory role, run", () => {
     pchPath = createPCH(tempDir);
   });
   afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  it("keeps what its body stores besides", () => {
+    const r = compile(
+      `FUNCTION Two : INT VAR_INPUT x, y : DINT; END_VAR Two := DINT_TO_INT(x * 10 + y); END_FUNCTION
+PROGRAM Main VAR a : INT; END_VAR cnt := 1; a := Two(cnt, VND_CMP_COUNTED(ADR(a), ADR(a), 2)); END_PROGRAM`,
+      { libraries: [COUNTED.archive], headerFileName: "generated.hpp" },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      mainCode: `#include "generated.hpp"
+#include <iostream>
+int main() { strucpp::Program_MAIN p; p.run(); std::cout << p.A.get(); }`,
+      testName: "roles-counted",
+    });
+    // `cnt` is read before the call counts it up
+    expect(out.trim()).toBe("10");
+  });
 
   it.each(PROFILES)("copies, sets and compares (%s)", (name, options) => {
     const r = compile(

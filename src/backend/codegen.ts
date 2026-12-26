@@ -14655,10 +14655,16 @@ export class CodeGenerator {
     const lib = this.libraryFunctionDeclaration(name);
     if (lib !== undefined) {
       const entry = this.libraryFunctions.get(upper);
-      const ofRole = memoryEffects(recordedRole(entry?.role));
-      if (ofRole !== undefined) return ofRole;
       // An archive recording the FUNCTION's effects
       const recorded = entry?.effects;
+      const ofRole = memoryEffects(recordedRole(entry?.role));
+      if (ofRole !== undefined) {
+        // Its body may store into a global besides
+        return {
+          reads: true,
+          writes: ofRole.writes || recorded?.writes === true,
+        };
+      }
       if (recorded !== undefined) {
         return {
           reads: recorded.reads === true,

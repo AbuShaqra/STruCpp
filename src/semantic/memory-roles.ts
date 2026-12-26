@@ -106,7 +106,7 @@ export const BUILTIN_ROLES: ReadonlyMap<string, FunctionRole> = new Map<
   ],
 ]);
 
-/** A function with a role, and its inputs in declaration order, upper-cased. */
+/** A function with a role, and its inputs and in-outs in declaration order, as positional arguments fill them; upper-cased. */
 export interface MemoryFunction {
   role: FunctionRole;
   inputs: readonly string[];
@@ -127,7 +127,7 @@ export function libraryMemoryFunction(
   symbol:
     | {
         memoryRole?: FunctionRole;
-        parameters: ReadonlyArray<{ name: string; isInput?: boolean }>;
+        parameters: ReadonlyArray<{ name: string; isOutput: boolean }>;
       }
     | undefined,
 ): MemoryFunction | undefined {
@@ -136,21 +136,29 @@ export function libraryMemoryFunction(
     : {
         role: symbol.memoryRole,
         inputs: symbol.parameters
-          .filter((p) => p.isInput !== false)
+          .filter((p) => !p.isOutput)
           .map((p) => p.name.toUpperCase()),
       };
 }
+
+const NO_ADDRESS = new Set(["STRING", "WSTRING", "BOOL", "REAL", "LREAL"]);
 
 /** Records `roles` (library.json) on `functions`; what does not fit them comes back as messages. */
 export function giveRoles(
   functions: ReadonlyArray<{
     name: string;
-    parameters: ReadonlyArray<{ name: string; direction: string }>;
+    parameters: ReadonlyArray<{
+      name: string;
+      direction: string;
+      type: string;
+      referenceKind?: string;
+    }>;
     role?: FunctionRole;
   }>,
   roles: Readonly<Record<string, FunctionRole>>,
 ): string[] {
   const problems: string[] = [];
+  const given = new Set<unknown>();
   for (const [name, role] of Object.entries(roles)) {
     const fn = functions.find(
       (f) => f.name.toUpperCase() === name.toUpperCase(),
@@ -168,6 +176,24 @@ export function giveRoles(
     );
     if (missing.length > 0) {
       problems.push(`roles: '${name}' has no input '${missing[0]}'`);
+      continue;
+    }
+    if (given.has(fn)) {
+      problems.push(`roles: '${name}' has two roles`);
+      continue;
+    }
+    given.add(fn);
+    const addresses = addressInputs(role);
+    const noAddress = fn.parameters.find(
+      (p) =>
+        addresses.includes(p.name.toUpperCase()) &&
+        (p.referenceKind ?? "none") === "none" &&
+        NO_ADDRESS.has(p.type.toUpperCase()),
+    );
+    if (noAddress !== undefined) {
+      problems.push(
+        `roles: the input '${noAddress.name}' of '${name}' is a ${noAddress.type}, which holds no address`,
+      );
       continue;
     }
     fn.role = role;
@@ -196,7 +222,7 @@ export function libraryMemoryFunctions(
       found.set(upper, {
         role,
         inputs: parameters
-          .filter((p) => p.direction === "input")
+          .filter((p) => p.direction !== "output")
           .map((p) => p.name.toUpperCase()),
       });
     }
@@ -222,6 +248,12 @@ export function parseFunctionRole(raw: unknown): FunctionRole | string {
     const name = raw[key];
     if (typeof name !== "string" || name === "") {
       return `needs '${key}', the name of a parameter, for the role '${role}'`;
+    }
+    const other = keys.find(
+      (k) => parameters[k]?.toUpperCase() === name.toUpperCase(),
+    );
+    if (other !== undefined) {
+      return `gives '${name}' as '${other}' and as '${key}'`;
     }
     parameters[key] = name;
   }
