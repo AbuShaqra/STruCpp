@@ -116,6 +116,42 @@ r[0] := b.FB_Base(1); r[1] := u.FB_Base_(); r[2] := d.FB_Base(5); r[3] := d.FB_B
     "1 77 5 77",
   ],
   [
+    "the same, the interface named by a block below",
+    [
+      "INTERFACE I_U\nMETHOD FB_Base_ : INT\nEND_METHOD\nEND_INTERFACE\n",
+      block("FB_Base", ONE),
+      block(
+        "FB_D EXTENDS FB_Base",
+        "METHOD FB_Base_ : INT\nFB_Base_ := 77;\nEND_METHOD\n",
+      ),
+    ],
+    block("FB_E EXTENDS FB_D IMPLEMENTS I_U", "") +
+      program(
+        "e : FB_E; u : I_U;",
+        "u := e; r[0] := e.FB_Base(1); r[1] := u.FB_Base_(); r[2] := e.FB_Base_(); r[3] := 4;",
+      ),
+    "1 77 77 4",
+  ],
+  [
+    "the same, the base's METHOD is PRIVATE",
+    [
+      "INTERFACE I_U\nMETHOD FB_Base_ : INT\nEND_METHOD\nEND_INTERFACE\n",
+      block(
+        "FB_Base",
+        `${method("PRIVATE", "FB_Base := i;\n")}METHOD Go : INT\nGo := THIS^.FB_Base(3);\nEND_METHOD\n`,
+      ),
+    ],
+    block(
+      "FB_D EXTENDS FB_Base IMPLEMENTS I_U",
+      "METHOD FB_Base_ : INT\nFB_Base_ := 77;\nEND_METHOD\n",
+    ) +
+      program(
+        "d : FB_D; u : I_U;",
+        "u := d; r[0] := d.Go(); r[1] := u.FB_Base_(); r[2] := d.FB_Base_(); r[3] := 4;",
+      ),
+    "3 77 77 4",
+  ],
+  [
     "a PROPERTY of another type, the block's own",
     [],
     typed("DINT", "DINT") + block("FB_D IMPLEMENTS I_Q", STORED) + READ,

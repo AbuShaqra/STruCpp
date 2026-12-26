@@ -108,6 +108,18 @@ const RUNS: Array<[string, Sources, string, string]> = [
       "20",
     ],
   ),
+  ...["LB+LE+LC", "|LB LE LC"].map(
+    (order): [string, Sources, string, string] => [
+      "a member with the name of a local variable",
+      {
+        LB: "VAR_GLOBAL ld : WORD := 6; END_VAR\n",
+        LE: RECORDS.LE,
+        LC: "FUNCTION F_LC : INT\nVAR e : INT; END_VAR\ne := ld.e;\nF_LC := e;\nEND_FUNCTION\n",
+      },
+      order,
+      "80",
+    ],
+  ),
   [
     "a FUNCTION max alone, as a group",
     { LB: sum(50), LC: result("MAX(1, 2)") },
@@ -194,6 +206,14 @@ describe("the warning at a call in a group", () => {
     expect(
       warned({ ...two, LC: result("MAX(1, 2)") }, "|LE LB LC").join(),
     ).toContain("takes the declaration of 'LE'");
+  });
+
+  it("tells that the standard function is called where only the second fits", () => {
+    const LE = sum(70).replace("i1, i2 :", "i1, i2, i3 :");
+    const sources = { LB: sum(50), LE, LC: result("MAX(1, 2, 3)") };
+    expect(warned(sources, "|LB LE LC").join()).toContain(
+      "calls the standard function",
+    );
   });
 
   it("is not given where the standard function is called", () => {

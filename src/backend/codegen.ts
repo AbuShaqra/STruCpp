@@ -5991,8 +5991,8 @@ export class CodeGenerator {
       this.generatePropertyDeclarations(fb.properties);
     }
 
-    this.emitAdaptedNames(fb);
-    this.emitInheritedInterfaceOverrides(fb);
+    const used = this.emitAdaptedNames(fb);
+    this.emitInheritedInterfaceOverrides(fb, used);
 
     if (this.fbInitPlan?.needsMembers(fb) === true) {
       this.emitHeader("");
@@ -6326,7 +6326,7 @@ export class CodeGenerator {
   /** `using` lines for the members a base block provides beside an adapter's of their name. */
   private emitAdaptedNames(
     fb: CompilationUnit["functionBlocks"][number],
-  ): void {
+  ): ReadonlySet<string> {
     const names = new Set<string>();
     for (const adapter of this.signaturePlan().adapters.get(
       fb.name.toUpperCase(),
@@ -6353,14 +6353,34 @@ export class CodeGenerator {
         }
       }
     }
-    // An own METHOD would hide a base's of another ST name and its C++ name
-    for (const own of fb.methods) {
-      const cppName = this.methodCppName(fb.name, own.name);
+    // An own METHOD, or a forward to an interface's, would hide a base's of
+    // another ST name and its C++ name
+    const declared = fb.methods.map((m) => ({
+      name: m.name,
+      cppName: this.methodCppName(fb.name, m.name),
+    }));
+    const seen = new Set<string>();
+    const queue = [...(fb.implements ?? [])];
+    for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
+      const itf =
+        this.ast && declarationNamed(this.ast.interfaces, name.toUpperCase());
+      if (!itf || seen.has(itf.name)) continue;
+      seen.add(itf.name);
+      queue.push(...(itf.extends ?? []));
+      for (const m of itf.methods) {
+        declared.push({
+          name: m.name,
+          cppName: this.methodCppName(itf.name, m.name),
+        });
+      }
+    }
+    for (const { name, cppName } of declared) {
       for (const a of this.blockAncestors(fb)) {
         if (
           a.methods.some(
             (m) =>
-              m.name.toUpperCase() !== own.name.toUpperCase() &&
+              m.visibility !== "PRIVATE" &&
+              m.name.toUpperCase() !== name.toUpperCase() &&
               this.methodCppName(a.name, m.name).toUpperCase() ===
                 cppName.toUpperCase(),
           )
@@ -6371,6 +6391,7 @@ export class CodeGenerator {
       }
     }
     for (const name of names) this.emitHeader(`    using ${name};`);
+    return names;
   }
 
   /**
@@ -6380,6 +6401,8 @@ export class CodeGenerator {
    */
   private emitInheritedInterfaceOverrides(
     fb: CompilationUnit["functionBlocks"][number],
+    /** What `using` lines name already. */
+    used: ReadonlySet<string>,
   ): void {
     const ast = this.ast;
     if (!ast) return;
@@ -6468,7 +6491,10 @@ export class CodeGenerator {
           done.add(key);
           const target = this.methodCppName(a.name, base.name);
           // The interface's class of that name would make it ambiguous
-          if (named.has(target.toUpperCase())) {
+          if (
+            named.has(target.toUpperCase()) &&
+            !used.has(`${a.cppName}::${target}`)
+          ) {
             lines.push(`    using ${a.cppName}::${target};`);
           }
           lines.push(

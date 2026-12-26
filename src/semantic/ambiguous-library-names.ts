@@ -65,6 +65,8 @@ export interface AmbiguousName {
   name: string;
   /** The declaring libraries, in load order: the first is the one used. */
   declarers: readonly Declarer[];
+  /** A call the first's FUNCTION does not fit: it calls the standard one. */
+  callsStandard?: true;
 }
 
 /** Each upper-cased ambiguous name → how it is declared. */
@@ -180,7 +182,10 @@ export function ambiguousNameWarning(ambiguous: AmbiguousName): string {
         : "";
   return (
     `'${name}' is ambiguous: the libraries ${listed} declare it, and the bare name ` +
-    `takes the declaration of '${declarers[0]!.library}', the first loaded${hint}`
+    (ambiguous.callsStandard === true
+      ? "calls the standard function, as the arguments do not fit the first loaded"
+      : `takes the declaration of '${declarers[0]!.library}', the first loaded`) +
+    hint
   );
 }
 
@@ -305,12 +310,16 @@ export function siblingBareNameWarnings(
     ) {
       return undefined;
     }
-    const fn = functions.get(keyOf(first));
-    return fn !== undefined &&
-      isStandardFunctionName(upper) &&
-      !fitsDeclaredFunction(call, fn)
-      ? undefined
-      : { ...name, declarers: meant };
+    const isFitting = (d: Declarer): boolean => {
+      const fn = functions.get(keyOf(d));
+      return fn === undefined || fitsDeclaredFunction(call, fn);
+    };
+    if (!isStandardFunctionName(upper) || isFitting(first)) {
+      return { ...name, declarers: meant };
+    }
+    return meant.some(isFitting)
+      ? { ...name, declarers: meant, callsStandard: true }
+      : undefined;
   };
   const rule: NameRule = {
     bare: (upper, _position, call) => {
