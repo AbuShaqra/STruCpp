@@ -242,9 +242,8 @@ is dangerous. Today the code compares names. The library declares it instead:
 
 - Roles to start with: `memory-copy`, `memory-move`, `memory-set` and
   `memory-compare`. An unknown role is an error when the library is built.
-- The checks to convert are in `type-checker.ts` (`memoryBuiltinBindings` and
-  its callers), `call-reads.ts` (`memcpyStore`) and `codegen.ts` (what a call
-  reads and writes).
+- The table of roles is `src/semantic/memory-roles.ts`; the format is described
+  in [ARCHITECTURE.md](ARCHITECTURE.md), "Function roles".
 - `brsmemcpy` or `SysMemCpy` then get the same checks by declaring the role.
 
 ### 5. Existing archives
@@ -265,8 +264,8 @@ Each phase is one PR and leaves every existing program compiling.
    in existing archives; one with others (`SR`, `CTU`) stays in them under a name of
    its own, and passing one between such an archive and a program is an error that
    says to build the archive again.
-3. **Roles.** The memory checks read the role. The built-ins get their roles
-   from the registry, so behaviour does not change. This phase is separate
+3. **Roles. Done.** The memory checks read the role, the built-ins' from
+   `BUILTIN_ROLES`, so behaviour does not change. This phase is separate
    because a lost check gives no message.
 4. **Move the memory functions.** Add `twincat3-memory`, and
    remove the four functions from the registry. The feature `memory_builtins`
@@ -275,6 +274,8 @@ Each phase is one PR and leaves every existing program compiling.
    `rebuild-libs.mjs` builds the two TwinCAT libraries as one group, and
    `compileNativeEntries` (`library-compiler.ts`) must pass its dialect on: it
    compiles with the default set, which names `twincat3-memory` from here.
+   A STRUCT field's default may call a built-in but no library function
+   (`n : UDINT := MEMCPY(...)`): it must keep compiling.
 5. **A second vendor.** A small CODESYS profile proves that a new dialect needs
    no compiler change for its functions.
 

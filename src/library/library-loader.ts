@@ -48,6 +48,7 @@ import { createDefaultSourceSpan } from "../frontend/ast.js";
 import { isPragmaDefineName } from "../frontend/conditional-pragmas.js";
 import { ELEMENTARY_TYPES } from "../semantic/type-utils.js";
 import { ANY_TYPE_NAME } from "../semantic/any-inputs.js";
+import { recordedRole } from "../semantic/memory-roles.js";
 import { lowerDefaultStringLength } from "../semantic/string-default-length.js";
 import { libraryMethodDeclarations } from "./library-methods.js";
 export {
@@ -949,6 +950,8 @@ export function registerLibrarySymbols(
     if (manifest.isBuiltin && manifest.standsFor !== undefined) {
       symbol.ofDialect = true;
     }
+    const role = recordedRole(fn.role);
+    if (role !== undefined) symbol.memoryRole = role;
     symbolTables.addLibraryFunction(symbol);
     try {
       defineLibraryDeclaration(

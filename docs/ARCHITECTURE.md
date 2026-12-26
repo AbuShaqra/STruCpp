@@ -327,6 +327,29 @@ under the lock, releases it and writes under it again, so two tasks doing it at 
 program that needs the update to be atomic serializes it itself, for example by letting a single task write the
 variable.
 
+### Function roles
+
+A signature does not say that `MEMCPY` writes through its first address and only reads its second. The `roles` of a
+`library.json` say it for the library's functions, each parameter by its name:
+
+```json
+"roles": {
+  "VND_COPY": { "role": "memory-copy", "destination": "pTo", "source": "pFrom", "count": "nSize" }
+}
+```
+
+| Role | Parameters | Writes through |
+| --- | --- | --- |
+| `memory-copy`, `memory-move` | `destination`, `source`, `count` | `destination` |
+| `memory-set` | `destination`, `fill`, `count` | `destination` |
+| `memory-compare` | `first`, `second`, `count` | nothing |
+
+A call of such a function gets the checks and warnings of the built-in with that role: an argument that is no
+address, a `REAL` count, a copy over a function block instance, `ADR` of a constant that is only read, and what the
+call stores into. An unknown role, a missing or unknown key, and a function or input the library does not have stop
+the build. `compileStlib` takes the same as its option `roles`, and the archive records them on the function
+(`role`). The table is in `src/semantic/memory-roles.ts`, with the roles of the built-ins.
+
 ### Bundled Libraries
 
 - **iec-standard-fb.stlib**: IEC 61131-3 standard function blocks (TON, TOF, TP, CTU, CTD, CTUD, R_TRIG,

@@ -51,6 +51,7 @@ import {
   evalIntConst,
 } from "./type-utils.js";
 import type { LibraryCodeReads } from "./call-reads.js";
+import { libraryMemoryFunction } from "./memory-roles.js";
 
 /** Upper-case name of the start-up method. */
 export const FB_INIT = "FB_INIT";
@@ -401,6 +402,8 @@ export function symbolTableCodeReads(
     blockKeys: (block) => Object.keys(recorded(block)),
     hasMember: (block, upper) => creation(block)?.names.has(upper) === true,
     ofCreation: (upper) => creation(upper)?.reads ?? [],
+    memoryFunction: (upper) =>
+      libraryMemoryFunction(symbolTables.lookupFunction(upper)),
   };
 }
 

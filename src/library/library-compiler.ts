@@ -91,6 +91,7 @@ import { methodRenamingOf } from "../semantic/method-mangling.js";
 import { dependenciesOf } from "./own-library-references.js";
 import { usesOf } from "./used-declarations.js";
 import { recordedCppRenames } from "./clash-renames.js";
+import { giveRoles, type FunctionRole } from "../semantic/memory-roles.js";
 import {
   mangledMemberName,
   collisionsIn,
@@ -3084,6 +3085,8 @@ export function compileStlib(
     standsFor?: string[];
     /** Its FUNCTIONs named like standard ones overload them (manifest `overloadsStandard`). */
     overloadsStandard?: boolean;
+    /** What its FUNCTIONs do to memory, by name (manifest `role`). */
+    roles?: Record<string, FunctionRole>;
     /** Library archives this library depends on */
     dependencies?: StlibArchive[];
     /** Global constants available during compilation (e.g., STRING_LENGTH) */
@@ -3102,6 +3105,18 @@ export function compileStlib(
   }
   if (options.standsFor !== undefined) {
     libResult.manifest.standsFor = options.standsFor;
+  }
+  if (libResult.success) {
+    const problems = giveRoles(
+      libResult.manifest.functions,
+      options.roles ?? {},
+    );
+    if (problems.length > 0) {
+      libResult.success = false;
+      libResult.errors.push(
+        ...problems.map((message) => ({ message, file: "library.json" })),
+      );
+    }
   }
 
   if (!libResult.success) {

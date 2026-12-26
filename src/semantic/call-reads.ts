@@ -54,6 +54,11 @@ import type {
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
 import {
+  builtinMemoryFunction,
+  writtenAddresses,
+  type MemoryFunction,
+} from "./memory-roles.js";
+import {
   type GlobalAccess,
   accessPath,
   enumMemberSets,
@@ -101,6 +106,8 @@ export interface LibraryCodeReads {
   hasMember(block: string, upper: string): boolean;
   /** What creating a value of type `upper` reads. */
   ofCreation(upper: string): readonly string[];
+  /** FUNCTION `upper`, where it has a role. */
+  memoryFunction(upper: string): MemoryFunction | undefined;
 }
 
 /** The library FUNCTION_BLOCKs, as programRun takes them. */
@@ -109,6 +116,8 @@ export interface LibraryBlocks {
   isBlock(upper: string): boolean;
   /** METHOD `method` of `block`, or of a base of it, is recorded to store into its instance. */
   storesInstance(block: string, method: string): boolean;
+  /** Library FUNCTION `upper`, where it has a role. */
+  memoryFunction(upper: string): MemoryFunction | undefined;
 }
 
 /** What a global's creation reads. */
@@ -1544,14 +1553,20 @@ export class CallReadTracer {
   }
 
   /** The places a memory store builtin's destination argument may write: what it points to. */
-  private memcpyStore(
+  private memoryStore(
     c: FunctionCallExpression,
+    { role, inputs }: MemoryFunction,
     ctx: Context,
     unit: Unit,
   ): void {
+    const [written] = writtenAddresses(role);
+    if (written === undefined) return;
+    const names = new Set(c.arguments.map((a) => a.name?.toUpperCase()));
+    // A named argument takes no place among the others
+    const place = inputs.filter((input) => !names.has(input)).indexOf(written);
     const dest =
-      c.arguments.find((a) => a.name?.toUpperCase() === "DESTADDR") ??
-      c.arguments.find((a) => a.name === undefined);
+      c.arguments.find((a) => a.name?.toUpperCase() === written) ??
+      c.arguments.filter((a) => a.name === undefined)[place];
     if (dest === undefined) return;
     walkAST(dest.value, (node) => {
       if (node.kind === "FunctionCallExpression") {
@@ -2256,9 +2271,13 @@ export class CallReadTracer {
         }
       }
       if (f !== undefined) this.runFunction(unit, f);
-      // MEMCPY, MEMSET and MEMMOVE store into what their destination address points to
-      else if (name === "MEMCPY" || name === "MEMSET" || name === "MEMMOVE") {
-        this.memcpyStore(c, ctx, unit);
+      // MEMCPY and its like store into what their destination address points to
+      else {
+        const memory =
+          this.library?.memoryFunction(name) ??
+          this.libraryBlocks?.memoryFunction(name) ??
+          builtinMemoryFunction(name);
+        if (memory !== undefined) this.memoryStore(c, memory, ctx, unit);
       }
       return;
     }

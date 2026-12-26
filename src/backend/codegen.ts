@@ -343,6 +343,11 @@ import {
 } from "./initial-value-order.js";
 import { orderedInputs } from "../library/block-parameter-order.js";
 import { bitConversionOf } from "../semantic/bit-conversions.js";
+import {
+  BUILTIN_ROLES,
+  memoryEffects,
+  recordedRole,
+} from "../semantic/memory-roles.js";
 
 // =============================================================================
 // Located Variable Support
@@ -14633,10 +14638,7 @@ export class CodeGenerator {
     }
     if (this.stdRegistry.resolveConversion(upper)) return none;
     if (this.stdRegistry.lookup(upper)) {
-      if (upper === "MEMCMP") return { reads: true, writes: false };
-      return upper === "MEMCPY" || upper === "MEMSET" || upper === "MEMMOVE"
-        ? any
-        : none;
+      return memoryEffects(BUILTIN_ROLES.get(upper)) ?? none;
     }
     const func = declarationNamed(this.ast?.functions, upper);
     if (func) {
@@ -14652,8 +14654,11 @@ export class CodeGenerator {
     // A library FUNCTION: only its parameters are known; one taking a pointer may write through it
     const lib = this.libraryFunctionDeclaration(name);
     if (lib !== undefined) {
+      const entry = this.libraryFunctions.get(upper);
+      const ofRole = memoryEffects(recordedRole(entry?.role));
+      if (ofRole !== undefined) return ofRole;
       // An archive recording the FUNCTION's effects
-      const recorded = this.libraryFunctions.get(upper)?.effects;
+      const recorded = entry?.effects;
       if (recorded !== undefined) {
         return {
           reads: recorded.reads === true,

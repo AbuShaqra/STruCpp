@@ -37,6 +37,7 @@ import type {
 import { walkAST } from "../ast-utils.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 import type { StlibArchive } from "../library/library-manifest.js";
+import type { FunctionRole } from "./memory-roles.js";
 import type { InternalAccess } from "./group-internal.js";
 import {
   declarationNamed,
@@ -155,6 +156,8 @@ export interface FunctionSymbol extends BaseSymbol {
   replacesStandard?: true;
   /** Of the library a dialect has for its standard functions: every call of the name means it. */
   ofDialect?: true;
+  /** A library function's role (manifest `role`): what it does to memory. */
+  memoryRole?: FunctionRole;
   /** A library function: the global instances with FB_init work calling it reads (manifest `fbInitReads`). */
   fbInitReads?: readonly string[];
   /** A library function whose parameters carry their POINTER TO, REF_TO and ARRAY shapes. */

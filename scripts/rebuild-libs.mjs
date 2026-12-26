@@ -162,6 +162,7 @@ function compileAndWrite({ sources, config, stlibPath, dependencies, sourcesDir,
     builtin: config.isBuiltin === true,
     overloadsStandard: config.overloadsStandard === true,
     ...(config.standsFor ? { standsFor: config.standsFor } : {}),
+    ...(config.roles ? { roles: config.roles } : {}),
     ...(dialect
       ? {
           dialect,
