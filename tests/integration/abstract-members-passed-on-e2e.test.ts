@@ -225,6 +225,80 @@ END_PROGRAM
 `,
     "1 11",
   ],
+  ...(["", "ABSTRACT "] as const).map(
+    (kind): [string, string[], string, string] => [
+      `${kind || "a "}METHOD named as the interface that declares it`,
+      [
+        `
+INTERFACE I_P
+METHOD I_P : INT
+VAR_INPUT i : INT; END_VAR
+END_METHOD
+END_INTERFACE
+`,
+        `
+FUNCTION_BLOCK ${kind}FB_B
+METHOD ${kind}I_P : INT
+VAR_INPUT i : INT; END_VAR
+${kind === "" ? "I_P := i;" : ""}
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+        `
+FUNCTION_BLOCK ${kind}FB_D EXTENDS FB_B IMPLEMENTS I_P
+END_FUNCTION_BLOCK
+`,
+      ],
+      `
+FUNCTION_BLOCK FB_E EXTENDS FB_D
+METHOD I_P : INT
+VAR_INPUT i : INT; END_VAR
+I_P := i + 10;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR e : FB_E; p : I_P; r : ARRAY[0..1] OF DINT; END_VAR
+p := e; r[0] := p.I_P(1); r[1] := e.I_P(2);
+END_PROGRAM
+`,
+      "11 12",
+    ],
+  ),
+  [
+    "a METHOD of the block with the C++ name of the base's",
+    [
+      `
+INTERFACE I_P
+METHOD FB_B : INT
+VAR_INPUT i : INT; END_VAR
+END_METHOD
+END_INTERFACE
+`,
+      `
+FUNCTION_BLOCK FB_B
+METHOD FB_B : INT
+VAR_INPUT i : INT; END_VAR
+FB_B := i;
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+      `
+FUNCTION_BLOCK FB_D EXTENDS FB_B IMPLEMENTS I_P
+METHOD PRIVATE FB_B_ : INT
+VAR_INPUT x : INT; y : INT; END_VAR
+FB_B_ := x + y;
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+    ],
+    `
+PROGRAM Main
+VAR d : FB_D; p : I_P; r : ARRAY[0..0] OF DINT; END_VAR
+p := d; r[0] := p.FB_B(1);
+END_PROGRAM
+`,
+    "1",
+  ],
 ];
 
 const librariesOf = (sources: readonly string[]): StlibArchive[] => {

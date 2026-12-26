@@ -25,7 +25,9 @@ This file is the summary; that file is the detail.
      `FB_D EXTENDS FB_Base IMPLEMENTS I_Q`: "no unique final overrider".
   2. An ABSTRACT METHOD named as the library block that has it (C++ name `FB_BASE_`), interface and blocks in libraries compiled one by
      one: g++ calls FB_E abstract when it names the interface itself, when FB_D declares the METHOD again as ABSTRACT, or when a second
-     ABSTRACT block implements the derived interface.
+     ABSTRACT block implements the derived interface. One that is not ABSTRACT: the same g++ error when FB_D overrides it and FB_E
+     extends FB_D; when FB_E overrides it and names the interface itself, a call through a REFERENCE TO FB_Base runs the base's.
+     A METHOD `FB_Base_` with the same parameters in a derived block overrides `FB_Base` too: both are `FB_BASE_` in C++.
   3. Refused although it should work: FB_Base has `PROPERTY ABSTRACT P` with GET and SET, an ABSTRACT FB_D that implements the interface
      gives only the GET a body: "its property 'P' has no SET accessor". `validateImplementedProperties` skips the farther ABSTRACT one.
   4. Refused although it should work: libraries LX and LA both declare FB_D and FB_Base, loaded in the order LX, LA, LC, with

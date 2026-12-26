@@ -6412,7 +6412,7 @@ export class CodeGenerator {
               owner,
               // Under another C++ name a derived block overrides that one
               target !== this.methodCppName(owner, m.name)
-                ? `this->${target}`
+                ? `static_cast<strucpp::${a.cppName}*>(this)->${target}`
                 : base.isAbstract
                   ? undefined
                   : `${a.cppName}::${target}`,
