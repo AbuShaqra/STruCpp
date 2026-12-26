@@ -946,6 +946,9 @@ export function registerLibrarySymbols(
     ) {
       symbol.replacesStandard = true;
     }
+    if (manifest.isBuiltin && manifest.standsFor !== undefined) {
+      symbol.ofDialect = true;
+    }
     symbolTables.addLibraryFunction(symbol);
     try {
       defineLibraryDeclaration(

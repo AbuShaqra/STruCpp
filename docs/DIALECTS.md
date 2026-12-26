@@ -97,18 +97,38 @@ built-in `iec-3` profile. CODESYS-only `conditional_return` is not part of the T
 ### Libraries of a profile
 
 `"libraries": ["vendor-a-standard"]` makes every compile under the profile load that library. A name is the
-library's name, not a file, and has no letter case. No profile that comes with the compiler names one yet.
+library's name, not a file, and has no letter case. `twincat3` names [`twincat3-standard`](#twincat3-standard).
 
 - The CLI takes `<name>.stlib` from the `-L` folders or, if none has it, from `libs/dialects/` or `libs/` of the
   compiler. This holds for a program, `--check`, `--test`, `--compile-lib`, `--compile-libs` and `--import-lib`;
   a library compile records it as a dependency. `--no-default-libs` does not leave it out. One that is not
   found ends the run: `dialect '<id>' loads the library '<name>', which is not found: there is no <path> or <path>`.
-- A caller of `compile()`, `compileStlib()` or `compileLibraries()` passes them itself. `loadDialectLibraries(dialect,
-  loaded)` of `strucpp/node` reads those that `loaded` lacks. Without them the compile ends with an error that names them;
-  `analyze()` reports it and goes on.
+- `compile()`, `compileStlib()` and `compileLibraries()` read them through `dialectIO`: `nodeDialectIO` of `strucpp/node`
+  finds those that come with the compiler. A `dialectIO` without `libraries` needs them passed: `loadDialectLibraries(dialect,
+  loaded)` reads those that `loaded` lacks. Without them the compile ends with an error that names them; `analyze()`
+  reports it and goes on.
 - Building a library the profile itself names needs no copy of it. Several of them are built as one group (`--compile-libs`).
 - An archive built with `--builtin` gives way to the program's and other libraries' declarations of the same name.
 - `--print-dialect` shows them under `libraries` when there are any.
+
+#### `twincat3-standard`
+
+The blocks and string functions of TwinCAT's `Tc2_Standard`, with its names, parameters and results. The code is our own
+(`libs/sources/dialects/twincat3-standard/`).
+
+- Blocks: `TON`, `TOF`, `TP`, `LTON`, `LTOF`, `LTP`, `CTU`, `CTD`, `CTUD` (WORD values), `R_TRIG`, `F_TRIG`, `SR`, `RS`.
+- Functions: `LEN`, `LEFT`, `RIGHT`, `MID`, `CONCAT`, `INSERT`, `DELETE`, `REPLACE`, `FIND`, and each with a `W` in front
+  for a WSTRING. Texts have up to 255 characters; longer ones are cut. A position outside the text gives the text
+  unchanged (`INSERT`, `DELETE`, `REPLACE`) or an empty one (`MID` below 1).
+- A name means the first of: the program's own declaration, another library's, this library's, the bundled IEC one.
+  `Tc2_Standard.TON` works with and without a loaded `Tc2_Standard`, whose declarations come first. Another library's
+  gives the warning `'X' from library 'Other' replaces the one in the bundled library 'twincat3-standard'`.
+- Its declarations settle what the features `word_counters`, `standard_parameter_names` and `no_first_falling_edge` settle
+  for the bundled IEC blocks: switching one off under `twincat3` changes nothing for its blocks and functions. The IEC
+  parameter names (`R` of `CTU`, `IN` of `LEN`) are refused, as in TwinCAT.
+- An archive built before the profile loaded it still works, and keeps the bundled `SR`, `RS`, `CTU`, `CTD` and `CTUD`
+  it was built with. Passing one of these between it and new code is refused with `the library that declares 'x' was
+  compiled with another SR; compile it again with this dialect`.
 
 ## Features
 

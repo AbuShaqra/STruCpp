@@ -86,6 +86,22 @@ describe("the names of twincat3-standard", () => {
     expect(messages(build(main(vars, "a := b; c();")))).toEqual([]);
   });
 
+  it.each([
+    ["LEN(IN := 'abc')", "no parameter named 'IN'"],
+    ["LEN()", "'LEN' is missing required input: STR"],
+    ['LEN("abc")', "WSTRING"],
+    ["LEN(CONCAT('a', 'b', 'c'))", "Too many arguments: 'CONCAT' has 2 parameters"],
+  ])("refuse %s, which the standard function would take", (call, named) => {
+    const errors = messages(build(main("i : INT;", `i := ${call};`)));
+    expect(errors.join("\n")).toContain(named);
+    const without = build(
+      main("i : INT;", `i := ${call};`),
+      [],
+      TWINCAT_WITHOUT_LIBRARIES,
+    );
+    if (call !== "LEN()") expect(messages(without)).toEqual([]);
+  });
+
   it("are not those of iec-3", () => {
     const iec = { dialect: "iec-3" };
     const errors = messages(

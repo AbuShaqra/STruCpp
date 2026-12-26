@@ -153,6 +153,8 @@ export interface FunctionSymbol extends BaseSymbol {
   cppName?: string;
   /** Called instead of the standard function of its name, where its arguments fit it. */
   replacesStandard?: true;
+  /** Of the library a dialect has for its standard functions: every call of the name means it. */
+  ofDialect?: true;
   /** A library function: the global instances with FB_init work calling it reads (manifest `fbInitReads`). */
   fbInitReads?: readonly string[];
   /** A library function whose parameters carry their POINTER TO, REF_TO and ARRAY shapes. */
