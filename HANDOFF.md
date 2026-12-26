@@ -14,6 +14,7 @@ This file is the summary; that file is the detail.
 - **MEMCPY has TwinCAT's signature (2026-12-26):** `MEMCPY(destAddr, srcAddr, n) : UDINT`, the number of bytes copied, as `Tc2_System`
   declares it. The built-in had `DEST`/`SRC`, was a ULINT and gave the destination address, so a call with TwinCAT's names was refused
   ("missing parameter 'DEST'"). `DEST`/`SRC` are refused now, as in TwinCAT (`tests/integration/memcpy-parameters-e2e.test.ts`).
+  A library that uses the result of MEMCPY as an address must be rebuilt: its archive builds without a message and gets the count.
 - **Vendor functions as libraries (asked by the user 2026-12-26, not decided, nothing started).** The question: should standard functions
   come from a library the dialect loads, since vendors differ? The memory copy alone: TwinCAT `MEMCPY(destAddr, srcAddr, n)` in
   `Tc2_System`, CODESYS `SysMemCpy(pDest, pSrc, udiCount)` in `SysMem`, B&R `brsmemcpy` in `AsBrStr`, Rockwell the instruction
