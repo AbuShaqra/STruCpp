@@ -56,6 +56,7 @@ import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MemberLookup, type MemberNames } from "./library-member-names.js";
 import {
   libraryDeclaredListOf,
+  libraryDeclaredNameOf,
   libraryDeclaredNamesOf,
 } from "../library/library-shared-declarations.js";
 import { resolveFieldDeclaration } from "./type-utils.js";
@@ -846,7 +847,20 @@ export function lowerLibraryNamespaces(
   /** The globals of the group's sources that have members, as {@link structMembers}. */
   const groupStructs = new Map<string, MemberNames>();
   if (groupMode) {
-    const lookup = new MemberLookup(ast, archives);
+    /** `LIBRARY:T` as declared → the name now, of each type two libraries declare. */
+    const renamedTypes = new Map<string, string>();
+    for (const t of [...ast.types, ...ast.functionBlocks, ...ast.interfaces]) {
+      const written = libraryDeclaredNameOf(t);
+      const library = ownerOfSpan(t.sourceSpan);
+      if (written === undefined || library === undefined) continue;
+      renamedTypes.set(`${library}:${written.toUpperCase()}`, t.name);
+    }
+    const lookup = new MemberLookup(ast, archives, (name) => {
+      const [space, type] = name.toUpperCase().split(".").slice(-2);
+      if (type === undefined) return undefined;
+      const library = namespaces.get(space!)?.library.toUpperCase();
+      return renamedTypes.get(`${library}:${type}`);
+    });
     for (const d of ast.globalVarBlocks.flatMap((b) => b.declarations)) {
       const members = lookup.ofReference(d.type);
       if (members === undefined) continue;

@@ -1789,6 +1789,71 @@ int main() { strucpp::Program_MAIN m; m.run(); std::cout << +m.C.get(); }`,
     120000,
   );
 
+  it.each(
+    (
+      [
+        [
+          "a GET INTERNAL",
+          {
+            LB: "FUNCTION_BLOCK FB_L PROPERTY PRIVATE pp : INT GET INTERNAL pp := 80; END_GET END_PROPERTY END_FUNCTION_BLOCK VAR_GLOBAL ld : FB_L; END_VAR",
+            LD: "VAR_GLOBAL pp : INT := 4; END_VAR",
+            LC: "FUNCTION F_LC : INT F_LC := ld.pp; END_FUNCTION",
+          },
+          "80",
+          [
+            ["LB", "LD LC"],
+            ["", "LC LD LB"],
+          ],
+        ],
+        [
+          "a member of another library's type",
+          {
+            LE: "TYPE ST_P : STRUCT e : INT := 80; END_STRUCT END_TYPE",
+            LB: `${PAIR}VAR_GLOBAL ld : LE.ST_P; END_VAR`,
+            LD: "VAR_GLOBAL e : INT := 50; END_VAR",
+            LC: "FUNCTION F_LC : INT F_LC := ld.e; END_FUNCTION",
+          },
+          "80",
+          [
+            ["LE", "LB LD LC"],
+            ["", "LB LE LD LC"],
+          ],
+        ],
+        [
+          "LD's enumeration value beside two globals",
+          {
+            LE: "TYPE ST_P : STRUCT e : INT := 80; END_STRUCT END_TYPE VAR_GLOBAL ld : ST_P; END_VAR",
+            LB: "TYPE T_W : WORD; END_TYPE VAR_GLOBAL ld : T_W; END_VAR",
+            LD: "TYPE E_D : (e0, e1, e2); END_TYPE",
+            LC: "FUNCTION F_LC : INT F_LC := TO_INT(LD.e1); END_FUNCTION",
+          },
+          "1",
+          [
+            ["LE", "LB LD LC"],
+            ["", "LB LE LD LC"],
+            ["", "LC LD LE LB"],
+          ],
+        ],
+      ] as const
+    ).flatMap(([what, sources, expected, orders]) =>
+      orders.map(([loaded, group]) => ({
+        what,
+        sources,
+        expected,
+        loaded,
+        group,
+      })),
+    ),
+  )(
+    "reads $what: loaded '$loaded', group '$group'",
+    ({ sources, expected, loaded, group }) => {
+      expect(valueIn(sources, loaded, group, "F_LC()") ?? expected).toBe(
+        expected,
+      );
+    },
+    120000,
+  );
+
   it.each(["LB LE LD LC", "LC LD LE LB"])(
     "takes LD's names beside two libraries' globals ld in group '%s'",
     (group) => {

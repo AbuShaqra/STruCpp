@@ -19,7 +19,7 @@ export type MemberNames = ReadonlyMap<string, boolean>;
 const lastPart = (name: string): string =>
   name.slice(name.lastIndexOf(".") + 1).toUpperCase();
 
-/** Of a variable that has no members of its own: an array, a pointer, an enumeration. */
+/** Of a variable that has no members of its own: an elementary one, an array, a pointer, an enumeration. */
 const NO_MEMBERS: MemberNames = new Map();
 
 /** Whether another POU may use what is declared so. */
@@ -44,9 +44,12 @@ export class MemberLookup {
       | Pick<CompilationUnit, "types" | "interfaces" | "functionBlocks">
       | undefined,
     private readonly archives: readonly StlibArchive[],
+    /** The name a source type written `NS.T` has now, where a group renamed it. */
+    private readonly sourceName: (written: string) => string | undefined = () =>
+      undefined,
   ) {}
 
-  /** Of a variable declared with `type`; undefined where it is elementary or they are not known. */
+  /** Of a variable declared with `type`; undefined where they are not known. */
   ofReference(type: TypeReference): MemberNames | undefined {
     return (type.referenceKind === "none" ||
       type.referenceKind === "reference_to") &&
@@ -77,9 +80,13 @@ export class MemberLookup {
     if (this.found.has(key)) return this.found.get(key);
     // A type that contains itself has no members to find
     this.found.set(key, undefined);
-    const upper = lastPart(name);
-    const members =
-      first === undefined
+    const upper = (
+      (first === undefined ? this.sourceName(name) : undefined) ??
+      lastPart(name)
+    ).toUpperCase();
+    const members = isElementaryType(upper)
+      ? NO_MEMBERS
+      : first === undefined
         ? (this.inSources(upper) ?? this.inLibraries(upper))
         : (this.inLibraries(upper, first) ?? this.inSources(upper));
     this.found.set(key, members);
@@ -209,6 +216,8 @@ export class MemberLookup {
             ...(fb.properties ?? []).filter(
               (p) =>
                 p.internal === true ||
+                p.getInternal === true ||
+                p.setInternal === true ||
                 propertyReachable(p.visibility, [
                   p.getVisibility,
                   p.setVisibility,

@@ -55,7 +55,6 @@ import {
   MemberLookup,
   type MemberNames,
 } from "../semantic/library-member-names.js";
-import { isElementaryType } from "../semantic/type-registry.js";
 import {
   elementaryTypeOfGlobal,
   libraryTypeLookup,
@@ -756,6 +755,15 @@ export function applySharedDeclarationNames(
       ...ast.types,
     ]) {
       declare(libraryOf(d), d.name);
+      if (
+        d.kind === "TypeDeclaration" &&
+        d.definition.kind === "EnumDefinition" &&
+        d.qualifiedOnly !== true
+      ) {
+        for (const value of d.definition.members) {
+          declare(libraryOf(d), value.name);
+        }
+      }
     }
     const lookups = new Map<string, MemberLookup>();
     /** Two libraries may have a type of one name: the global's own library's comes first. */
@@ -787,11 +795,16 @@ export function applySharedDeclarationNames(
         for (const name of decl.names) {
           declare(library, name);
           if (!spaces.has(name.toUpperCase())) continue;
+          // `LE.T` is LE's, also where this library has a T
+          const space = decl.type.name.includes(".")
+            ? decl.type.name.split(".").at(-2)!.toUpperCase()
+            : undefined;
+          const typeOwner = metadata.libraries.find(
+            (l) => (l.stNamespace ?? l.name).toUpperCase() === space,
+          )?.name;
           globalMembers.set(
             `${library}:${name}`.toUpperCase(),
-            isElementaryType(decl.type.name.toUpperCase())
-              ? new Map()
-              : lookupOf(library).ofReference(decl.type),
+            lookupOf(typeOwner ?? library).ofReference(decl.type),
           );
         }
       }
