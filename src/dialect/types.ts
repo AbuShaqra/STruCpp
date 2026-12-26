@@ -18,6 +18,8 @@ export interface FeatureDef {
   readonly docs?: string;
   /** User-facing construct spellings used in gate messages. */
   readonly constructs: readonly string[];
+  /** The library the feature loads, as a profile's `libraries` do. */
+  readonly library?: string;
 }
 
 /** A named set of features a compile may enable, plus reserved semantics. */

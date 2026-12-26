@@ -369,6 +369,32 @@ describe("the roles of library.json", () => {
     expect(r.errors.map((e) => e.message)).toEqual([message]);
   });
 
+  it("a parsed role cannot name one input twice", () => {
+    const r = compileStlib(
+      [
+        {
+          source:
+            "FUNCTION F : INT VAR_INPUT d, s : __XWORD; n : UDINT; END_VAR F := 0; END_FUNCTION",
+          fileName: "f.st",
+        },
+      ],
+      {
+        name: "f",
+        version: "1.0.0",
+        namespace: "f",
+        roles: {
+          F: {
+            role: "memory-copy",
+            parameters: { destination: "d", source: "d", count: "n" },
+          },
+        },
+      },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "roles: 'F' gives 'D' twice",
+    ]);
+  });
+
   it("an address cannot be a STRING", () => {
     const r = one(
       "FUNCTION F : INT VAR_INPUT d : STRING; s : __XWORD; n : UDINT; END_VAR F := 0; END_FUNCTION",

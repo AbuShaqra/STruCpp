@@ -90,9 +90,9 @@ describe("libraries of a profile", () => {
     expect(resolved(child, { "parent.json": parent })).toEqual(["a", "p", "b"]);
   });
 
-  it("are none in iec-3 and without a dialect", () => {
+  it("are none in iec-3, and the memory functions' without a dialect", () => {
     expect(resolveDialect({ dialect: "iec-3" }).libraries).toEqual([]);
-    expect(resolveDialect({}).libraries).toEqual([]);
+    expect(resolveDialect({}).libraries).toEqual(["twincat3-memory"]);
   });
 
   it.each([

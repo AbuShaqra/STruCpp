@@ -334,9 +334,9 @@ export const FEATURES = Object.freeze(
       constructs: ["ADR() of a constant"],
     },
     memory_builtins: {
-      docs: "the `MEMCPY`, `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` and `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2`",
+      docs: "the memory functions `MEMCPY`, `MEMSET`, `MEMMOVE` and `MEMCMP`, which the library `twincat3-memory` declares, and read-only `ADR(constant)` operands of `MEMCPY` and `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2`",
       summary:
-        "the MEMCPY, MEMSET, MEMMOVE and MEMCMP memory built-ins and read-only ADR(constant) memory operands",
+        "the memory functions MEMCPY, MEMSET, MEMMOVE and MEMCMP, and read-only ADR(constant) memory operands",
       constructs: [
         "MEMCPY",
         "MEMSET",
@@ -344,6 +344,7 @@ export const FEATURES = Object.freeze(
         "MEMCMP",
         "ADR of a constant passed to a read-only memory built-in operand (MEMCPY and MEMMOVE SRCADDR, MEMCMP PBUF1/PBUF2)",
       ],
+      library: "twincat3-memory",
     },
     library_inout_arguments: {
       docs: "literals and expressions passed to a library `VAR_IN_OUT` through a temporary copy",

@@ -24,6 +24,7 @@ import type {
   StlibArchive,
 } from "../library/library-manifest.js";
 import { dedupeStlibArchives } from "../library/library-base.js";
+import { runtimeLibrary } from "../library/runtime-library.js";
 import { dialectText, librariesNotIn } from "../library/dialect-libraries.js";
 import type { ResolvedDialect } from "../dialect.js";
 import { findBundledLibsDir } from "./build-utils.js";
@@ -118,6 +119,8 @@ export function loadDialectLibraries(
     const paths = folders.map((folder) => join(folder, `${name}.stlib`));
     const path = paths.find((p) => existsSync(p));
     if (path === undefined) {
+      const own = runtimeLibrary(name);
+      if (own !== undefined) return own;
       throw new LibraryManifestError(
         `${dialectText(dialect)} loads the library '${name}', which is not found` +
           (paths.length === 0 ? "" : `: there is no ${paths.join(" or ")}`),

@@ -39,6 +39,7 @@ import type {
   StlibArchive,
 } from "./library-manifest.js";
 import type { CompileError } from "../types.js";
+import { isRuntimeLibrary } from "./runtime-library.js";
 import { staticDefinitionsBlock } from "../semantic/static-variables.js";
 import type { LibraryGroupOwnership } from "./library-ownership.js";
 import { withYieldedFunctions } from "./yield-library.js";
@@ -1120,7 +1121,14 @@ function computeChunkDeps(
     /** The code writes the C++ name itself: `X__LIB` in it is another name. */
     asEmitted = false,
   ): void => {
-    if (library === undefined) return;
+    if (
+      library === undefined ||
+      dependencies.some(
+        (d) => d.manifest.name === library && isRuntimeLibrary(d),
+      )
+    ) {
+      return;
+    }
     // The C++ names it `X__LIB` where another use of it needs a name of its own
     const beside = clashRenamedName(declared, library);
     const depName =

@@ -277,7 +277,11 @@ describe("docs/DIALECT_FEATURES.md feature registry", () => {
     expect(cells("Features on")).toEqual(
       columns.map((c) => String(c.features.size)),
     );
-    expect(cells("Libraries")).toEqual(["none", "none", "`twincat3-standard`"]);
+    expect(cells("Libraries")).toEqual([
+      "none",
+      "`twincat3-memory`",
+      "`twincat3-standard`, `twincat3-memory`",
+    ]);
   });
 
   it("has one row per registered feature, in registry order", () => {

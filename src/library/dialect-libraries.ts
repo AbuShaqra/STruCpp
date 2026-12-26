@@ -8,6 +8,7 @@
 
 import type { DialectIO, ResolvedDialect } from "../dialect.js";
 import type { StlibArchive } from "./library-manifest.js";
+import { runtimeLibrary } from "./runtime-library.js";
 
 /** How a message names `dialect`. */
 export function dialectText(dialect: Pick<ResolvedDialect, "id">): string {
@@ -35,22 +36,26 @@ export function missingDialectLibraries(
   building: readonly string[],
   io: DialectIO | undefined,
 ): { archives: StlibArchive[]; error?: string } {
-  const missing = librariesNotIn(dialect, [
+  const wanted = librariesNotIn(dialect, [
     ...given.map((a) => a.manifest.name),
     ...building,
   ]);
-  if (missing.length === 0) return { archives: [] };
+  const own = wanted.flatMap((name) => runtimeLibrary(name) ?? []);
+  const missing = wanted.filter((name) => runtimeLibrary(name) === undefined);
+  if (missing.length === 0) return { archives: own };
   if (io?.libraries !== undefined) {
     try {
-      return { archives: io.libraries({ ...dialect, libraries: missing }) };
+      return {
+        archives: [...own, ...io.libraries({ ...dialect, libraries: missing })],
+      };
     } catch (e) {
       if (!(e instanceof Error)) throw e;
-      return { archives: [], error: e.message };
+      return { archives: own, error: e.message };
     }
   }
   const names = missing.map((name) => `'${name}'`).join(", ");
   return {
-    archives: [],
+    archives: own,
     error:
       `${dialectText(dialect)} loads ${missing.length > 1 ? "the libraries" : "the library"} ${names}, ` +
       `which this compile was not given: pass nodeDialectIO of strucpp/node as its dialectIO, or add what loadDialectLibraries() returns to its libraries`,
