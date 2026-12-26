@@ -702,7 +702,7 @@ export const FEATURES = Object.freeze(
       constructs: ["Access specifier of a METHOD in an INTERFACE"],
     },
     library_internal_access: {
-      docs: "a library that uses an `INTERNAL` declaration of another library builds, with a warning ([below](#internal-declarations-of-a-library)); a program's use is an error in every set",
+      docs: "a library that uses an `INTERNAL` declaration of another library, or gives an INTERFACE's member as `INTERNAL`, builds, with a warning ([below](#internal-declarations-of-a-library)); a program's use is an error in every set",
       summary: "a library using another library's INTERNAL declaration",
       constructs: ["INTERNAL declaration of another library"],
     },
