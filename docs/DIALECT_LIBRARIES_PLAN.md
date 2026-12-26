@@ -114,12 +114,14 @@ statements for the test.)
 
 - All 31 are declared in `twincat3-standard`, with TwinCAT's parameter names and
   types (`RESET`, `LOAD`, `STR`, `WORD` counters).
-- The code is our own. The vendor's source is Beckhoff's and is not copied.
+- The code is our own, written from the public documentation and those results.
+  The vendor's source is Beckhoff's and is neither copied nor used as a model.
 - A body may call a runtime function of ours. The declaration is still in the
   library, so it can be replaced there without a compiler change.
 - Where the table shows a difference, the library follows TwinCAT, also for the
-  255 characters and for positions outside the string. Each such case is measured
-  in TwinCAT first, not taken from the decoded library alone.
+  255 characters and for positions outside the string. The reference is the result
+  of the vendor's library, run beside ours on the same inputs. Results on a TwinCAT
+  runtime need the user, because our probe projects are only built, never activated.
 - The features that patch the shared blocks and functions for TwinCAT
   (`standard_parameter_names` and the `WORD` counters) are then not needed by
   `twincat3`. Whether they are removed is decided in that phase.
@@ -284,7 +286,7 @@ phase 2 before that gives the missing-library error in every TwinCAT project.
 - Profile: inheritance of `libraries`, an unknown archive, a wrong type.
 - Every phase: each moved function under `twincat3`, the default set and
   `iec-3` (refused there), through the CLI, the API and both library compiles.
-- Phase 2: each block and function against values measured in TwinCAT, and an
+- Phase 2: each block and function against the results of the vendor's library, and an
   archive built before the change used beside the new library.
 - Phase 3: the existing memory tests pass unchanged, and a test library with
   other names and the same roles gets the same errors and warnings.
