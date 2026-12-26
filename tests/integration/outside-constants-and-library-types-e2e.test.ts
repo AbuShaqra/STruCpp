@@ -9,6 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { TWINCAT_WITHOUT_LIBRARIES } from "../support/twincat-profile.js";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile, compileStlib } from "../../src/index.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import type { CompileOptions } from "../../src/types.js";
@@ -19,7 +21,7 @@ type Options = Partial<CompileOptions>;
 const IEC3: Options = { dialect: "iec-3" };
 const TWINCAT: Options = {
   dialectFiles: [path.resolve("dialects/twincat3.json")],
-  dialectIO: { readFile: (p) => fs.readFileSync(p, "utf8") },
+  dialectIO: nodeDialectIO,
 };
 
 const messages = (
@@ -119,7 +121,7 @@ q := ${kind === "REF_TO" ? "REF" : "ADR"}(x); ${statement} END_PROGRAM`;
     ["TIME", "t := ADD_TIME(q, t);", "'IN1' of 'ADD_TIME' expects TIME"],
     ["TIME", "t := MUL_TIME(q, 2);", "'IN1' of 'MUL_TIME' expects TIME"],
   ])("%s: %s is refused once", (type, statement, message) => {
-    for (const options of [{}, TWINCAT, { strict: true }]) {
+    for (const options of [{}, TWINCAT_WITHOUT_LIBRARIES, { strict: true }]) {
       const { errors } = messages(main(type, statement), options);
       expect(errors).toEqual([`Argument ${message}, got POINTER TO ${type}`]);
     }

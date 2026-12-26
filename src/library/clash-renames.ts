@@ -573,19 +573,19 @@ function writtenQualified(chunk: LibraryChunk, name: string): boolean {
 /**
  * The archives with the declarations `renames` names renamed, and the
  * references to them in every archive's chunks; `errors` for a rename that
- * cannot be made. With `keepNames`, only their C++ names change.
+ * cannot be made. Of an archive that `keepNames` takes, only their C++ names change.
  */
 export function renameClashingDeclarations(
   archives: readonly StlibArchive[],
   renames: ReadonlyMap<string, ReadonlySet<string>>,
-  keepNames = false,
+  keepNames: (archive: StlibArchive) => boolean = () => false,
 ): { archives: StlibArchive[]; errors: string[] } {
   if ([...renames.values()].every((s) => s.size === 0)) {
     return { archives: [...archives], errors: [] };
   }
   const all = archives.flatMap((archive) =>
     [...(renames.get(archive.manifest.name) ?? [])].flatMap((upper) =>
-      renamingsOf(archive, upper, keepNames),
+      renamingsOf(archive, upper, keepNames(archive)),
     ),
   );
   return applyRenamings(archives, all);
@@ -784,11 +784,22 @@ export function withRecordedCppNames(archives: readonly StlibArchive[]): {
   archives: StlibArchive[];
   errors: string[];
 } {
-  const named = renameClashingDeclarations(
-    archives,
-    recordedCppRenames(archives, archives),
-    true,
-  );
+  const recorded = recordedCppRenames(archives, archives);
+  // A dialect's library has such a name only beside another library's
+  for (const { manifest } of archives) {
+    if (!manifest.isBuiltin || manifest.standsFor === undefined) continue;
+    for (const name of recorded.get(manifest.name) ?? []) {
+      const isTaken = archives.some(
+        (a) =>
+          !a.manifest.isBuiltin &&
+          allDeclarations(a.manifest).some(
+            (d) => d.name.toUpperCase() === name.toUpperCase(),
+          ),
+      );
+      if (!isTaken) recorded.get(manifest.name)!.delete(name);
+    }
+  }
+  const named = renameClashingDeclarations(archives, recorded, () => true);
   const outdated = outdatedReferences(named.archives);
   if (outdated.length === 0) return named;
   const updated = applyRenamings(named.archives, outdated);

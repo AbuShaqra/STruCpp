@@ -65,6 +65,8 @@ export interface LibraryConfig {
   /** Its FUNCTIONs named like standard ones overload them (OSCAT's `ROUND(IN, N)`):
    *  a call that fits the standard function keeps it. */
   overloadsStandard?: boolean;
+  /** The vendors' libraries it takes the place of in a dialect (manifest `standsFor`). */
+  standsFor?: string[];
   /** Compile-time integer constants the library's ST sources reference
    *  (e.g. OSCAT's STRING_LENGTH and LIST_LENGTH). Forwarded to
    *  compileStlib's `globalConstants` option. */
@@ -131,6 +133,20 @@ function validateLibraryConfig(raw: unknown, path: string): LibraryConfig {
   if (typeof obj.isBuiltin === "boolean") config.isBuiltin = obj.isBuiltin;
   if (typeof obj.overloadsStandard === "boolean") {
     config.overloadsStandard = obj.overloadsStandard;
+  }
+  if (obj.standsFor !== undefined) {
+    const names: unknown = obj.standsFor;
+    if (
+      !Array.isArray(names) ||
+      names.length === 0 ||
+      !names.every((n): n is string => typeof n === "string" && n !== "")
+    ) {
+      throw new Error(`${path}: 'standsFor' must be a list of library names`);
+    }
+    if (config.isBuiltin !== true) {
+      throw new Error(`${path}: 'standsFor' is for a library with isBuiltin`);
+    }
+    config.standsFor = names;
   }
   if (typeof obj.codesysSource === "string")
     config.codesysSource = obj.codesysSource;

@@ -15,13 +15,27 @@ This file is the summary; that file is the detail.
   declares it. The built-in had `DEST`/`SRC`, was a ULINT and gave the destination address, so a call with TwinCAT's names was refused
   ("missing parameter 'DEST'"). `DEST`/`SRC` are refused now, as in TwinCAT (`tests/integration/memcpy-parameters-e2e.test.ts`).
   A library that uses the result of MEMCPY as an address must be rebuilt: its archive builds without a message and gets the count.
-- **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): phase 1 of 5 done.** The plan is
+- **Vendor functions as libraries the dialect loads (asked by the user 2026-12-26): phases 1 and 2 of 5 done.** The plan is
   [docs/DIALECT_LIBRARIES_PLAN.md](docs/DIALECT_LIBRARIES_PLAN.md): five phases. The user decided on 2026-12-26: the full
   `Tc2_Standard` (13 blocks, 18 functions, our own code) as `twincat3-standard`, the memory functions as `twincat3-memory` (names are the same in every
   dialect, its id in front); both bundled; a program without a dialect keeps the memory functions. Done: the profile key `libraries`,
-  `loadDialectLibraries` (`src/node/library-loader.ts`, from `-L`, `libs/dialects/` or `libs/`) in every CLI mode, and the error of `compile()` for one it was not given
-  (`src/library/dialect-libraries.ts`; `tests/cli/cli-dialect-libraries.test.ts`). No profile names a library yet. Next: phase 2, `twincat3-standard`; it also
-  needs `rebuild-libs.mjs`, `.gitignore` and `release.yml` (`cp libs/*.stlib`) to know `libs/dialects/`, and TC Toolkit to pass the libraries.
+  `loadDialectLibraries` (`src/node/library-loader.ts`, from `-L`, `libs/dialects/` or `libs/`) in every CLI mode; `compile()` reads them through
+  `dialectIO.libraries` (`nodeDialectIO` has it), else its error names them (`src/library/dialect-libraries.ts`; `tests/cli/cli-dialect-libraries.test.ts`).
+  **`twincat3` loads `twincat3-standard`** (`libs/sources/dialects/twincat3-standard/`, built into `libs/dialects/`; manifest `standsFor: ["Tc2_Standard"]`).
+  Its results equal the vendor library's on the same inputs: strings also for positions outside the text and at 255 characters, blocks in 20,000 random
+  calls; compared as a STRING 255 long. One difference left: `DELETE` and `REPLACE` with a length of -32768 at position 0.
+  `src/library/dialect-precedence.ts` settles its names against `iec-standard-fb` before any lookup: blocks with the same members are replaced, also in
+  existing archives; `SR`, `RS` and the counters stay in those as `X__IEC_STANDARD_FB` or `CTU__WORD`, and passing one to new code is refused with "compile it again".
+  Beside another library's `LEN` or an unlike `CTU`, ours stays as `LEN__TWINCAT3_STANDARD` for the code compiled with it; in a dialect that does not
+  load the library all its names are such, so it only serves archives built with it. Open: the
+  warnings for a constant position 0 or a negative length (`MID(s, 1, 0)`, `warnStringCounts` in type-checker.ts) are given
+  for the built-in functions only, not for those of `twincat3-standard`; without a dialect, a library compiled with `iec_standard_fb.CTU`
+  beside another library's unlike `CTU` is refused in the program ("replaces with a declaration it cannot use"), as before; in a group, `Tc2_Standard.TON` beside a sibling
+  that declares `TON` is refused ("sibling library ... declares"); a wrong pointer argument (`LEN(q)`) gives two errors, as any FUNCTION with a STRING input.
+  `word_counters`, `standard_parameter_names` and `no_first_falling_edge` stay for a profile without the library and old archives; tests of them use
+  `TWINCAT_WITHOUT_LIBRARIES` (`tests/support/twincat-profile.ts`). Tests: `tests/integration/twincat3-standard-e2e.test.ts`.
+  **TC Toolkit must ship `libs/dialects/` beside its other archives before it pins this**, else every TwinCAT project fails with "not found".
+  The standard functions (`ABS`, `MAX`, conversions, and `LEN`, ... for the other dialects) stay built in: a declaration cannot say their generic types. Next: phase 3, roles.
   `CTU` and `CTUD` count past `PV` to the end of their type since 2026-12-26 (user's decision; TwinCAT and IEC Table 45; upstream stopped at `PV` on
   purpose, `602b5dde`: keep ours when merging upstream). A prototype showed that a
   library FUNCTION `MEMCPY` with an `{external}` body already replaces the built-in, but the special memory checks do not run for it.

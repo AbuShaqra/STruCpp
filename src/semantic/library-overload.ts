@@ -6,7 +6,8 @@
  * the sources is. One of a library that overloads the standard functions
  * (OSCAT's `ROUND(IN, N)`), or of an older archive, is called when they fit
  * only its signature: a call that fits the standard function keeps it, unless
- * it is qualified by the library's namespace (`NS.ROUND(...)`).
+ * it is qualified by the library's namespace (`NS.ROUND(...)`). One of a
+ * dialect's own standard library is always called instead.
  */
 import type {
   FunctionCallExpression,
@@ -153,7 +154,8 @@ export function libraryOverloadFor(
     );
   };
   const replacing = candidates.find(
-    (fn) => fn.replacesStandard === true && takesCall(fn),
+    (fn) =>
+      fn.ofDialect === true || (fn.replacesStandard === true && takesCall(fn)),
   );
   if (replacing !== undefined) return replacing;
   return desc === undefined || standardFits(expr, desc)

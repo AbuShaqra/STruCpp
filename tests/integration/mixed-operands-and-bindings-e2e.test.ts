@@ -9,6 +9,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
@@ -16,6 +17,7 @@ import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 type Options = NonNullable<Parameters<typeof compile>[1]>;
 
 const TWINCAT: Options = {
+  dialectIO: nodeDialectIO,
   dialect: JSON.parse(
     fs.readFileSync(
       fileURLToPath(new URL("../../dialects/twincat3.json", import.meta.url)),
@@ -570,7 +572,15 @@ ${main(
   "n : INT; s : STRING; e : E;",
   "n := LEN(e); s := LEFT(e, 1); s := CONCAT(s, e); n := FIND(s, e); n := LEN(TO_STRING(e));",
 )}`;
-    for (const set of SETS) {
+    const own = (param: string): string =>
+      `Cannot assign E to parameter '${param}' of type STRING`;
+    expect(errorsOf(source, TWINCAT)).toEqual([
+      own("STR"),
+      own("STR"),
+      own("STR2"),
+      own("STR2"),
+    ]);
+    for (const set of [{}, IEC3]) {
       expect(errorsOf(source, set)).toEqual([
         refusal("IN", "LEN"),
         refusal("IN", "LEFT"),

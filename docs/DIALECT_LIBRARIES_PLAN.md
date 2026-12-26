@@ -1,7 +1,8 @@
 # Dialect Libraries Plan
 
 Status: **decided, in progress** (2026-12-26). The [decisions](#decisions) are
-made. Phase 1 and the counters' limit are done; no profile names a library yet.
+made. Phases 1 and 2 and the counters' limit are done: `twincat3` loads
+`twincat3-standard`. The sections before [Design](#design) describe the state before.
 
 ## Goal
 
@@ -124,7 +125,8 @@ statements for the test.)
   runtime need the user, because our probe projects are only built, never activated.
 - The features that patch the shared blocks and functions for TwinCAT
   (`standard_parameter_names` and the `WORD` counters) are then not needed by
-  `twincat3`. Whether they are removed is decided in that phase.
+  `twincat3`. They stay: a profile without the library, and archives built
+  before it, still use them.
 
 ### `Tc2_System`
 
@@ -190,8 +192,9 @@ with the dialect's id in front. The vendor's own library name is not used for ou
   `scripts/rebuild-libs.mjs` into `libs/dialects/<name>.stlib`. The subfolder
   keeps them out of the "load everything in `libs/`" rule.
 - The Node layer reads the archives. `compile()` stays free of file access
-  (`npm run check:purity`), so a caller that uses the API passes them, through a
-  new helper `loadDialectLibraries(dialect)`.
+  (`npm run check:purity`): it reads them through the caller's `dialectIO`
+  (`nodeDialectIO` has them), or the caller passes what `loadDialectLibraries(dialect)`
+  returns.
 - If `compile()` gets a dialect whose libraries were not passed, it gives an
   error that names them. Without it, every `MEMCPY` would be an unexplained
   "undeclared function".
@@ -256,12 +259,12 @@ Each phase is one PR and leaves every existing program compiling.
 1. **Profile key and loading. Done.** `libraries` in the profile, `ResolvedDialect`,
    the Node loader, the API helper, the missing-library error, both library
    compile modes. Proven with a small test library; no function moves.
-2. **The full `Tc2_Standard`.** `twincat3-standard` with all 31 declarations, and
-   `standsFor`. First to settle: a block compiled into an existing archive has the
-   C++ type of `iec-standard-fb`, so passing a `TON` between such an archive and a
-   program must keep working or give a clear error.
-   The order under Design has to come with it: today a bundled library's `TON`
-   loses to the one of `iec-standard-fb`.
+2. **The full `Tc2_Standard`. Done.** `twincat3-standard` with all 31 declarations, and
+   `standsFor`. `src/library/dialect-precedence.ts` settles its names before any
+   lookup: a bundled block with the same members (`TON`, `F_TRIG`) is replaced also
+   in existing archives; one with others (`SR`, `CTU`) stays in them under a name of
+   its own, and passing one between such an archive and a program is an error that
+   says to build the archive again.
 3. **Roles.** The memory checks read the role. The built-ins get their roles
    from the registry, so behaviour does not change. This phase is separate
    because a lost check gives no message.
@@ -277,9 +280,10 @@ Each phase is one PR and leaves every existing program compiling.
 
 Phases 1 to 4 give the benefit asked for. 5 can wait.
 
-**TC Toolkit has to follow at phase 2:** it calls the API and must pass the
-dialect libraries, and its bundle must contain them. Pinning a compiler with
-phase 2 before that gives the missing-library error in every TwinCAT project.
+**TC Toolkit has to follow at phase 2:** its bundle must contain the folder
+`libs/dialects/` beside the other archives. Pinning a compiler with phase 2
+without it gives the error `library 'twincat3-standard', which is not found` in
+every TwinCAT project. A `dialectIO` of its own needs `libraries` too.
 
 ## Tests
 

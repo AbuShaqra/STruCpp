@@ -13,6 +13,8 @@
 import { forTargetText } from "../frontend/for-target.js";
 import { bitRuns } from "../backend/bit-runs.js";
 import { escapingAddresses } from "./escaping-addresses.js";
+import { declaredBeside } from "../library/clash-renames.js";
+import { isBundledFormOf } from "../library/dialect-precedence.js";
 import {
   firstTold,
   internalToOtherLibrary,
@@ -39523,6 +39525,17 @@ export class TypeChecker {
     let detail = "";
     if (param.kind === "block" && given.kind === "block") {
       if (!this.fbUnrelated(given.name, param.name)) return false;
+      const declared = this.symbolTables.lookupFunctionBlock(param.name);
+      if (
+        isBundledFormOf(param.name, given.name) ||
+        (declared?.ofDialect === true &&
+          declaredBeside(
+            param.name,
+            declared.libraryName ?? "",
+          ).toUpperCase() === given.name.toUpperCase())
+      ) {
+        detail = `: the library that declares '${input.name}' was compiled with another ${given.name}; compile it again with this dialect`;
+      }
     } else if (param.kind === "interface" && given.kind === "block") {
       const mismatch = this.interfaceMismatch(param.name, given.name);
       if (mismatch === undefined) return false;
@@ -57242,6 +57255,12 @@ export class TypeChecker {
       ) {
         return timer[1];
       }
+      // A dialect's own, also under the name it has beside another library's
+      const own =
+        refused && block?.ofDialect === true
+          ? /^(TP|TON|TOF)(__\w+)?$/.exec(upper)
+          : null;
+      if (own !== null) return own[1];
       if (!refused) return undefined;
       name = block?.declaration.extends;
     }

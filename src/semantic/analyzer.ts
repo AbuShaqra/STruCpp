@@ -98,6 +98,7 @@ import {
   libraryDeclarationsIn,
   needsUnloaded,
 } from "./library-declarations.js";
+import { withRenamedOfDialects } from "../library/dialect-precedence.js";
 import { respellClashRenames } from "../library/clash-renames.js";
 import {
   displayInlineElementTypes,
@@ -9336,20 +9337,18 @@ export class SemanticAnalyzer {
     const userFunction =
       userFunctionSym !== undefined &&
       !this.symbolTables.globalScope.definedByLibrary(nameUpper);
-    const desc = userFunction
+    const standard = userFunction
       ? undefined
       : (this.stdRegistry.lookup(nameUpper) ??
         (userFunctionSym !== undefined
           ? undefined
           : this.stdRegistry.resolveTypedTrunc(nameUpper)));
+    const overload =
+      standard && libraryOverloadFor(expr, this.symbolTables, this.stdRegistry);
     // A library FUNCTION of the name that only these arguments fit is called.
-    if (
-      desc &&
-      libraryOverloadFor(expr, this.symbolTables, this.stdRegistry) !==
-        undefined
-    ) {
-      return;
-    }
+    if (overload !== undefined && overload.ofDialect !== true) return;
+    // A dialect's own is called with any arguments: they are counted below
+    const desc = overload === undefined ? standard : undefined;
     if (unbound) {
       // Reported by the type checks
     } else if (desc) {
@@ -14635,6 +14634,7 @@ export class SemanticAnalyzer {
         },
         lowerWhenDisabled: true,
         compiled: sourceSymbolTables.clashRenames,
+        renamedBefore: withRenamedOfDialects(new Map(), resolvedLibraries),
       },
     );
     this.errors.push(...namespaceErrors);

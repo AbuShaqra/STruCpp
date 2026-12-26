@@ -43,7 +43,7 @@
     "format:check": "prettier --check src/",
     "typecheck": "tsc --noEmit",
     "check:purity": "node scripts/check-purity.mjs",
-    "clean": "rm -rf dist/ libs/*.stlib libs/iec-types.json",
+    "clean": "rm -rf dist/ libs/*.stlib libs/dialects/ libs/iec-types.json",
     "prepack": "npm run build && npm run build:parser-bundle",
     "prepublishOnly": "npm run build",
     "prepare": "husky"

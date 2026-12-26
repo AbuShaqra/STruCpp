@@ -6,6 +6,7 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile } from "../../src/index.js";
 import { parse } from "../../src/frontend/parser.js";
 import type { DialectProfile } from "../../src/dialect.js";
@@ -61,7 +62,10 @@ describe("nested accesses and calls compile in even time", () => {
   ];
   for (const [name, body] of forms) {
     it(name, { timeout: LIMIT_MS }, () => {
-      for (const options of [{}, { dialect: TWINCAT }]) {
+      for (const options of [
+        {},
+        { dialectIO: nodeDialectIO, dialect: TWINCAT },
+      ]) {
         const result = compile(program(body), options);
         expect(result.errors).toEqual([]);
       }

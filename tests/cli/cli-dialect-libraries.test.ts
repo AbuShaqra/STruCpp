@@ -126,7 +126,7 @@ describe("compile() under a profile with libraries", () => {
     expect(errorsOf(compile(USE, { dialect: PROFILE, libraries }))).toEqual([]);
     expect(errorsOf(compile(USE, { dialect: PROFILE }))).toEqual([
       `dialect 'vendor-x' loads the library '${LIBRARY}', which this compile was not given: ` +
-        "add what loadDialectLibraries() of strucpp/node returns to its libraries",
+        "pass nodeDialectIO of strucpp/node as its dialectIO, or add what loadDialectLibraries() returns to its libraries",
     ]);
   });
 

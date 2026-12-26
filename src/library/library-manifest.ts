@@ -718,6 +718,12 @@ export interface LibraryManifest {
   isBuiltin: boolean;
   /** Its FUNCTIONs named like standard ones overload them: a call that fits the standard function keeps it. */
   overloadsStandard?: true;
+  /**
+   * The vendors' libraries that this bundled one, loaded by a dialect, takes
+   * the place of (`Tc2_Standard`): their namespaces find its declarations,
+   * which replace the other bundled ones and the standard functions.
+   */
+  standsFor?: string[];
   /** Original ST source files (for ST libraries) */
   sourceFiles?: string[];
   /** The declared spelling of each name above that its source does not write

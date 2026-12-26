@@ -32,7 +32,7 @@
  */
 
 import { execSync } from "child_process";
-import { readFileSync, readdirSync, existsSync, statSync } from "fs";
+import { mkdirSync, readFileSync, readdirSync, existsSync, statSync } from "fs";
 import { resolve, dirname, relative, sep, posix } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { buildIecTypesJson } from "./build-iec-types-json.mjs";
@@ -56,6 +56,7 @@ let loadLibraryConfig;
 let applyLibraryConfigDocumentation;
 let importCodesysLibraryFromBytes;
 let StdFunctionRegistry;
+let nodeDialectIO;
 
 /**
  * Refresh `dist/` from `src/` and import the freshly compiled modules.
@@ -129,6 +130,9 @@ async function refreshAndLoadCompiler() {
   const codesysImport = await import(
     pathToFileURL(resolve(projectRoot, "dist/library/codesys-import/index.js")).href
   );
+  const dialectIO = await import(
+    pathToFileURL(resolve(projectRoot, "dist/node/dialect-io.js")).href
+  );
   const stdFnRegistry = await import(
     pathToFileURL(resolve(projectRoot, "dist/semantic/std-function-registry.js")).href
   );
@@ -138,6 +142,7 @@ async function refreshAndLoadCompiler() {
   applyLibraryConfigDocumentation = pureConfig.applyLibraryConfigDocumentation;
   importCodesysLibraryFromBytes = codesysImport.importCodesysLibraryFromBytes;
   StdFunctionRegistry = stdFnRegistry.StdFunctionRegistry;
+  nodeDialectIO = dialectIO.nodeDialectIO;
 }
 
 /**
@@ -147,7 +152,7 @@ async function refreshAndLoadCompiler() {
  * (.library file) build paths — the only thing that differs upstream is
  * how the `sources` array gets produced.
  */
-function compileAndWrite({ sources, config, stlibPath, dependencies, sourcesDir }) {
+function compileAndWrite({ sources, config, stlibPath, dependencies, sourcesDir, dialect }) {
   const result = compileStlib(sources, {
     name: config.name,
     version: config.version,
@@ -156,6 +161,14 @@ function compileAndWrite({ sources, config, stlibPath, dependencies, sourcesDir 
     noSource: false,
     builtin: config.isBuiltin === true,
     overloadsStandard: config.overloadsStandard === true,
+    ...(config.standsFor ? { standsFor: config.standsFor } : {}),
+    ...(dialect
+      ? {
+          dialect,
+          dialectFiles: [resolve(projectRoot, "dialects", `${dialect}.json`)],
+          dialectIO: nodeDialectIO,
+        }
+      : {}),
     dependencies,
     globalConstants: config.globalConstants,
     ...(config.pragmaDefines ? { pragmaDefines: config.pragmaDefines } : {}),
@@ -237,7 +250,7 @@ function collectStFilesRecursive(dir) {
  * When omitted, every .st under the lib directory is picked up in
  * sorted order.
  */
-function rebuildLibraryFromDisk({ libDirName, stlibPath, orderedSources, dependencies }) {
+function rebuildLibraryFromDisk({ libDirName, stlibPath, orderedSources, dependencies, dialect }) {
   const sourcesDir = resolve(sourcesRoot, libDirName);
   if (!existsSync(sourcesDir)) {
     throw new Error(`Source directory not found: ${sourcesDir}`);
@@ -275,7 +288,7 @@ function rebuildLibraryFromDisk({ libDirName, stlibPath, orderedSources, depende
     return entry;
   });
 
-  return compileAndWrite({ sources, config, stlibPath, dependencies, sourcesDir });
+  return compileAndWrite({ sources, config, stlibPath, dependencies, sourcesDir, dialect });
 }
 
 /**
@@ -562,6 +575,19 @@ export async function setup() {
         "sm3_mc_blocks.st",      // CODESYS-compatible MC_* over the engine
       ],
       dependencies: [iecArchive],
+    });
+  }
+
+  // 3c. The standard library of each dialect that has its own, compiled with
+  //     that dialect's profile into a folder of its own: only the profile
+  //     that names it loads it.
+  mkdirSync(resolve(libsDir, "dialects"), { recursive: true });
+  for (const [dialect, name] of [["twincat3", "twincat3-standard"]]) {
+    console.log(`[rebuild-libs] Rebuilding dialects/${name}.stlib...`);
+    rebuildLibraryFromDisk({
+      libDirName: `dialects/${name}`,
+      stlibPath: resolve(libsDir, "dialects", `${name}.stlib`),
+      dialect,
     });
   }
 

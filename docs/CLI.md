@@ -485,7 +485,7 @@ All `.stlib` files found in these directories are loaded. Library global constan
 A FUNCTION, FUNCTION_BLOCK, TYPE, INTERFACE or global declared by a library you load (one built with
 `--compile-lib`, such as a pack of mock motion blocks) replaces the bundled library's declaration of the same
 name (a bundled library is one whose archive is marked `isBuiltin`: iec-standard-fb, plcopen-softmotion,
-additional-function-blocks; not oscat-basic). Each replacement is a warning naming both libraries:
+additional-function-blocks, twincat3-standard; not oscat-basic). Each replacement is a warning naming both libraries:
 
 ```
 warning: 'MC_Power' from library 'motion_mocks' replaces the one in the bundled library 'plcopen-softmotion'

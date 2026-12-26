@@ -124,5 +124,6 @@
     "any_to_conversions",
     "empty_arrays"
   ],
+  "libraries": ["twincat3-standard"],
   "semantics": {}
 }

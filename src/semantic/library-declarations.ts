@@ -14,7 +14,9 @@ import { orderedInputs } from "../library/block-parameter-order.js";
 
 /** The words on a library's use of one that is not loaded. */
 export function needsUnloaded(name: string, library: string): string {
-  return `needs '${name}' of library '${library}', which is not loaded: `;
+  // The C++ name of a FUNCTION named like a standard one
+  const declared = name.replace(/__L$/i, "");
+  return `needs '${declared}' of library '${library}', which is not loaded: `;
 }
 
 /** One VAR block per variable, so a call's inputs keep their order. */

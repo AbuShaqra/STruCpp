@@ -12,16 +12,17 @@ import * as os from "os";
 import { compile, type CompileOptions } from "../../src/index.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
-import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
+import { TWINCAT_WITHOUT_LIBRARIES } from "../support/twincat-profile.js";
 
 const describeIfGpp = hasGpp ? describe : describe.skip;
 
 const SETS: Record<string, Partial<CompileOptions>> = {
   default: {},
   iec3: { dialect: "iec-3" },
-  // Without the refusal of positional block arguments, which has a test of its own
+  // Without the refusal of positional block arguments and TwinCAT's own string
+  // functions, which have tests of their own
   twincat: {
-    ...TWINCAT_PROFILE,
+    ...TWINCAT_WITHOUT_LIBRARIES,
     features: ["-no_positional_block_arguments"],
   },
 };

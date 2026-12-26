@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * The libraries a dialect loads (`libraries` of its profile): the check that a
- * compile was given them. `strucpp/node` reads them (`loadDialectLibraries`).
+ * The libraries a dialect loads (`libraries` of its profile), added to those
+ * a compile was given. `strucpp/node` reads them (`loadDialectLibraries`), for
+ * a compile through its `dialectIO`.
  */
 
-import type { ResolvedDialect } from "../dialect.js";
-import type { CompileOptions } from "../types.js";
+import type { DialectIO, ResolvedDialect } from "../dialect.js";
+import type { StlibArchive } from "./library-manifest.js";
 
 /** How a message names `dialect`. */
 export function dialectText(dialect: Pick<ResolvedDialect, "id">): string {
@@ -24,20 +25,34 @@ export function librariesNotIn(
   return dialect.libraries.filter((name) => !has.has(name.toUpperCase()));
 }
 
-/** The error for the libraries `dialect` loads that a compile was not given and is not building. */
+/**
+ * The libraries `dialect` loads that are neither `given` nor being built
+ * (`building`), read through `io`; `error` when it cannot give them.
+ */
 export function missingDialectLibraries(
-  dialect: ResolvedDialect,
-  options: Pick<CompileOptions, "libraries" | "libraryName" | "libraryGroup">,
-): string | undefined {
+  dialect: Pick<ResolvedDialect, "id" | "libraries">,
+  given: readonly StlibArchive[],
+  building: readonly string[],
+  io: DialectIO | undefined,
+): { archives: StlibArchive[]; error?: string } {
   const missing = librariesNotIn(dialect, [
-    ...(options.libraries ?? []).map((a) => a.manifest.name),
-    ...(options.libraryGroup?.libraries ?? []).map((l) => l.name),
-    ...(options.libraryName !== undefined ? [options.libraryName] : []),
+    ...given.map((a) => a.manifest.name),
+    ...building,
   ]);
-  if (missing.length === 0) return undefined;
+  if (missing.length === 0) return { archives: [] };
+  if (io?.libraries !== undefined) {
+    try {
+      return { archives: io.libraries({ ...dialect, libraries: missing }) };
+    } catch (e) {
+      if (!(e instanceof Error)) throw e;
+      return { archives: [], error: e.message };
+    }
+  }
   const names = missing.map((name) => `'${name}'`).join(", ");
-  return (
-    `${dialectText(dialect)} loads ${missing.length > 1 ? "the libraries" : "the library"} ${names}, ` +
-    `which this compile was not given: add what loadDialectLibraries() of strucpp/node returns to its libraries`
-  );
+  return {
+    archives: [],
+    error:
+      `${dialectText(dialect)} loads ${missing.length > 1 ? "the libraries" : "the library"} ${names}, ` +
+      `which this compile was not given: pass nodeDialectIO of strucpp/node as its dialectIO, or add what loadDialectLibraries() returns to its libraries`,
+  };
 }

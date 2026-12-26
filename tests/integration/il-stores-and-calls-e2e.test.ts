@@ -45,6 +45,7 @@ const libraries = discoverStlibs(LIBS_DIR).filter(
 );
 
 const VENDOR_SETS: SetName[] = ["default", "TwinCAT"];
+const WITHOUT_LIBRARY: SetName[] = ["default", "iec-3"];
 
 const DECLARATIONS = `FUNCTION Nx : INT VAR_IN_OUT n : INT; END_VAR n := n + 1; Nx := 7; END_FUNCTION
 FUNCTION No : INT VAR_OUTPUT n : INT; END_VAR n := 1; No := 7; END_FUNCTION
@@ -125,6 +126,8 @@ STORE_CASES.push(
     vars: "i : INT; s : ARRAY[0..3] OF RS; r : INT; n : INT;",
     body: "LD TRUE\nS s[Nx(n := i) - 6]\nLD s[1].Q1\nSEL 5, 6\nST r\nLD i\nST n",
     want: { r: 6, n: 1 },
+    // The RS of twincat3-standard calls the input SET
+    sets: WITHOUT_LIBRARY,
   },
   {
     name: "store by CLK, its index a PROPERTY",
@@ -274,7 +277,8 @@ LITERAL_CASES.push(
     "s",
     "INT",
     [6, 3],
-    { body: "ST w\nLEN\nST q" },
+    // The LEN of twincat3-standard takes a STRING only
+    { body: "ST w\nLEN\nST q", sets: WITHOUT_LIBRARY },
   ),
   ...joined("two literals", "", "'a'", "'abcdef'", "STRING", ["a", "abcdef"]),
   ...joined(

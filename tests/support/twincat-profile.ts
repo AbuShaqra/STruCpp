@@ -12,3 +12,16 @@ export const TWINCAT_PROFILE = {
   ],
   dialectIO: nodeDialectIO,
 } satisfies Partial<CompileOptions>;
+
+/** The same profile without its libraries: the names mean the bundled IEC blocks, as before it loaded any. */
+export const TWINCAT_WITHOUT_LIBRARIES = {
+  ...TWINCAT_PROFILE,
+  dialectIO: {
+    ...nodeDialectIO,
+    readFile: (path: string): string =>
+      JSON.stringify({
+        ...(JSON.parse(nodeDialectIO.readFile(path)) as object),
+        libraries: [],
+      }),
+  },
+} satisfies Partial<CompileOptions>;

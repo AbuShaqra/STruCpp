@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile, type CompileOptions } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
@@ -26,7 +27,7 @@ const TWINCAT = JSON.parse(
 const SETS: Array<[string, Partial<CompileOptions>]> = [
   ["default", {}],
   ["iec-3", { dialect: "iec-3" }],
-  ["TwinCAT", { dialect: TWINCAT }],
+  ["TwinCAT", { dialectIO: nodeDialectIO, dialect: TWINCAT }],
 ];
 
 const library = (source: string): StlibArchive => {

@@ -8,6 +8,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile, compileLibraries, compileStlib } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
@@ -25,6 +26,7 @@ const SETS = {
   default: {},
   namespaces: { features: ["+library_namespaces"] },
   twincat: {
+    dialectIO: nodeDialectIO,
     dialect: JSON.parse(
       fs.readFileSync(
         new URL("../../dialects/twincat3.json", import.meta.url),

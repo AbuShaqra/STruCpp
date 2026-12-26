@@ -17,6 +17,7 @@
  * program's own sources, are not overrides: those keep their own rules.
  * The std-functions library (no chunks) is not overridden either.
  */
+import { declaredBeside } from "./clash-renames.js";
 import {
   STD_FUNCTIONS_LIBRARY,
   type LibraryChunk,
@@ -454,12 +455,19 @@ export function declaredChunkName(
   return decl === undefined ? undefined : declaredSpelling(archive, decl);
 }
 
-/** True for a bundled library whose declarations a user library can replace. */
-function isOverridable(archive: StlibArchive): boolean {
-  return (
-    archive.manifest.isBuiltin &&
-    archive.manifest.name !== STD_FUNCTIONS_LIBRARY
-  );
+/** The upper-cased names `manifest` declares. */
+export function declaredNames(manifest: LibraryManifest): Set<string> {
+  return new Set(declarationsOf(manifest).map((d) => d.name.toUpperCase()));
+}
+
+/** Which archives' declarations replace those of which others. */
+interface ReplacementRule {
+  replaces: (archive: StlibArchive) => boolean;
+  replaced: (archive: StlibArchive) => boolean;
+  /** One that others depend on and the replacing one does not fit stays, listed in `blocked` only. */
+  keepMismatched?: boolean;
+  /** With it, a FUNCTION that others depend on, or a block they name past the other's, stays though the other fits. */
+  keepNamed?: boolean;
 }
 
 /**
@@ -470,6 +478,56 @@ function isOverridable(archive: StlibArchive): boolean {
 export function withLibraryOverrides(
   archives: readonly StlibArchive[],
 ): LibraryOverrides {
+  const result = replaceDeclarations(archives, {
+    replaces: (a) => !a.manifest.isBuiltin,
+    // A bundled library whose declarations a user library can replace
+    replaced: (a) =>
+      a.manifest.isBuiltin && a.manifest.name !== STD_FUNCTIONS_LIBRARY,
+  });
+  // A dialect's declaration kept under a name of its own is replaced all the same
+  const kept: LibraryOverride[] = [];
+  const ofDialect = archives.some((a) => a.manifest.standsFor !== undefined);
+  for (const { manifest } of archives) {
+    if (!manifest.isBuiltin) continue;
+    // Beside a dialect's, the bundled one was replaced by that already
+    if (ofDialect && manifest.standsFor === undefined) continue;
+    for (const name of declaredNames(manifest)) {
+      const declared = declaredBeside(name, manifest.name);
+      if (declared === name) continue;
+      for (const user of archives) {
+        if (user.manifest.isBuiltin) continue;
+        const decl = declarationsOf(user.manifest).find(
+          (d) => d.name.toUpperCase() === declared,
+        );
+        if (decl === undefined) continue;
+        kept.push({
+          name: declaredSpelling(user, decl),
+          library: user.manifest.name,
+          bundled: manifest.name,
+        });
+        break;
+      }
+    }
+  }
+  // The vendor's own library in place of the bundled one that stands for it
+  const stoodFor = new Set(
+    archives.flatMap((a) =>
+      (a.manifest.standsFor ?? []).map((n) => n.toUpperCase()),
+    ),
+  );
+  return {
+    ...result,
+    overrides: [...result.overrides, ...kept].filter(
+      (o) => !stoodFor.has(o.library.toUpperCase()),
+    ),
+  };
+}
+
+/** The archives with the declarations that `rule` replaces dropped. */
+export function replaceDeclarations(
+  archives: readonly StlibArchive[],
+  rule: ReplacementRule,
+): LibraryOverrides {
   const none: LibraryOverrides = {
     archives: [...archives],
     overrides: [],
@@ -478,7 +536,7 @@ export function withLibraryOverrides(
   // The first user library's declaration of each name, as it resolves.
   const userDecls = new Map<string, { archive: StlibArchive; decl: Decl }>();
   for (const archive of archives) {
-    if (archive.manifest.isBuiltin) continue;
+    if (!rule.replaces(archive)) continue;
     for (const decl of declarationsOf(archive.manifest)) {
       const upper = decl.name.toUpperCase();
       if (!userDecls.has(upper)) userDecls.set(upper, { archive, decl });
@@ -501,8 +559,23 @@ export function withLibraryOverrides(
     override: LibraryOverride;
   }> = [];
 
+  // The upper-cased block names that a block of any library extends.
+  const extendedNames = new Set<string>();
+  /** `<library>:<chunk>` that a chunk depends on. */
+  const usedChunks = new Set<string>();
   for (const archive of archives) {
-    if (!isOverridable(archive)) continue;
+    for (const fb of archive.manifest.functionBlocks) {
+      if (fb.extends !== undefined) {
+        extendedNames.add(fb.extends.toUpperCase());
+      }
+    }
+    for (const chunk of archive.chunks ?? []) {
+      for (const d of chunk.deps) usedChunks.add(`${d.library}:${d.name}`);
+    }
+  }
+
+  for (const archive of archives) {
+    if (!rule.replaced(archive)) continue;
     const libName = archive.manifest.name;
     for (const decl of declarationsOf(archive.manifest)) {
       const user = userDecls.get(decl.name.toUpperCase());
@@ -512,28 +585,37 @@ export function withLibraryOverrides(
         library: user.archive.manifest.name,
         bundled: libName,
       };
+      const chunk = chunkOf(archive, decl);
+      if (rule.keepMismatched === true && chunk !== undefined) {
+        const key = `${libName}:${chunk.name}`;
+        const reason =
+          rule.keepNamed === true &&
+          (decl.kind === "function" ||
+            (decl.cppName !== undefined &&
+              declaredBeside(decl.cppName, libName) !== decl.cppName))
+            ? "its own code names it"
+            : overrideMismatch(
+                decl,
+                user.decl,
+                extendedNames.has(decl.name.toUpperCase()),
+              );
+        if (reason !== undefined && usedChunks.has(key)) {
+          blocked.set(key, { ...override, reason });
+          continue;
+        }
+      }
       overrides.push(override);
       let names = dropped.get(libName);
       if (names === undefined) dropped.set(libName, (names = new Set()));
       names.add(decl.name.toUpperCase());
-      const chunk = chunkOf(archive, decl);
       if (chunk === undefined) continue;
       const key = `${libName}:${chunk.name}`;
       droppedChunks.add(key);
       pending.push({ key, replaced: decl, user, override });
     }
   }
-  if (overrides.length === 0) return none;
+  if (overrides.length === 0) return { ...none, blocked };
 
-  // The upper-cased block names that a block of any library extends.
-  const extendedNames = new Set<string>();
-  for (const archive of archives) {
-    for (const fb of archive.manifest.functionBlocks) {
-      if (fb.extends !== undefined) {
-        extendedNames.add(fb.extends.toUpperCase());
-      }
-    }
-  }
   const dependedOn = new Set<string>();
   for (const archive of archives) {
     for (const chunk of archive.chunks ?? []) {

@@ -9,6 +9,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compile, compileLibraries, compileStlib } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
@@ -37,7 +38,7 @@ const SETS = {
   default: {},
   iec3: { dialect: "iec-3" },
   namespaces: { features: ["+library_namespaces"] },
-  twincat: { dialect: TWINCAT },
+  twincat: { dialectIO: nodeDialectIO, dialect: TWINCAT },
 } satisfies Record<string, DialectOptions>;
 type SetName = keyof typeof SETS;
 

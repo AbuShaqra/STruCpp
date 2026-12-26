@@ -1,0 +1,108 @@
+{
+  "name": "twincat3-standard",
+  "displayName": "TwinCAT 3 Standard",
+  "version": "1.0.0",
+  "namespace": "strucpp",
+  "description": "The standard blocks and string functions under TwinCAT 3's names, parameters and rules",
+  "isBuiltin": true,
+  "standsFor": [
+    "Tc2_Standard"
+  ],
+  "blocks": {
+    "R_TRIG": {
+      "documentation": "One pulse at Q when CLK rises."
+    },
+    "F_TRIG": {
+      "documentation": "One pulse at Q when CLK falls; the first call sees no edge."
+    },
+    "SR": {
+      "documentation": "Bistable: SET1 wins over RESET."
+    },
+    "RS": {
+      "documentation": "Bistable: RESET1 wins over SET."
+    },
+    "CTU": {
+      "documentation": "Counts up at each rising edge of CU, past PV up to 65535; Q while CV is PV or more."
+    },
+    "CTD": {
+      "documentation": "Counts down from PV at each rising edge of CD; Q at 0."
+    },
+    "CTUD": {
+      "documentation": "Counts up at CU and down at CD, from 0 to 65535."
+    },
+    "TON": {
+      "documentation": "On-delay: Q turns on after IN was on for PT."
+    },
+    "TOF": {
+      "documentation": "Off-delay: Q turns off after IN was off for PT."
+    },
+    "TP": {
+      "documentation": "Pulse: Q is on for PT after IN rises."
+    },
+    "LTON": {
+      "documentation": "TON with LTIME values."
+    },
+    "LTOF": {
+      "documentation": "TOF with LTIME values."
+    },
+    "LTP": {
+      "documentation": "TP with LTIME values."
+    }
+  },
+  "functions": {
+    "LEN": {
+      "documentation": "The number of characters."
+    },
+    "LEFT": {
+      "documentation": "The first SIZE characters."
+    },
+    "RIGHT": {
+      "documentation": "The last SIZE characters."
+    },
+    "MID": {
+      "documentation": "LEN characters from position POS."
+    },
+    "CONCAT": {
+      "documentation": "STR1 followed by STR2, cut at 255 characters."
+    },
+    "INSERT": {
+      "documentation": "STR1 with STR2 after its first POS characters."
+    },
+    "DELETE": {
+      "documentation": "STR without LEN characters from position POS."
+    },
+    "REPLACE": {
+      "documentation": "STR1 with STR2 in place of L characters from position P."
+    },
+    "FIND": {
+      "documentation": "The position of the first STR2 in STR1; 0 without one."
+    },
+    "WLEN": {
+      "documentation": "The number of characters, for a WSTRING."
+    },
+    "WLEFT": {
+      "documentation": "The first SIZE characters, for a WSTRING."
+    },
+    "WRIGHT": {
+      "documentation": "The last SIZE characters, for a WSTRING."
+    },
+    "WMID": {
+      "documentation": "LEN characters from position POS, for a WSTRING."
+    },
+    "WCONCAT": {
+      "documentation": "STR1 followed by STR2, cut at 255 characters, for a WSTRING."
+    },
+    "WINSERT": {
+      "documentation": "STR1 with STR2 after its first POS characters, for a WSTRING."
+    },
+    "WDELETE": {
+      "documentation": "STR without LEN characters from position POS, for a WSTRING."
+    },
+    "WREPLACE": {
+      "documentation": "STR1 with STR2 in place of L characters from position P, for a WSTRING."
+    },
+    "WFIND": {
+      "documentation": "The position of the first STR2 in STR1; 0 without one, for a WSTRING."
+    }
+  }
+}

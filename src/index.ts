@@ -25,6 +25,11 @@ import {
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
 import { missingDialectLibraries } from "./library/dialect-libraries.js";
+import {
+  dialectRenames,
+  withDialectLibraries,
+  withRenamedOfDialects,
+} from "./library/dialect-precedence.js";
 import { chooseGlobalsByMember } from "./semantic/ambiguous-global-members.js";
 import {
   ambiguousBareNameWarnings,
@@ -1421,7 +1426,7 @@ function renameNeededClashes(
       }
     }
     if (more.size === 0) return [];
-    const renamed = renameClashingDeclarations(archives, more, keepNames);
+    const renamed = renameClashingDeclarations(archives, more, () => keepNames);
     archives.splice(0, archives.length, ...renamed.archives);
     for (const [lib, names] of more) {
       for (const n of names) addClashRename(renames, lib, n);
@@ -2698,14 +2703,6 @@ function runPipeline(
   const errors: CompileError[] = [];
   /** The libraries as given, under the C++ names the others name them by. */
   let namedLibraries: readonly StlibArchive[] = [];
-  if (mergedOptions.libraries !== undefined) {
-    const named = withRecordedCppNames(
-      dedupeStlibArchives(mergedOptions.libraries),
-    );
-    mergedOptions.libraries = named.archives;
-    namedLibraries = named.archives;
-    errors.push(...named.errors.map(libraryError));
-  }
   const warnings: CompileError[] = [];
   let ast: CompilationUnit | undefined;
   let libraryBlockNamed: LibraryBlockLookup = () => undefined;
@@ -2764,10 +2761,32 @@ function runPipeline(
       code: "dialect",
     });
   }
-  const missingLibraries = missingDialectLibraries(dialect, mergedOptions);
-  if (missingLibraries !== undefined) {
+  const missing = missingDialectLibraries(
+    dialect,
+    mergedOptions.libraries ?? [],
+    [
+      ...(mergedOptions.libraryGroup?.libraries ?? []).map((l) => l.name),
+      ...(mergedOptions.libraryName !== undefined
+        ? [mergedOptions.libraryName]
+        : []),
+    ],
+    mergedOptions.dialectIO,
+  );
+  if (mergedOptions.libraries !== undefined || missing.archives.length > 0) {
+    const named = withRecordedCppNames(
+      dedupeStlibArchives([
+        ...(mergedOptions.libraries ?? []),
+        ...missing.archives,
+      ]),
+    );
+    const settled = withDialectLibraries(named.archives, dialect.libraries);
+    mergedOptions.libraries = settled.archives;
+    namedLibraries = named.archives;
+    errors.push(...[...named.errors, ...settled.errors].map(libraryError));
+  }
+  if (missing.error !== undefined) {
     errors.push({
-      message: missingLibraries,
+      message: missing.error,
       line: 0,
       column: 0,
       severity: "error",
@@ -3796,7 +3815,9 @@ function runPipeline(
     }
     // A library's archive records the names other archives declare: only
     // their C++ names change
-    const recordCppNames = mergedOptions.cppNamesAsDeclared === true;
+    // A bundled one would be dropped for the other library's under its own name
+    const recordCppNames = (archive: StlibArchive): boolean =>
+      mergedOptions.cppNamesAsDeclared === true && !archive.manifest.isBuiltin;
     // First: a qualified library name is its bare name for every pass after.
     namespaceLibraries = [...(mergedOptions.libraries ?? [])];
     const renamesHidden =
@@ -3822,7 +3843,10 @@ function runPipeline(
       {
         clashRenames,
         testVariables,
-        renamedBefore: internalRenames,
+        renamedBefore: withRenamedOfDialects(
+          internalRenames,
+          mergedOptions.libraries ?? [],
+        ),
         ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
         bundledForms: bundledForms(dialect.features),
@@ -3871,6 +3895,10 @@ function runPipeline(
           {
             clashRenames,
             testVariables,
+            renamedBefore: withRenamedOfDialects(
+              new Map(),
+              mergedOptions.libraries ?? [],
+            ),
             ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
             enabled: true,
             featureMessage: () => "",
@@ -4835,6 +4863,9 @@ function runPipeline(
   }
 
   // Spelled as the caller's archives declare them
+  const besideDialect = dialectRenames(mergedOptions.libraries ?? []);
+  respellClashRenames(errors, besideDialect, namedLibraries);
+  respellClashRenames(warnings, besideDialect, namedLibraries);
   respellClashRenames(errors, clashRenames, namedLibraries);
   respellClashRenames(warnings, clashRenames, namedLibraries);
   if (ast !== undefined) {
