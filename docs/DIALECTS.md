@@ -430,8 +430,8 @@ a letter, a digit or `_` as `_`, prefixed with `_` when it would start with a di
 
 A name that is a variable of the POU, a member, method, property or action a function block has or
 inherits (from a library base too), a global, a global variable list, a POU or a type of the sources, or a
-name any library declares other than as a FUNCTION (`LN.NEG` with a library of namespace `LN` names its
-`NEG`; the standard function `LN` has no members), is never taken as a namespace (`s.f` of a STRUCT variable `s` stays a member
+name any library declares other than as a FUNCTION or a global of an elementary type (`LN.NEG` with a
+library of namespace `LN` names its `NEG`; the standard function `LN` and an INT have no members), is never taken as a namespace (`s.f` of a STRUCT variable `s` stays a member
 access), with the feature on or off. Refused (each an error):
 
 | Written                                     | Message                                                                                  |

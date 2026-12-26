@@ -1147,16 +1147,11 @@ function computeChunkDeps(
       library === undefined ? undefined : depKind(library, n, "type"),
     );
   }
-  for (const n of referenced.names) {
-    const library = ownership.names.get(n);
-    add(
-      library,
-      n,
-      library === undefined ? undefined : depKind(library, n, "call"),
-    );
-  }
-  for (const n of referenced.variables) {
-    const known = ownership.variables.get(n);
+  const addNamed = (
+    n: string,
+    known: string | undefined,
+    use: "call" | "value",
+  ): void => {
     const global =
       known === undefined ? ownership.cppGlobals.get(n) : undefined;
     const library = known ?? global?.library;
@@ -1164,10 +1159,16 @@ function computeChunkDeps(
     add(
       library,
       name,
-      library === undefined ? undefined : depKind(library, name, "value"),
+      library === undefined ? undefined : depKind(library, name, use),
       global !== undefined &&
         n !== clashRenamedName(global.name, global.library),
     );
+  };
+  for (const n of referenced.names) {
+    addNamed(n, ownership.names.get(n), "call");
+  }
+  for (const n of referenced.variables) {
+    addNamed(n, ownership.variables.get(n), "value");
   }
   for (const n of referenced.addresses) {
     const library = ownership.variables.get(n) ?? ownership.names.get(n);
