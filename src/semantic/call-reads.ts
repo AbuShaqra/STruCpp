@@ -1548,12 +1548,10 @@ export class CallReadTracer {
     c: FunctionCallExpression,
     ctx: Context,
     unit: Unit,
-    destNames: readonly string[] = ["DEST"],
   ): void {
     const dest =
-      c.arguments.find(
-        (a) => a.name !== undefined && destNames.includes(a.name.toUpperCase()),
-      ) ?? c.arguments.find((a) => a.name === undefined);
+      c.arguments.find((a) => a.name?.toUpperCase() === "DESTADDR") ??
+      c.arguments.find((a) => a.name === undefined);
     if (dest === undefined) return;
     walkAST(dest.value, (node) => {
       if (node.kind === "FunctionCallExpression") {
@@ -2259,10 +2257,9 @@ export class CallReadTracer {
       }
       if (f !== undefined) this.runFunction(unit, f);
       // MEMCPY, MEMSET and MEMMOVE store into what their destination address points to
-      else if (name === "MEMCPY")
-        this.memcpyStore(c, ctx, unit, ["DEST", "DESTADDR"]);
-      else if (name === "MEMSET") this.memcpyStore(c, ctx, unit, ["DESTADDR"]);
-      else if (name === "MEMMOVE") this.memcpyStore(c, ctx, unit, ["DESTADDR"]);
+      else if (name === "MEMCPY" || name === "MEMSET" || name === "MEMMOVE") {
+        this.memcpyStore(c, ctx, unit);
+      }
       return;
     }
     const head = parts[0]!;
