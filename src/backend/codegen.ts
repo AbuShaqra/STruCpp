@@ -6323,7 +6323,7 @@ export class CodeGenerator {
   /**
    * Interface methods and property accessors an FB provides only through a
    * base FB that does not implement that interface: C++ needs an override in
-   * this class, which calls the base's.
+   * this class, which calls the base's; pure where the base's is ABSTRACT.
    */
   private emitInheritedInterfaceOverrides(
     fb: CompilationUnit["functionBlocks"][number],
@@ -6404,16 +6404,20 @@ export class CodeGenerator {
             (x) => x.name.toUpperCase() === key && x.fromAction !== true,
           );
           if (!base) continue;
-          if (!base.isAbstract) {
-            done.add(key);
-            lines.push(
-              this.forwardingMethod(
-                m,
-                owner,
-                `${a.cppName}::${this.methodCppName(a.name, base.name)}`,
-              ),
-            );
-          }
+          done.add(key);
+          const target = this.methodCppName(a.name, base.name);
+          lines.push(
+            this.forwardingMethod(
+              m,
+              owner,
+              // Under another C++ name a derived block overrides that one
+              target !== this.methodCppName(owner, m.name)
+                ? `static_cast<strucpp::${a.cppName}*>(this)->${target}`
+                : base.isAbstract
+                  ? undefined
+                  : `${a.cppName}::${target}`,
+            ),
+          );
           break;
         }
       }
@@ -6424,13 +6428,19 @@ export class CodeGenerator {
         // GET and SET may come from two levels
         const source = (
           has: "getter" | "setter",
-        ): { cppName: string; name: string } | undefined => {
+        ): { cppName: string; name: string; pure: boolean } | undefined => {
           const declares = (x: PropertyDeclaration): boolean =>
             `.${x.name.toUpperCase()}` === key && x[has] !== undefined;
           if (fb.properties.some(declares)) return undefined;
           for (const a of ancestors) {
             const base = a.properties.find(declares);
-            if (base) return { cppName: a.cppName, name: base.name };
+            if (base) {
+              return {
+                cppName: a.cppName,
+                name: base.name,
+                pure: base.isAbstract === true,
+              };
+            }
           }
           return undefined;
         };
@@ -6439,14 +6449,14 @@ export class CodeGenerator {
         if (getter && !done.has(`GET${key}`)) {
           done.add(`GET${key}`);
           lines.push(
-            `    ${type} get_${getter.name}(${this.ownTypeParam("P", getter.name, type, true)}) const override { return ${getter.cppName}::get_${getter.name}(); }`,
+            `    ${type} get_${getter.name}(${this.ownTypeParam("P", getter.name, type, true)}) const override${getter.pure ? " = 0;" : ` { return ${getter.cppName}::get_${getter.name}(); }`}`,
           );
         }
         const setter = p.setter && source("setter");
         if (setter && !done.has(`SET${key}`)) {
           done.add(`SET${key}`);
           lines.push(
-            `    void set_${setter.name}(${type} ${setter.name}) override { ${setter.cppName}::set_${setter.name}(${setter.name}); }`,
+            `    void set_${setter.name}(${type} ${setter.name}) override${setter.pure ? " = 0;" : ` { ${setter.cppName}::set_${setter.name}(${setter.name}); }`}`,
           );
         }
       }
@@ -6457,11 +6467,11 @@ export class CodeGenerator {
     for (const line of lines) this.emitHeader(line);
   }
 
-  /** An inline override of interface `owner`'s `method` that calls `target`. */
+  /** An inline override of interface `owner`'s `method` that calls `target`; pure without one. */
   private forwardingMethod(
     method: MethodDeclaration,
     owner: string,
-    target: string,
+    target: string | undefined,
   ): string {
     const returnType = method.returnType
       ? this.mapTypeRefToCpp(method.returnType)
@@ -6485,7 +6495,10 @@ export class CodeGenerator {
         ),
       );
     const name = this.methodCppName(owner, method.name);
-    return `    ${returnType} ${name}(${this.generateMethodParamList(method, owner, true)}) override { return ${target}(${args.join(", ")}); }`;
+    const head = `    ${returnType} ${name}(${this.generateMethodParamList(method, owner, true)}) override`;
+    return target === undefined
+      ? `${head} = 0;`
+      : `${head} { return ${target}(${args.join(", ")}); }`;
   }
 
   /**

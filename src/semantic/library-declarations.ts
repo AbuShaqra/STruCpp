@@ -12,6 +12,11 @@ import type { LibraryDeclarations } from "../frontend/lower-inline-types.js";
 import type { Scope, VariableSymbol } from "./symbol-table.js";
 import { orderedInputs } from "../library/block-parameter-order.js";
 
+/** The words on a library's use of one that is not loaded. */
+export function needsUnloaded(name: string, library: string): string {
+  return `needs '${name}' of library '${library}', which is not loaded: `;
+}
+
 /** One VAR block per variable, so a call's inputs keep their order. */
 function blocksOf(
   variables: readonly VariableSymbol[],

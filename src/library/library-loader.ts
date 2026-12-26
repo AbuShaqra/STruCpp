@@ -53,6 +53,7 @@ import { libraryMethodDeclarations } from "./library-methods.js";
 export {
   dedupeStlibArchives,
   libraryBaseLibraries,
+  unloadedBaseLibraries,
   LibraryBlockResolver,
   type LibraryBlockRef,
 } from "./library-base.js";

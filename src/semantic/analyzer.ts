@@ -93,7 +93,11 @@ import {
   displayInlineTypes,
   settleTestInlineMembers,
 } from "../frontend/lower-inline-types.js";
-import { libraryDeclarationsIn } from "./library-declarations.js";
+import { declaredBeside } from "../library/clash-renames.js";
+import {
+  libraryDeclarationsIn,
+  needsUnloaded,
+} from "./library-declarations.js";
 import { respellClashRenames } from "../library/clash-renames.js";
 import {
   displayInlineElementTypes,
@@ -2977,7 +2981,7 @@ export class SemanticAnalyzer {
           if (!warns) continue;
         }
         if (!property) {
-          if (unrecorded) continue;
+          if (unrecorded || this.reportUnloadedBase(fb, fbMap)) continue;
           this.addError(
             `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide property '${req.name}'${fb.isAbstract ? "; declare it ABSTRACT or give it a body" : "."}`,
             fb.sourceSpan.startLine,
@@ -7168,6 +7172,7 @@ export class SemanticAnalyzer {
               libraryMethods?.find((m) => m.name.toUpperCase() === upper);
             // An archive that lists no methods may have this one
             if (!parentMethod && libraryMethods === undefined) continue;
+            if (!parentMethod && this.reportUnloadedBase(fb, fbMap)) continue;
             if (!parentMethod) {
               this.addError(
                 `Method '${method.name}' in '${fb.name}' is marked OVERRIDE but no method '${method.name}' exists in parent '${fb.extends}'.`,
@@ -7257,6 +7262,9 @@ export class SemanticAnalyzer {
               libraryInherited !== undefined
             ) {
               const hidden = inherited.get(reqMethod);
+              if (hidden === undefined && this.reportUnloadedBase(fb, fbMap)) {
+                continue;
+              }
               this.addError(
                 `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? (fb.isAbstract ? "; declare it ABSTRACT or give it a body" : ".") : `: the one it inherits is ${hidden.internal === true ? "INTERNAL" : hidden.visibility}${unspecifiedAccess(hidden)}, an interface's is PUBLIC`}`,
                 fb.sourceSpan.startLine,
@@ -7268,6 +7276,44 @@ export class SemanticAnalyzer {
         }
       }
     }
+  }
+
+  /** The blocks for which {@link reportUnloadedBase} gave its error. */
+  private readonly unloadedBaseReported = new Set<FunctionBlockDeclaration>();
+
+  /**
+   * One error when `fb` extends a library block whose base is in a library
+   * that is not loaded, so that its members are unknown; false without one.
+   */
+  private reportUnloadedBase(
+    fb: FunctionBlockDeclaration,
+    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
+  ): boolean {
+    let library: string | undefined;
+    // The blocks after it are others of the name of its base
+    const last = this.baseBlocks(fb, fbMap).find((base) => {
+      if (base.libraryOwner === undefined) return false;
+      library = this.symbolTables.lookupLibraryFunctionBlock(
+        base.libraryOwner,
+        base.name,
+      )?.libraryBaseUnloaded;
+      return library !== undefined;
+    });
+    if (library === undefined || last?.extends === undefined) return false;
+    if (this.unloadedBaseReported.has(fb)) return true;
+    this.unloadedBaseReported.add(fb);
+    const needed = declaredBeside(last.extends, library);
+    const declared = fbMap.has(needed.toUpperCase());
+    this.addError(
+      `Library '${last.libraryOwner}', whose '${last.name}' FUNCTION_BLOCK '${fb.name}' extends, ${needsUnloaded(needed, library)}` +
+        (declared
+          ? `the '${needed}' declared here cannot take its place; load '${library}' instead of compiling it, or compile '${last.libraryOwner}' with it`
+          : `load '${library}' too`),
+      fb.sourceSpan.startLine,
+      fb.sourceSpan.startCol,
+      fb.sourceSpan.file,
+    );
+    return true;
   }
 
   /**
@@ -7386,7 +7432,8 @@ export class SemanticAnalyzer {
       if (
         prop.isOverride === true &&
         inherited === undefined &&
-        this.libraryBaseMethods(fb, fbMap) !== undefined
+        this.libraryBaseMethods(fb, fbMap) !== undefined &&
+        !this.reportUnloadedBase(fb, fbMap)
       ) {
         refuse(
           fb.extends === undefined

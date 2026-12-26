@@ -11,6 +11,27 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-22)
 
+- **ABSTRACT members passed on, and a library whose base is not loaded (2026-12-26).** An ABSTRACT block that inherits an ABSTRACT
+  member and implements an interface declaring it again gets a pure override (`emitInheritedInterfaceOverrides`, `codegen.ts`), not a
+  call of the base's, which has no body (`tests/integration/abstract-members-passed-on-e2e.test.ts`). A source block that extends a
+  loaded library's block whose own base is in a library that is not loaded gets one error naming both (`reportUnloadedBase`,
+  `analyzer.ts`) in place of "does not provide" and "no method/property exists in parent"
+  (`tests/library/library-of-an-unloaded-base.test.ts`). The walk does not go on into the sources of the run on purpose: the archive
+  may have been built from another version of them. The same mixture still compiles where neither check needs the unknown members.
+- **Interface members provided through a base block, open (found in the review of the entry above, 2026-12-26; none started, older than it).**
+  1. A PROPERTY of another type than the interface's, where a derived interface declares it again: `I_P` with `P : INT`, `I_Q EXTENDS I_P`
+     with it again, `FB_E IMPLEMENTS I_Q` with `P : DINT`. Accepted, g++ stops ("cannot be overloaded with"): `planSignatures`
+     (`signature-adapters.ts`) puts the member of both interfaces into one adapter. With `FB_Base IMPLEMENTS I_P` (DINT) and
+     `FB_D EXTENDS FB_Base IMPLEMENTS I_Q`: "no unique final overrider".
+  2. An ABSTRACT METHOD named as the library block that has it (C++ name `FB_BASE_`), interface and blocks in libraries compiled one by
+     one: g++ calls FB_E abstract when it names the interface itself, when FB_D declares the METHOD again as ABSTRACT, or when a second
+     ABSTRACT block implements the derived interface. One that is not ABSTRACT: the same g++ error when FB_D overrides it and FB_E
+     extends FB_D; when FB_E overrides it and names the interface itself, a call through a REFERENCE TO FB_Base runs the base's.
+     A METHOD `FB_Base_` with the same parameters in a derived block overrides `FB_Base` too: both are `FB_BASE_` in C++.
+  3. Refused although it should work: FB_Base has `PROPERTY ABSTRACT P` with GET and SET, an ABSTRACT FB_D that implements the interface
+     gives only the GET a body: "its property 'P' has no SET accessor". `validateImplementedProperties` skips the farther ABSTRACT one.
+  4. Refused although it should work: libraries LX and LA both declare FB_D and FB_Base, loaded in the order LX, LA, LC, with
+     `FB_E EXTENDS LA.FB_D` in LC: "REFERENCE TO LA.FB_D cannot refer to a FB_E variable". The order LA, LX, LC works.
 - **Names shared between libraries, open (recorded 2026-12-26 after #672, none started).** All rare; LA, LB, LC are libraries, LD is a
   library whose namespace `LD` is also the name `ld` of something else. "Group" is `compileLibraries` (`--compile-libs`). Order: the
   silent ones first.

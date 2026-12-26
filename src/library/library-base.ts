@@ -311,6 +311,36 @@ export function libraryBaseLibraries(
   return owners;
 }
 
+/**
+ * The library of the block each of `archive`'s blocks extends, by upper-case
+ * block name, where that library is not one of `archivesByName`.
+ */
+export function unloadedBaseLibraries(
+  archive: StlibArchive,
+  archivesByName: ReadonlyMap<string, StlibArchive>,
+): Map<string, string> {
+  const loaded = new Set(
+    [...archivesByName.keys()].map((name) => name.toUpperCase()),
+  );
+  const chunks = new Map(
+    (archive.chunks ?? [])
+      .filter((c) => c.kind === "functionBlock")
+      .map((c) => [c.name.toUpperCase(), c] as const),
+  );
+  const unloaded = new Map<string, string>();
+  for (const fb of archive.manifest.functionBlocks) {
+    const base = fb.extends?.toUpperCase();
+    if (base === undefined) continue;
+    const from = chunks
+      .get((fb.cppName ?? fb.name).toUpperCase())
+      ?.deps.filter((d) => d.name.toUpperCase() === base);
+    if (from?.[0] === undefined) continue;
+    if (from.some((d) => loaded.has(d.library.toUpperCase()))) continue;
+    unloaded.set(fb.name.toUpperCase(), from[0].library);
+  }
+  return unloaded;
+}
+
 /** A library FUNCTION_BLOCK entry and the archive declaring it. */
 export interface LibraryBlockRef {
   archive: StlibArchive;
