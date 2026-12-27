@@ -122,6 +122,7 @@ import type {
   CallResultAccessExpression,
   ForStatement,
   FunctionCallExpression,
+  MockFunctionStatement,
   FunctionBlockDeclaration,
   InterfaceDeclaration,
   TypeReference,
@@ -750,6 +751,8 @@ function testFileUses(testFile: TestFile): {
           const call = node as FunctionCallExpression;
           const upper = call.functionName.toUpperCase();
           if (!variables.has(upper)) calls.add(upper);
+        } else if (node.kind === "MockFunctionStatement") {
+          calls.add((node as MockFunctionStatement).functionName.toUpperCase());
         } else if (node.kind === "VariableExpression") {
           const upper = (node as VariableExpression).name.toUpperCase();
           if (!variables.has(upper)) globals.add(upper);

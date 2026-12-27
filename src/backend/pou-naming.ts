@@ -30,6 +30,7 @@ import type {
   CompilationUnit,
   FunctionBlockDeclaration,
   FunctionCallExpression,
+  MockFunctionStatement,
   IECType,
   ProgramDeclaration,
   StructDefinition,
@@ -400,6 +401,7 @@ class PouRenamer {
           break;
         case "FunctionCallExpression":
         case "MockFunctionStatement": {
+          if ((n as MockFunctionStatement).fromLibrary !== undefined) break;
           const call = n as FunctionCallExpression;
           if (
             call.bareInstance === true ||

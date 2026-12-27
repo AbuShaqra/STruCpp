@@ -325,6 +325,7 @@ import {
   MOCK_STATE_MEMBERS,
   chunkBaseClass,
   libraryChunkTakesMockHooks,
+  withFunctionMockHook,
   withLibraryMockHooks,
 } from "./library-mock-hooks.js";
 import {
@@ -7211,7 +7212,7 @@ export class CodeGenerator {
 
   /**
    * A library chunk as this build emits it: a test build gives a function
-   * block its mock hooks, as the project's own function blocks have them.
+   * block and a function their mock hooks, as the project's own have them.
    */
   private emittedLibraryChunk(
     chunk: LibraryChunk,
@@ -7221,9 +7222,8 @@ export class CodeGenerator {
       this.withOwnTypes(this.withSharedBases(chunk)),
       archive,
     );
-    if (!this.options.isTestBuild || chunk.kind !== "functionBlock") {
-      return shared;
-    }
+    if (!this.options.isTestBuild) return shared;
+    if (chunk.kind !== "functionBlock") return withFunctionMockHook(shared);
     const hooked = libraryChunkTakesMockHooks(shared);
     return withLibraryMockHooks(
       shared,

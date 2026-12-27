@@ -11,6 +11,12 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-22)
 
+- **MOCK_FUNCTION replaces a library's FUNCTION (2026-12-27, asked by the user).** A test build gives each library function chunk a pointer
+  `NAME_mock` its body calls first when set (`withFunctionMockHook`, `library-mock-hooks.ts`): text added to the compiled C++, so an archive
+  need not be rebuilt. The name resolves as a call's, `MyLib.F` included (`library-namespaces.ts`); the checker notes the library and C++ name
+  (`fromLibrary`). Decided: the calls inside the library's own code get the value too, as a project FUNCTION's do; the functions of the compiler
+  (`LEN`, `ABS`, `MEMCPY`, a dialect's own library) are refused. No switch: the test syntax is ours, `MyLib.F` follows `library_namespaces`.
+  Tests: `tests/integration/mock-library-functions-e2e.test.ts`.
 - **Seven findings after the dialect libraries (2026-12-26, asked by the user).** Fixed, with what XAE 4026 does (build only):
   a wrong argument of any library's FUNCTION is `Argument 'STR' of 'LEN' expects STRING, got INT` (`nameLibraryArguments`, `type-checker.ts`); messages never
   show `CONCAT__L` (`respellClashRenames`); `Tc2_System.MEMCPY` works beside a library's own `MEMCPY` (`clash-renames.ts`, `emittedFunctionName` in

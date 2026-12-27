@@ -728,7 +728,7 @@ const NAMED_AT_POSITION = [
   /^The label '/,
   /^Unknown (?:program type|task) '/,
   /' is a REFERENCE TO: assigning /,
-  /^MOCK_FUNCTION replaces a FUNCTION /,
+  /^MOCK_FUNCTION (?:replaces a FUNCTION|cannot replace) /,
 ];
 
 /**

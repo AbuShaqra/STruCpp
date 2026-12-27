@@ -359,7 +359,19 @@ export class UseCollector {
         }
         case "MockFunctionStatement": {
           const mock = n as MockFunctionStatement;
-          this.use(scope, mock.functionName, mock.sourceSpan, locals, "call");
+          const [first, next] = mock.functionName.split(".");
+          if (this.qualifies(first!, next)) {
+            this.useQualified(
+              scope,
+              first!,
+              next,
+              mock.sourceSpan,
+              locals,
+              "call",
+            );
+          } else if (next === undefined) {
+            this.use(scope, first!, mock.sourceSpan, locals, "call");
+          }
           break;
         }
       }

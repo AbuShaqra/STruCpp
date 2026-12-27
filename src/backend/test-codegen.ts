@@ -25,10 +25,14 @@ import type {
   MockStatement,
   BinaryExpression,
   VariableExpression,
+  MockFunctionStatement,
 } from "../frontend/ast.js";
 import type { POUInfo } from "./test-main-gen.js";
 import { CodeGenerator } from "./codegen.js";
-import { libraryChunkTakesMockHooks } from "./library-mock-hooks.js";
+import {
+  libraryChunkTakesMockHooks,
+  libraryFunctionTakesMock,
+} from "./library-mock-hooks.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import type { CodeGenOptions, LateInitialValues } from "./codegen.js";
 import {
@@ -226,8 +230,35 @@ export class TestCodeGenerator extends CodeGenerator {
             archive.manifest.name,
           );
         }
+        if (chunk.kind === "function" && !libraryFunctionTakesMock(chunk)) {
+          this.unmockableLibraryFunctions.set(
+            `${archive.manifest.name}:${chunk.name}`.toUpperCase(),
+            archive.manifest.spellings?.[chunk.name.toUpperCase()] ??
+              chunk.name,
+          );
+        }
       }
     }
+  }
+
+  /** Upper-cased `<library>:<C++ name>` of the library functions without a mock pointer → the name as declared. */
+  private readonly unmockableLibraryFunctions = new Map<string, string>();
+
+  /** Report a MOCK_FUNCTION of a library function that has no mock pointer. */
+  checkMockedFunction(
+    mock: MockFunctionStatement,
+    fn: { library: string; cppName: string },
+  ): void {
+    const key = `${fn.library}:${fn.cppName}`.toUpperCase();
+    const name = this.unmockableLibraryFunctions.get(key);
+    if (name === undefined) return;
+    const { startLine, startCol, file } = mock.sourceSpan;
+    this.codegenErrors.push({
+      message: `MOCK_FUNCTION: the compiled C++ of '${name}' from library '${fn.library}' cannot take the mock hook; rebuild the library with this compiler (--compile-lib)`,
+      line: startLine,
+      column: startCol,
+      ...(file !== "" ? { file } : {}),
+    });
   }
 
   /**
@@ -310,13 +341,14 @@ export class TestCodeGenerator extends CodeGenerator {
   /** The value a mocked FUNCTION returns, checked as its own store of its result. */
   emitMockedResult(
     value: Expression,
-    cppType: string,
     fn: { name: string; returnType: TypeReference },
   ): string {
-    return this.emitInitializer(value, cppType, fn.returnType.name, {
-      names: [fn.name],
-      type: fn.returnType,
-    });
+    return this.emitInitializer(
+      value,
+      this.functionReturnType(fn),
+      fn.returnType.name,
+      { names: [fn.name], type: fn.returnType },
+    );
   }
 
   /**

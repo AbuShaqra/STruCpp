@@ -60,6 +60,7 @@ import {
   spellingsOf,
   testFileSpellings,
 } from "../semantic/declared-spellings.js";
+import { functionMockName } from "./library-mock-hooks.js";
 import { TestCodeGenerator } from "./test-codegen.js";
 import { TypeCodeGenerator } from "./type-codegen.js";
 import { lowerTestFileLibraryNamespaces } from "../semantic/library-namespaces.js";
@@ -474,13 +475,21 @@ function emitTestMain(
 
   // Collect all mocked function names across all test files
   const mockedFunctionNames = new Set<string>();
+  const mockedLibraryFunctions = new Set<string>();
   for (const testFile of testFiles) {
     for (const { body } of [testFile.setup, testFile.teardown]
       .filter((block) => block !== undefined)
       .concat(testFile.testCases)) {
-      collectMockedFunctions(body, mockedFunctionNames);
+      collectMockedFunctions(body, mockedFunctionNames, mockedLibraryFunctions);
     }
   }
+  // What each test starts with: the real functions
+  const mockResets = [
+    ...[...mockedFunctionNames].map((n) => `${n}_dispatch = ${n}_real;`),
+    ...[...mockedLibraryFunctions].map(
+      (n) => `${functionMockName(n)} = nullptr;`,
+    ),
+  ];
 
   // Generate function dispatch declarations for mocked functions
   // These must be inside namespace strucpp since the symbols are defined there
@@ -550,7 +559,7 @@ function emitTestMain(
         testFile.setup,
         testFile.teardown,
         setupStructName,
-        mockedFunctionNames,
+        mockResets,
       );
       lines.push(code);
       lines.push("");
@@ -724,16 +733,21 @@ function declaredNames(varBlocks: readonly VarBlock[]): Set<string> {
 }
 
 /**
- * Collect all MOCK_FUNCTION names from a test body.
+ * Collect the functions the MOCK_FUNCTIONs of a test body replace.
  */
 function collectMockedFunctions(
   body: TestStatement[],
   names: Set<string>,
+  /** The C++ names of those a library declares. */
+  libraryNames: Set<string>,
 ): void {
   for (const stmt of body) {
     walkAST(stmt, (node) => {
       if (node.kind === "MockFunctionStatement") {
-        names.add((node as MockFunctionStatement).functionName);
+        const mock = node as MockFunctionStatement;
+        if (mock.fromLibrary !== undefined) {
+          libraryNames.add(mock.fromLibrary.cppName);
+        } else names.add(mock.functionName);
       }
     });
   }
@@ -884,7 +898,7 @@ class TestFunctionGenerator {
     setup?: SetupBlock,
     _teardown?: TeardownBlock,
     setupStructName?: string,
-    mockedFunctionNames?: Set<string>,
+    mockResets: readonly string[] = [],
   ): string {
     const lines: string[] = [];
     lines.push(`// TEST '${escapeString(tc.name)}'`);
@@ -894,12 +908,7 @@ class TestFunctionGenerator {
       `${this.indent}strucpp::strucpp_set_current_task("TEST '${escapeString(tc.name)}'");`,
     );
 
-    // Reset function dispatch pointers to real implementations
-    if (mockedFunctionNames && mockedFunctionNames.size > 0) {
-      for (const name of mockedFunctionNames) {
-        lines.push(`${this.indent}${name}_dispatch = ${name}_real;`);
-      }
-    }
+    for (const reset of mockResets) lines.push(`${this.indent}${reset}`);
 
     // Build variable-to-type map for codegen scope (POU invocation detection)
     const varTypes = new Map<string, string>();
@@ -1261,6 +1270,20 @@ class TestFunctionGenerator {
     stmt: MockFunctionStatement,
   ): void {
     const name = stmt.functionName;
+    if (stmt.fromLibrary !== undefined) {
+      this.testCodegen.checkMockedFunction(stmt, stmt.fromLibrary);
+      const { cppName, returnType } = stmt.fromLibrary;
+      const mock = functionMockName(cppName);
+      const value = this.testCodegen.emitMockedResult(stmt.returnValue, {
+        name,
+        returnType,
+      });
+      lines.push(
+        `${this.indent}{ using __R = decltype(${mock}()); static __R __result; __result = __R(${value}); ` +
+          `${mock} = []() -> __R { return __result; }; }`,
+      );
+      return;
+    }
     const astFunc = this.astFunctionMap.get(name.toUpperCase());
     if (astFunc?.returnType !== undefined) {
       // Use production codegen for correct signature
@@ -1274,11 +1297,10 @@ class TestFunctionGenerator {
           return `${paramType} /*${paramName}*/`;
         })
         .join(", ");
-      const value = this.testCodegen.emitMockedResult(
-        stmt.returnValue,
-        sig.returnType,
-        { name: astFunc.name, returnType: astFunc.returnType },
-      );
+      const value = this.testCodegen.emitMockedResult(stmt.returnValue, {
+        name: astFunc.name,
+        returnType: astFunc.returnType,
+      });
       // Static: the replacement is a function pointer, which captures nothing
       lines.push(
         `${this.indent}{ static ${sig.returnType} __result; __result = ${sig.returnType}(${value}); ` +

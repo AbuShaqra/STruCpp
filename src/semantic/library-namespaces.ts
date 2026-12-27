@@ -21,6 +21,7 @@ import type {
   ForStatement,
   FunctionBlockDeclaration,
   FunctionCallExpression,
+  MockFunctionStatement,
   MethodCallExpression,
   FunctionDeclaration,
   InterfaceDeclaration,
@@ -2203,6 +2204,22 @@ export function lowerLibraryNamespaces(
               : {}),
           });
           lowerNode(n, locals, bound);
+          break;
+        }
+        case "MockFunctionStatement": {
+          const mock = n as MockFunctionStatement;
+          // Resolved as a call; a variable of the test does not hide a FUNCTION here
+          const call: FunctionCallExpression = {
+            kind: "FunctionCallExpression",
+            functionName: mock.functionName,
+            arguments: [],
+            sourceSpan: mock.sourceSpan,
+          };
+          lowerNode(call, mock.functionName.includes(".") ? locals : none);
+          mock.functionName = call.functionName;
+          if (call.namespaceLibrary !== undefined) {
+            mock.namespaceLibrary = call.namespaceLibrary;
+          }
           break;
         }
         case "FunctionCallExpression": {
