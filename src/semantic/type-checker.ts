@@ -19437,7 +19437,11 @@ export class TypeChecker {
         this.validateProgramCallSignature(expr, calledProgram);
         this.refuseProgramCallMemberWrite(expr, scope);
         this.refuseProgramCallValue(expr, calledProgram);
-      } else if (this.testBody) {
+      } else if (
+        this.testBody &&
+        // A test reaches the standard `ABS` beside a PROGRAM of the name
+        this.stdRegistry?.isStandardFunction(expr.functionName) !== true
+      ) {
         this.refuseProgramCallValue(expr, calledProgram);
       }
       return undefined;

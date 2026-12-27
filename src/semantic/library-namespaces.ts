@@ -2921,7 +2921,13 @@ export function lowerTestFileLibraryNamespaces(
     functions: sourceFunctions,
     functionBlocks: sourceFbs,
     interfaces: sourceInterfaces,
-    types: [...(sourceAst?.types ?? []), ...(testFile.inlineTypes ?? [])],
+    types: [
+      ...(sourceAst?.types ?? []).map((t) => ({
+        ...t,
+        name: declaredName(t.name),
+      })),
+      ...(testFile.inlineTypes ?? []),
+    ],
     configurations: sourceAst?.configurations ?? [],
     globalVarBlocks: sourceAst?.globalVarBlocks ?? [],
     actions: [],

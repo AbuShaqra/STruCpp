@@ -436,4 +436,52 @@ ASSERT_EQ(Lb, 6); ASSERT_EQ(u.a, 101); ASSERT_EQ(u.c, 9); END_TEST
     },
     TIMEOUT,
   );
+
+  it(
+    "keeps the standard ABS beside a TYPE or PROGRAM of its name",
+    async () => {
+      const blocks = `FUNCTION_BLOCK FB_Lib VAR_OUTPUT q : INT; END_VAR q := La.ABS(1); END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Std VAR_OUTPUT q : INT; END_VAR q := ABS(1); END_FUNCTION_BLOCK
+`;
+      const test = `TEST 't' VAR l : FB_Lib; s : FB_Std; END_VAR l(); s(); ASSERT_EQ(l.q, 4); ASSERT_EQ(s.q, 1);
+ASSERT_EQ(ABS(1), 1); ASSERT_EQ(La.ABS(1), 4); END_TEST
+`;
+      const texts = await Promise.all([
+        testRun(
+          `TYPE ABS : STRUCT a : INT; END_STRUCT END_TYPE\n${blocks}`,
+          test,
+        ),
+        testRun(`TYPE ABS : (a1, a2); END_TYPE\n${blocks}`, test),
+        testRun(
+          "PROGRAM ABS VAR_INPUT i : INT; END_VAR END_PROGRAM\n",
+          "TEST 'p' ASSERT_EQ(ABS(-3), 3); ABS(i := 2); ASSERT_EQ(ABS.i, 2); END_TEST\n",
+          { libs: ["lb"] },
+        ),
+      ]);
+      for (const text of texts) {
+        expect(text).toContain("1 test, 1 passed, 0 failed");
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "calls the memory functions through their library beside variables of their names",
+    async () => {
+      const text = await testRun(
+        `FUNCTION_BLOCK FB_Mem VAR_OUTPUT q : INT; END_VAR
+VAR MEMCPY, MEMSET, MEMMOVE, MEMCMP, x, y : INT; END_VAR
+x := 5; Tc2_System.MEMCPY(ADR(y), ADR(x), 2); q := y; Tc2_System.MEMSET(ADR(y), 0, 2); q := q + y;
+Tc2_System.MEMMOVE(ADR(y), ADR(x), 2); q := q + y; MEMCPY := 3; q := q + MEMCPY;
+IF Tc2_System.MEMCMP(ADR(x), ADR(y), 2) = 0 THEN q := q + 100; END_IF
+END_FUNCTION_BLOCK
+`,
+        `TEST 'm' VAR u : FB_Mem; MEMCPY : INT := 4; a : INT := 7; b : INT; END_VAR u(); ASSERT_EQ(u.q, 113);
+Tc2_System.MEMCPY(ADR(b), ADR(a), 2); ASSERT_EQ(b, 7); ASSERT_EQ(MEMCPY, 4); END_TEST
+`,
+      );
+      expect(text).toContain("1 test, 1 passed, 0 failed");
+    },
+    TIMEOUT,
+  );
 });
