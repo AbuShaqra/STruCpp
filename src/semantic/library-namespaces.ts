@@ -1723,6 +1723,13 @@ export function lowerLibraryNamespaces(
     );
   }
 
+  /** Whether `upper` is a FUNCTION of the archive `library`. */
+  function isFunctionOf(library: string, upper: string): boolean {
+    return [...namespaces.values()].some(
+      (n) => n.library === library && n.functions.has(upper),
+    );
+  }
+
   /** Whether the sources or a library other than `library` declare `upper`. */
   function isDeclaredElsewhere(library: string, upper: string): boolean {
     return (
@@ -1770,9 +1777,9 @@ export function lowerLibraryNamespaces(
     return (
       options.renamedAnyway?.get(library)?.has(upper) === true ||
       takesOthersName(library, upper) ||
-      // A global of a compiled program has the one name its uses were given
+      // A global or FUNCTION of a compiled program has the one name its uses were given
       (options.compiled?.get(library)?.has(upper) === true &&
-        isGlobalOf(library, upper))
+        (isGlobalOf(library, upper) || isFunctionOf(library, upper)))
     );
   }
 

@@ -171,6 +171,25 @@ ASSERT_EQ(u.bare, 301); ASSERT_EQ(u.a, 4); ASSERT_EQ(u.i, 4); END_TEST
   );
 
   it(
+    "finds one that a variable of its name hides somewhere",
+    async () => {
+      const text = await testRun(
+        `FUNCTION_BLOCK FB_Use VAR_OUTPUT a, b : INT; END_VAR VAR F_Same : INT; END_VAR
+a := La.F_Same(1); b := Lb.F_Same(1);
+END_FUNCTION_BLOCK`,
+        `TEST 'a' VAR u : FB_Use; END_VAR MOCK_FUNCTION La.F_Same RETURNS 1; u(); ASSERT_EQ(u.a, 1); ASSERT_EQ(u.b, 201); END_TEST
+TEST 'b' VAR u : FB_Use; END_VAR MOCK_FUNCTION Lb.F_Same RETURNS 2; u(); ASSERT_EQ(u.a, 101); ASSERT_EQ(u.b, 2); END_TEST
+TEST 'bare' VAR u : FB_Use; END_VAR MOCK_FUNCTION F_Same RETURNS 3; u(); ASSERT_EQ(u.a, 3); ASSERT_EQ(u.b, 201); END_TEST
+TEST 'own variable' VAR F_Same : INT; END_VAR MOCK_FUNCTION F_Same RETURNS 4; ASSERT_EQ(La.F_Same(1), 4); END_TEST
+TEST 'plain calls' ASSERT_EQ(La.F_Same(1), 101); ASSERT_EQ(F_Same(1), 101); ASSERT_EQ(Lb.F_Same(1), 201); END_TEST
+`,
+      );
+      expect(text).toContain("5 tests, 5 passed, 0 failed");
+    },
+    TIMEOUT,
+  );
+
+  it(
     "takes every kind of result",
     async () => {
       const text = await testRun(
@@ -269,6 +288,27 @@ describe("a MOCK_FUNCTION that is refused", () => {
       );
       expect(text).toContain(`error: ${message}`);
       expect(text.match(/error:/g)).toHaveLength(1);
+    },
+    TIMEOUT,
+  );
+
+  it.concurrent.each([
+    "FUNCTION_BLOCK F_Same END_FUNCTION_BLOCK",
+    "PROGRAM F_Same END_PROGRAM",
+    "TYPE F_Same : STRUCT a : INT; END_STRUCT END_TYPE",
+    "VAR_GLOBAL F_Same : INT; END_VAR",
+    "INTERFACE F_Same END_INTERFACE",
+  ])(
+    "bare beside the project's %s",
+    async (declaration) => {
+      const text = await testRun(
+        `${declaration}\nFUNCTION F_Own : INT F_Own := 1; END_FUNCTION`,
+        `TEST 'a' MOCK_FUNCTION F_Same RETURNS 1; END_TEST`,
+        { list: true },
+      );
+      expect(text).toContain(
+        "error: MOCK_FUNCTION replaces a FUNCTION of the project or of a library; 'F_Same' is none",
+      );
     },
     TIMEOUT,
   );

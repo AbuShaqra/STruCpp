@@ -2260,10 +2260,33 @@ export class TypeChecker {
     );
   }
 
+  /** Whether the project declares a PROGRAM, FUNCTION_BLOCK, INTERFACE or TYPE `upper`. */
+  private projectDeclares(upper: string): boolean {
+    const ast = this.ast;
+    return (
+      declarationNamed(ast?.programs, upper) !== undefined ||
+      declarationNamed(ast?.functionBlocks, upper) !== undefined ||
+      declarationNamed(ast?.types, upper) !== undefined ||
+      ast?.interfaces.some(
+        (i) => i.library === undefined && i.name.toUpperCase() === upper,
+      ) === true
+    );
+  }
+
   /** The library FUNCTION `mock` names, as a call of the name finds it. */
   private mockedLibraryFunction(
     mock: MockFunctionStatement,
   ): FunctionSymbol | undefined {
+    const upper = mock.functionName.toUpperCase();
+    // A declaration of the project hides the bare name, whatever it is
+    if (
+      this.projectDeclares(upper) ||
+      (mock.namespaceLibrary === undefined &&
+        this.symbolTables.globalScope.lookupLocal(upper)?.kind === "variable" &&
+        !this.symbolTables.globalScope.definedByLibrary(upper))
+    ) {
+      return undefined;
+    }
     const found = this.symbolTables
       .libraryFunctionsNamed(mock.functionName)
       .filter((f) => !isOfCompiler(f));

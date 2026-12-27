@@ -16,7 +16,9 @@ This file is the summary; that file is the detail.
   need not be rebuilt. The name resolves as a call's, `MyLib.F` included (`library-namespaces.ts`); the checker notes the library and C++ name
   (`fromLibrary`). Decided: the calls inside the library's own code get the value too, as a project FUNCTION's do; the functions of the compiler
   (`LEN`, `ABS`, `MEMCPY`, a dialect's own library) are refused. No switch: the test syntax is ours, `MyLib.F` follows `library_namespaces`.
+  A test's plain call of a library FUNCTION that a variable renamed in C++ (`F__LIB`) takes that name too now (`isRenamedAnyway`; g++ failed before).
   Tests: `tests/integration/mock-library-functions-e2e.test.ts`.
+  Open, minor: where a variable named like the library hides it, `MOCK_FUNCTION MyLib.F` says "a METHOD cannot be mocked" instead of naming the variable.
 - **Seven findings after the dialect libraries (2026-12-26, asked by the user).** Fixed, with what XAE 4026 does (build only):
   a wrong argument of any library's FUNCTION is `Argument 'STR' of 'LEN' expects STRING, got INT` (`nameLibraryArguments`, `type-checker.ts`); messages never
   show `CONCAT__L` (`respellClashRenames`); `Tc2_System.MEMCPY` works beside a library's own `MEMCPY` (`clash-renames.ts`, `emittedFunctionName` in
