@@ -2097,6 +2097,15 @@ function programVariable(name: string, sourceSpan: SourceSpan): VariableSymbol {
   };
 }
 
+/** Whether the runtime or the dialect's own library has the FUNCTION, not a library in use. */
+function isOfCompiler(fn: FunctionSymbol): boolean {
+  return (
+    fn.ofDialect === true ||
+    fn.libraryName === STD_FUNCTIONS_LIBRARY ||
+    fn.libraryName === MEMORY_LIBRARY
+  );
+}
+
 export class TypeChecker {
   private errors: CompileError[] = [];
   /**
@@ -2251,15 +2260,76 @@ export class TypeChecker {
     );
   }
 
+  /** Whether the project declares a PROGRAM, FUNCTION_BLOCK, INTERFACE or TYPE `upper`. */
+  private projectDeclares(upper: string): boolean {
+    const ast = this.ast;
+    return (
+      declarationNamed(ast?.programs, upper) !== undefined ||
+      declarationNamed(ast?.functionBlocks, upper) !== undefined ||
+      declarationNamed(ast?.types, upper) !== undefined ||
+      ast?.interfaces.some(
+        (i) => i.library === undefined && i.name.toUpperCase() === upper,
+      ) === true
+    );
+  }
+
+  /** The library FUNCTION `mock` names, as a call of the name finds it. */
+  private mockedLibraryFunction(
+    mock: MockFunctionStatement,
+  ): FunctionSymbol | undefined {
+    const upper = mock.functionName.toUpperCase();
+    // A declaration of the project hides the bare name, whatever it is
+    if (
+      this.projectDeclares(upper) ||
+      (mock.namespaceLibrary === undefined &&
+        this.symbolTables.globalScope.lookupLocal(upper)?.kind === "variable" &&
+        !this.symbolTables.globalScope.definedByLibrary(upper))
+    ) {
+      return undefined;
+    }
+    const found = this.symbolTables
+      .libraryFunctionsNamed(mock.functionName)
+      .filter((f) => !isOfCompiler(f));
+    const wanted =
+      mock.namespaceLibrary ??
+      this.symbolTables.lookupFunction(mock.functionName)?.libraryName;
+    return found.find((f) => f.libraryName === wanted) ?? found[0];
+  }
+
+  /** Whether `upper` names a standard function, the runtime's or the dialect's. */
+  private isCompilerFunction(upper: string): boolean {
+    return (
+      this.stdRegistry?.isStandardFunction(upper) === true ||
+      this.symbolTables.libraryFunctionsNamed(upper).some(isOfCompiler)
+    );
+  }
+
   /** The value a mocked FUNCTION returns: checked as the FUNCTION's own store of its result. */
   private checkMockedResult(mock: MockFunctionStatement, scope: Scope): void {
     const upper = mock.functionName.toUpperCase();
-    const fn = declarationNamed(this.ast?.functions, upper);
+    const own = declarationNamed(this.ast?.functions, upper);
+    const library =
+      own === undefined ? this.mockedLibraryFunction(mock) : undefined;
+    const fn = own ?? library?.declaration;
+    const returnType = library?.declaration?.returnType;
+    if (library?.libraryName !== undefined && returnType !== undefined) {
+      mock.fromLibrary = {
+        library: library.libraryName,
+        cppName: library.cppName ?? library.name,
+        returnType,
+      };
+    }
     const at = mock.sourceSpan;
     if (fn === undefined) {
       this.resolveExprType(mock.returnValue, scope);
+      // One its library's namespace does not have is reported already
+      if (mock.namespaceLibrary !== undefined && upper.includes(".")) return;
       this.addError(
-        `MOCK_FUNCTION replaces a FUNCTION of the project's sources; '${mock.functionName}' is none`,
+        upper.includes(".")
+          ? "MOCK_FUNCTION takes the name of a FUNCTION, not a path: a METHOD cannot be mocked"
+          : this.isCompilerFunction(upper)
+            ? `MOCK_FUNCTION cannot replace '${mock.functionName}': it is a standard function of the compiler`
+            : `MOCK_FUNCTION replaces a FUNCTION of the project or of a library; '${mock.functionName}' is none`,
         at.startLine,
         at.startCol,
         at.file,

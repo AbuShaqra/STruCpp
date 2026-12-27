@@ -495,7 +495,10 @@ function isTestKeyword(input: readonly IToken[], i: number): boolean {
   const nextIs = (types: ReadonlySet<TokenType>): boolean =>
     next !== undefined && types.has(next.tokenType);
   if (type === tokens.RETURNS) {
-    return input[i - 2]?.tokenType === tokens.MOCK_FUNCTION;
+    // `MOCK_FUNCTION Lib.F RETURNS`: the name may be a path
+    let first = i - 1;
+    while (is(input[first - 1], tokens.Dot)) first -= 2;
+    return input[first - 1]?.tokenType === tokens.MOCK_FUNCTION;
   }
   if (is(before, tokens.Dot)) return false;
   const mocked =
@@ -576,13 +579,6 @@ export function unfinishedTestStatement(
         (next !== undefined &&
           tokens.CONTEXTUAL_KEYWORDS.includes(next.tokenType))
       ) {
-        if (type === tokens.MOCK_FUNCTION && is(input[i + 2], tokens.Dot)) {
-          return {
-            message: `MOCK_FUNCTION takes the name of a FUNCTION, not a path: a METHOD cannot be mocked`,
-            token: next!,
-            start: word.startOffset,
-          };
-        }
         continue;
       }
       const what = type === tokens.MOCK ? "an instance" : "a FUNCTION";

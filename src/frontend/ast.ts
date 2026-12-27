@@ -1899,7 +1899,16 @@ export interface MockFBStatement extends ASTNode {
  */
 export interface MockFunctionStatement extends ASTNode {
   kind: "MockFunctionStatement";
+  /** As a call names it: `Lib.F` until the library names are lowered. */
   functionName: string;
+  /** The library whose namespace qualified the name. */
+  namespaceLibrary?: string;
+  /** The library declaring the FUNCTION and its C++ name; absent for the project's own. */
+  fromLibrary?: {
+    library: string;
+    cppName: string;
+    returnType: TypeReference;
+  };
   returnValue: Expression;
   sourceSpan: SourceSpan;
 }

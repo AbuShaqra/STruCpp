@@ -526,7 +526,7 @@ MOCK_FUNCTION ABS RETURNS 1;
 END_TEST
 `,
     [
-      "MOCK_FUNCTION replaces a FUNCTION of the project's sources; 'ABS' is none",
+      "MOCK_FUNCTION cannot replace 'ABS': it is a standard function of the compiler",
     ],
   ],
   [
@@ -568,7 +568,7 @@ MOCK_FUNCTION Nope RETURNS 1;
 END_TEST
 `,
     [
-      "MOCK_FUNCTION replaces a FUNCTION of the project's sources; 'Nope' is none",
+      "MOCK_FUNCTION replaces a FUNCTION of the project or of a library; 'Nope' is none",
     ],
   ],
 ];

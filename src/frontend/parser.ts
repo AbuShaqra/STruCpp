@@ -4492,10 +4492,14 @@ export class STParser extends CstParser {
   public mockStatement = this.RULE("mockStatement", () => {
     this.OR([
       {
-        // MOCK_FUNCTION FuncName RETURNS expression ;
+        // MOCK_FUNCTION [Library.]FuncName RETURNS expression ;
         ALT: () => {
           this.CONSUME(tokens.MOCK_FUNCTION);
           this.CONSUME(tokens.Identifier);
+          this.MANY(() => {
+            this.CONSUME(tokens.Dot);
+            this.SUBRULE(this.identifierOrKeyword);
+          });
           this.CONSUME(tokens.RETURNS);
           this.SUBRULE(this.expression);
           this.CONSUME(tokens.Semicolon);

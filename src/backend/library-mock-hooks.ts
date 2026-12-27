@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2025 Autonomy®
 /**
- * Test-build mock hooks for library function blocks.
+ * Test-build mock hooks for library function blocks and functions.
  *
  * A `.stlib` carries each function block as pre-generated C++ (its chunk),
  * compiled without the `__mocked_` / `__mock_state_` members and the body
@@ -10,9 +10,13 @@
  * `MOCK`, `MOCK_VERIFY_CALLED` and `MOCK_VERIFY_CALL_COUNT` work on library
  * instances. A normal build emits the chunks unchanged.
  *
+ * A function gets a pointer `NAME_mock`, null until a `MOCK_FUNCTION` sets it,
+ * which its body calls first instead of running.
+ *
  * The rewrite relies on the layout the library compiler emits: a line
  * `class NAME ...` closed by a line `};`, and a body opening with
- * `void NAME::__body() {` or, without one, `void NAME::operator()() {`.
+ * `void NAME::__body() {` or, without one, `void NAME::operator()() {`; for a
+ * function, a header `RESULT NAME(...);` and a definition `RESULT NAME(...) {`.
  * A chunk not in that layout is left as it is; {@link libraryChunkTakesMockHooks}
  * tells the test generator so it can refuse a MOCK of it with a diagnostic.
  */
@@ -75,6 +79,52 @@ export function chunkBaseClass(chunk: LibraryChunk): string | undefined {
     "m",
   );
   return line.exec(chunk.header)?.[1]?.split("::").pop();
+}
+
+/** The pointer to what replaces the library function emitted as `cppName`. */
+export function functionMockName(cppName: string): string {
+  return `${cppName}_mock`;
+}
+
+/** The line that defines a function chunk's function, and its C++ result type. */
+function functionSite(
+  chunk: LibraryChunk,
+): { cppLines: string[]; body: number; result: string } | undefined {
+  if (chunk.kind !== "function") return undefined;
+  const name = escapeRegExp(chunk.name);
+  const definition = new RegExp(`^([A-Za-z_].*?) ${name}\\(.*\\) \\{$`);
+  const cppLines = chunk.cpp.split("\n");
+  const body = cppLines.findIndex((l) => definition.test(l));
+  if (body < 0) return undefined;
+  const result = definition.exec(cppLines[body]!)![1]!;
+  if (/^(?:void|template|static|inline|extern)\b/.test(result)) {
+    return undefined;
+  }
+  return { cppLines, body, result };
+}
+
+/** Whether a test build gives this library function chunk its mock pointer. */
+export function libraryFunctionTakesMock(chunk: LibraryChunk): boolean {
+  return functionSite(chunk) !== undefined;
+}
+
+/** The chunk of a function with its mock pointer; one not in the expected layout as it is. */
+export function withFunctionMockHook(chunk: LibraryChunk): LibraryChunk {
+  const site = functionSite(chunk);
+  if (site === undefined) return chunk;
+  const { cppLines, body, result } = site;
+  const mock = functionMockName(chunk.name);
+  return {
+    ...chunk,
+    header: `${chunk.header.trimEnd()}\nextern ${result} (*${mock})();\n`,
+    cpp: [
+      ...cppLines.slice(0, body),
+      `${result} (*${mock})() = nullptr;`,
+      cppLines[body]!,
+      `    if (${mock} != nullptr) return ${mock}();`,
+      ...cppLines.slice(body + 1),
+    ].join("\n"),
+  };
 }
 
 /** Whether a chunk already has the hooks (an archive compiled as a test build). */

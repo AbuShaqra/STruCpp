@@ -21,6 +21,7 @@ import type {
   ForStatement,
   FunctionBlockDeclaration,
   FunctionCallExpression,
+  MockFunctionStatement,
   MethodCallExpression,
   FunctionDeclaration,
   InterfaceDeclaration,
@@ -1722,6 +1723,13 @@ export function lowerLibraryNamespaces(
     );
   }
 
+  /** Whether `upper` is a FUNCTION of the archive `library`. */
+  function isFunctionOf(library: string, upper: string): boolean {
+    return [...namespaces.values()].some(
+      (n) => n.library === library && n.functions.has(upper),
+    );
+  }
+
   /** Whether the sources or a library other than `library` declare `upper`. */
   function isDeclaredElsewhere(library: string, upper: string): boolean {
     return (
@@ -1769,9 +1777,9 @@ export function lowerLibraryNamespaces(
     return (
       options.renamedAnyway?.get(library)?.has(upper) === true ||
       takesOthersName(library, upper) ||
-      // A global of a compiled program has the one name its uses were given
+      // A global or FUNCTION of a compiled program has the one name its uses were given
       (options.compiled?.get(library)?.has(upper) === true &&
-        isGlobalOf(library, upper))
+        (isGlobalOf(library, upper) || isFunctionOf(library, upper)))
     );
   }
 
@@ -2203,6 +2211,22 @@ export function lowerLibraryNamespaces(
               : {}),
           });
           lowerNode(n, locals, bound);
+          break;
+        }
+        case "MockFunctionStatement": {
+          const mock = n as MockFunctionStatement;
+          // Resolved as a call; a variable of the test does not hide a FUNCTION here
+          const call: FunctionCallExpression = {
+            kind: "FunctionCallExpression",
+            functionName: mock.functionName,
+            arguments: [],
+            sourceSpan: mock.sourceSpan,
+          };
+          lowerNode(call, mock.functionName.includes(".") ? locals : none);
+          mock.functionName = call.functionName;
+          if (call.namespaceLibrary !== undefined) {
+            mock.namespaceLibrary = call.namespaceLibrary;
+          }
           break;
         }
         case "FunctionCallExpression": {

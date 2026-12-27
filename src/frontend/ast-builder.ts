@@ -5942,7 +5942,10 @@ export class ASTBuilder {
     // MOCK_FUNCTION FuncName RETURNS expression ;
     if (children.MOCK_FUNCTION) {
       const nameToken = getFirstToken(children.Identifier);
-      const functionName = nameToken?.image ?? "";
+      const functionName = [
+        nameToken?.image ?? "",
+        ...getAllIdentifierOrKeywordImages(children.identifierOrKeyword),
+      ].join(".");
       const exprNode = getFirstNode(children.expression);
       const returnValue = exprNode
         ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(cst))

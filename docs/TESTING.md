@@ -313,7 +313,7 @@ A block from a library (`.stlib`, bundled or built with `--compile-lib`/`--compi
 
 ### Mock Functions
 
-Replace a FUNCTION of the project's sources with a fixed return value. The value is checked as a value the FUNCTION assigns to its result; it may be a variable, which is read when the statement runs. A FUNCTION of a library or a standard function cannot be mocked:
+Replace a FUNCTION of the project or of a library with a fixed return value. The value is checked as a value the FUNCTION assigns to its result; it may be a variable, which is read when the statement runs:
 
 ```
 TEST 'uses mocked Add'
@@ -325,6 +325,13 @@ END_TEST
 ```
 
 The mock starts where the statement runs (one in an `IF` that is not taken mocks nothing) and is scoped to the current test: the real function is restored for the next test. A `MOCK_FUNCTION` in SETUP holds for each test of the file.
+
+A FUNCTION of a loaded library (`.stlib`) mocks the same way, and the archive need not be rebuilt. Every call of it gets the value, however it is written (`F(...)` or `MyLib.F(...)`), the calls in the library's own code and in other libraries included. The function's body does not run, so its VAR_OUTPUT and VAR_IN_OUT arguments keep their values.
+
+- The bare name means what a bare call means: the project's FUNCTION of the name, else the first loaded library's.
+- `MOCK_FUNCTION MyLib.F RETURNS 42;` names the library's (feature `library_namespaces`, on in the TwinCAT profile). Another library's or the project's FUNCTION of the same name keeps its own code.
+
+Refused are a standard function the compiler provides (`LEN`, `ABS`, `MEMCPY`), a METHOD, a FUNCTION without a result, an INTERNAL FUNCTION of a library, and one whose compiled C++ is not in the layout this compiler emits ("rebuild the library with this compiler").
 
 ### Mock Verification
 
