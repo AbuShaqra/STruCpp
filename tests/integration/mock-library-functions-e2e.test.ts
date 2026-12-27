@@ -458,6 +458,18 @@ ASSERT_EQ(ABS(1), 1); ASSERT_EQ(La.ABS(1), 4); END_TEST
           { libs: ["lb"] },
         ),
       ]);
+      texts.push(
+        await testRun(
+          ["MEMCPY", "MEMSET", "MEMMOVE", "MEMCMP"]
+            .map((name) => `PROGRAM ${name} END_PROGRAM\n`)
+            .join(""),
+          `TEST 'm' VAR x, y : INT; n : PVOID; END_VAR x := 5; n := MEMCPY(ADR(y), ADR(x), 2); ASSERT_EQ(y, 5);
+ASSERT_EQ(MEMCMP(ADR(y), ADR(x), 2), 0); n := MEMSET(ADR(y), 0, 2); ASSERT_EQ(y, 0);
+n := MEMMOVE(ADR(y), ADR(x), 2); ASSERT_EQ(y, 5); END_TEST
+`,
+          { libs: ["lb"] },
+        ),
+      );
       for (const text of texts) {
         expect(text).toContain("1 test, 1 passed, 0 failed");
       }

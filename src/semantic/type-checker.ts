@@ -19440,7 +19440,10 @@ export class TypeChecker {
       } else if (
         this.testBody &&
         // A test reaches the standard `ABS` beside a PROGRAM of the name
-        this.stdRegistry?.isStandardFunction(expr.functionName) !== true
+        this.stdRegistry?.isStandardFunction(expr.functionName) !== true &&
+        !this.symbolTables
+          .libraryFunctionsNamed(expr.functionName)
+          .some((f) => f.libraryName === MEMORY_LIBRARY)
       ) {
         this.refuseProgramCallValue(expr, calledProgram);
       }

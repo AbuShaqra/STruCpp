@@ -23,7 +23,7 @@ This file is the summary; that file is the detail.
   in a test is refused as in a source (g++ failed before); a variable named like the library does not hide `MOCK_FUNCTION MyLib.F`: only a FUNCTION is mocked.
   `lowerTestFileLibraryNamespaces` knows the program's declarations by their declared names: an own `ABS` is `ABS_` by then, and comes before a library's.
   From its review: `Tc2_System.MEMCPY(...)` beside a variable `MEMCPY` is written `::strucpp::MEMCPY` (g++ failed). Kept: a test reaches the standard `ABS`
-  beside a PROGRAM of the name, where a source is refused. A bare `LEN('abc')` where a user library has a LEN means the library's, also beside a variable LEN.
+  or `MEMCPY` beside a PROGRAM of the name, where a source is refused. A bare `LEN('abc')` where a user library has a LEN means the library's, also beside a variable LEN.
 - **Seven findings after the dialect libraries (2026-12-26, asked by the user).** Fixed, with what XAE 4026 does (build only):
   a wrong argument of any library's FUNCTION is `Argument 'STR' of 'LEN' expects STRING, got INT` (`nameLibraryArguments`, `type-checker.ts`); messages never
   show `CONCAT__L` (`respellClashRenames`); `Tc2_System.MEMCPY` works beside a library's own `MEMCPY` (`clash-renames.ts`, `emittedFunctionName` in
