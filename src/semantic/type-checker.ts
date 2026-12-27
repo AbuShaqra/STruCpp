@@ -19432,10 +19432,12 @@ export class TypeChecker {
         expr.instance === undefined && !expr.functionName.includes(".")
           ? scope.lookup(expr.functionName)
           : undefined;
-      // A bare program name in an expression is reported by the analyzer.
+      // A bare program name in an expression of a POU is reported by the analyzer.
       if (sym?.kind !== "program") {
         this.validateProgramCallSignature(expr, calledProgram);
         this.refuseProgramCallMemberWrite(expr, scope);
+        this.refuseProgramCallValue(expr, calledProgram);
+      } else if (this.testBody) {
         this.refuseProgramCallValue(expr, calledProgram);
       }
       return undefined;

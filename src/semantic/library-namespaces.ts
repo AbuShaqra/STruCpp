@@ -51,6 +51,7 @@ import {
 } from "../library/bundled-forms.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { declaredPouNames } from "../backend/pou-naming.js";
 import { isElementaryType } from "./type-registry.js";
 import { INTEGER_TYPES } from "./calculation-type.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
@@ -1933,14 +1934,17 @@ export function lowerLibraryNamespaces(
    * A bare `X` of a program under the name `LA.X` is lowered to, LA being the
    * first library declaring it: its archive names its own X so (`X__LA`).
    */
-  const bareLibraryType = (name: string, typeSpan?: SourceSpan): string => {
+  const bareLibraryType = (
+    name: string,
+    typeSpan?: SourceSpan,
+    library = owner.get(name.toUpperCase()),
+  ): string => {
     const upper = name.toUpperCase();
     const formName = bareFormNames.get(upper);
     if (formName !== undefined) return formName;
     if (typeSpan !== undefined && sourceValues.has(upper)) {
       return typeBesideValue(upper, name, typeSpan) ?? name;
     }
-    const library = owner.get(upper);
     if (
       library === undefined ||
       !options.enabled ||
@@ -2008,13 +2012,26 @@ export function lowerLibraryNamespaces(
     return instances;
   };
 
+  /** The library a bare call `upper(...)` reaches: a user library's FUNCTION comes before the standard one. */
+  const calledOwner = (upper: string): string | undefined => {
+    const first = owner.get(upper);
+    if (first !== STD_FUNCTIONS_LIBRARY) return first;
+    const library = libraryOwner.get(upper);
+    const manifest = archives.find(
+      (a) => a.manifest.name === library,
+    )?.manifest;
+    return manifest?.isBuiltin === false && isFunctionOf(manifest.name, upper)
+      ? library
+      : first;
+  };
+
   /** A bare call's FUNCTION or instance `name` under the name a use elsewhere gives it. */
   const bareLibraryFunction = (
     name: string,
     locals: ReadonlySet<string>,
   ): string => {
     const upper = name.toUpperCase();
-    const library = owner.get(upper);
+    const library = calledOwner(upper);
     // `sel(i := 1)` calls the instance, which hides the standard function
     if (instanceNames().has(upper)) {
       return renamedLibraryGlobal(name, locals) ?? name;
@@ -2032,7 +2049,7 @@ export function lowerLibraryNamespaces(
       return name;
     }
     return library !== undefined && isRenamedAnyway(library, upper)
-      ? bareLibraryType(name)
+      ? bareLibraryType(name, undefined, library)
       : name;
   };
 
@@ -2222,7 +2239,20 @@ export function lowerLibraryNamespaces(
             arguments: [],
             sourceSpan: mock.sourceSpan,
           };
-          lowerNode(call, mock.functionName.includes(".") ? locals : none);
+          const [ns = "", name, ...rest] = mock.functionName.split(".");
+          const visible = new Set(name === undefined ? none : locals);
+          // Nor does a variable named like the library: only a FUNCTION is mocked
+          if (
+            name !== undefined &&
+            rest.length === 0 &&
+            namespaces
+              .get(ns.toUpperCase())
+              ?.functions.has(name.toUpperCase()) === true
+          ) {
+            visible.delete(ns.toUpperCase());
+            throughOuter.add(call.sourceSpan);
+          }
+          lowerNode(call, visible);
           mock.functionName = call.functionName;
           if (call.namespaceLibrary !== undefined) {
             mock.namespaceLibrary = call.namespaceLibrary;
@@ -2833,10 +2863,15 @@ export function lowerTestFileLibraryNamespaces(
       ),
     );
   });
+  // A compiled program's own `ABS` is `ABS_` by now; a test writes the declared name
+  const written =
+    sourceAst === undefined ? undefined : declaredPouNames(sourceAst);
+  const declaredName = (name: string): string =>
+    written?.get(name.toUpperCase()) ?? name;
   const sourcePrograms: ProgramDeclaration[] = (sourceAst?.programs ?? []).map(
     (p) => ({
       kind: "ProgramDeclaration",
-      name: p.name,
+      name: declaredName(p.name),
       varBlocks: [],
       methods: [],
       actions: [],
@@ -2848,7 +2883,7 @@ export function lowerTestFileLibraryNamespaces(
     sourceAst?.functions ?? []
   ).map((f) => ({
     kind: "FunctionDeclaration",
-    name: f.name,
+    name: declaredName(f.name),
     returnType: intType(f.sourceSpan),
     varBlocks: [],
     body: [],
@@ -2858,7 +2893,7 @@ export function lowerTestFileLibraryNamespaces(
     sourceAst?.functionBlocks ?? []
   ).map((f) => ({
     kind: "FunctionBlockDeclaration",
-    name: f.name,
+    name: declaredName(f.name),
     isAbstract: false,
     isFinal: false,
     varBlocks: [],
@@ -2873,7 +2908,7 @@ export function lowerTestFileLibraryNamespaces(
     sourceAst?.interfaces.filter((i) => i.library === undefined) ?? []
   ).map((i) => ({
     kind: "InterfaceDeclaration",
-    name: i.name,
+    name: declaredName(i.name),
     varBlocks: [],
     methods: [],
     properties: [],
