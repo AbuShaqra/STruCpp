@@ -40,6 +40,7 @@ FUNCTION F_Outs : BOOL VAR_IN_OUT io : INT; END_VAR VAR_OUTPUT o : INT; END_VAR 
 FUNCTION F_Void VAR_INPUT n : INT; END_VAR n := 1; END_FUNCTION
 FUNCTION INTERNAL F_Int : INT F_Int := 1; END_FUNCTION
 FUNCTION MID : INT VAR_INPUT q : INT; END_VAR MID := q; END_FUNCTION
+FUNCTION ABS : INT VAR_INPUT n : INT; END_VAR ABS := n + 3; END_FUNCTION
 FUNCTION_BLOCK FB_Same VAR_OUTPUT q : INT; END_VAR
 METHOD PUBLIC M : INT M := 1; END_METHOD
 q := F_Same(2);
@@ -341,4 +342,158 @@ it("a build without tests emits the library's C++ unchanged", () => {
   };
   expect(of(false)).not.toContain("_mock");
   expect(of(true)).toContain("extern IEC_INT (*F_SAME_mock)();");
+});
+
+/** A block variable hides La's ABS and MID, which the block calls through La. */
+const HIDDEN = `FUNCTION_BLOCK FB_Hid VAR_OUTPUT q : INT; END_VAR VAR ABS : INT; MID : INT; END_VAR
+q := La.ABS(1) + La.MID(1);
+END_FUNCTION_BLOCK
+PROGRAM Main VAR h : FB_Hid; r : INT; END_VAR
+h(); r := ABS(1) + MID(1);
+END_PROGRAM
+`;
+const OWN_ABS =
+  "FUNCTION ABS : INT VAR_INPUT n : INT; END_VAR ABS := n + 30; END_FUNCTION\n";
+
+describe.skipIf(!hasGpp)("a library's name in a test beside another", () => {
+  it(
+    "calls and mocks a library's ABS that a block's variable hides",
+    async () => {
+      const text = await testRun(
+        HIDDEN,
+        `TEST 'calls' ASSERT_EQ(ABS(1), 4); ASSERT_EQ(MID(1), 1); ASSERT_EQ(La.ABS(1), 4); ASSERT_EQ(MAX(1, 2), 2);
+Main(); ASSERT_EQ(Main.r, 5); ASSERT_EQ(Main.h.q, 5); END_TEST
+TEST 'a variable' VAR ABS : INT := 7; END_VAR ASSERT_EQ(ABS, 7); ASSERT_EQ(La.ABS(ABS), 10); END_TEST
+TEST 'bare mocks' MOCK_FUNCTION ABS RETURNS 20; MOCK_FUNCTION MID RETURNS 9; Main();
+ASSERT_EQ(Main.r, 29); ASSERT_EQ(Main.h.q, 29); END_TEST
+TEST 'after' Main(); ASSERT_EQ(Main.r, 5); END_TEST
+`,
+      );
+      expect(text).toContain("4 tests, 4 passed, 0 failed");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "leaves the project's own ABS before the library's",
+    async () => {
+      const text = await testRun(
+        `${OWN_ABS}FUNCTION_BLOCK FB_Hid VAR_OUTPUT q : INT; END_VAR VAR ABS : INT; END_VAR
+q := La.ABS(1);
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Own VAR_OUTPUT q : INT; END_VAR q := ABS(1); END_FUNCTION_BLOCK
+`,
+        `SETUP VAR h : FB_Hid; o : FB_Own; END_VAR END_SETUP
+TEST 'calls' h(); o(); ASSERT_EQ(ABS(1), 31); ASSERT_EQ(La.ABS(1), 4);
+ASSERT_EQ(h.q, 4); ASSERT_EQ(o.q, 31); END_TEST
+TEST 'own mocked' MOCK_FUNCTION ABS RETURNS 7; h(); o(); ASSERT_EQ(h.q, 4); ASSERT_EQ(o.q, 7); END_TEST
+TEST 'library mocked' MOCK_FUNCTION La.ABS RETURNS 8; h(); o(); ASSERT_EQ(h.q, 8); ASSERT_EQ(o.q, 31); END_TEST
+`,
+      );
+      expect(text).toContain("3 tests, 3 passed, 0 failed");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "mocks through a library's name that a variable has too",
+    async () => {
+      const text = await testRun(
+        "VAR_GLOBAL Lb : INT := 6; END_VAR\n" +
+          TWO.replace("Lb.F_Same(1)", "0"),
+        `TEST 'local' VAR La : INT := 5; u : FB_Use; END_VAR MOCK_FUNCTION La.F_Same RETURNS 9; u();
+ASSERT_EQ(La, 5); ASSERT_EQ(u.a, 9); END_TEST
+TEST 'global' VAR u : FB_Use; END_VAR MOCK_FUNCTION Lb.F_Same RETURNS 9; u();
+ASSERT_EQ(Lb, 6); ASSERT_EQ(u.a, 101); ASSERT_EQ(u.c, 9); END_TEST
+`,
+      );
+      expect(text).toContain("2 tests, 2 passed, 0 failed");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "refuses a PROGRAM's call as a value, and runs it as a statement",
+    async () => {
+      const source =
+        "PROGRAM F_Same VAR x : INT; END_VAR x := x + 1; END_PROGRAM\n";
+      const [refused, ran] = await Promise.all([
+        testRun(
+          source,
+          "TEST 'v' VAR k : INT; END_VAR k := F_Same(); ASSERT_EQ(F_Same(1), 1); END_TEST\n",
+        ),
+        testRun(
+          source,
+          "TEST 's' F_Same(); ASSERT_EQ(F_Same.x, 1); ASSERT_EQ(La.F_Same(1), 101); END_TEST\n",
+        ),
+      ]);
+      expect(
+        refused.match(
+          /error: PROGRAM F_SAME has no result: call it as a statement/g,
+        ),
+      ).toHaveLength(2);
+      expect(ran).toContain("1 test, 1 passed, 0 failed");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "keeps the standard ABS beside a TYPE or PROGRAM of its name",
+    async () => {
+      const blocks = `FUNCTION_BLOCK FB_Lib VAR_OUTPUT q : INT; END_VAR q := La.ABS(1); END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Std VAR_OUTPUT q : INT; END_VAR q := ABS(1); END_FUNCTION_BLOCK
+`;
+      const test = `TEST 't' VAR l : FB_Lib; s : FB_Std; END_VAR l(); s(); ASSERT_EQ(l.q, 4); ASSERT_EQ(s.q, 1);
+ASSERT_EQ(ABS(1), 1); ASSERT_EQ(La.ABS(1), 4); END_TEST
+`;
+      const texts = await Promise.all([
+        testRun(
+          `TYPE ABS : STRUCT a : INT; END_STRUCT END_TYPE\n${blocks}`,
+          test,
+        ),
+        testRun(`TYPE ABS : (a1, a2); END_TYPE\n${blocks}`, test),
+        testRun(
+          "PROGRAM ABS VAR_INPUT i : INT; END_VAR END_PROGRAM\n",
+          "TEST 'p' ASSERT_EQ(ABS(-3), 3); ABS(i := 2); ASSERT_EQ(ABS.i, 2); END_TEST\n",
+          { libs: ["lb"] },
+        ),
+      ]);
+      texts.push(
+        await testRun(
+          ["MEMCPY", "MEMSET", "MEMMOVE", "MEMCMP"]
+            .map((name) => `PROGRAM ${name} END_PROGRAM\n`)
+            .join(""),
+          `TEST 'm' VAR x, y : INT; n : PVOID; END_VAR x := 5; n := MEMCPY(ADR(y), ADR(x), 2); ASSERT_EQ(y, 5);
+ASSERT_EQ(MEMCMP(ADR(y), ADR(x), 2), 0); n := MEMSET(ADR(y), 0, 2); ASSERT_EQ(y, 0);
+n := MEMMOVE(ADR(y), ADR(x), 2); ASSERT_EQ(y, 5); END_TEST
+`,
+          { libs: ["lb"] },
+        ),
+      );
+      for (const text of texts) {
+        expect(text).toContain("1 test, 1 passed, 0 failed");
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "calls the memory functions through their library beside variables of their names",
+    async () => {
+      const text = await testRun(
+        `FUNCTION_BLOCK FB_Mem VAR_OUTPUT q : INT; END_VAR
+VAR MEMCPY, MEMSET, MEMMOVE, MEMCMP, x, y : INT; END_VAR
+x := 5; Tc2_System.MEMCPY(ADR(y), ADR(x), 2); q := y; Tc2_System.MEMSET(ADR(y), 0, 2); q := q + y;
+Tc2_System.MEMMOVE(ADR(y), ADR(x), 2); q := q + y; MEMCPY := 3; q := q + MEMCPY;
+IF Tc2_System.MEMCMP(ADR(x), ADR(y), 2) = 0 THEN q := q + 100; END_IF
+END_FUNCTION_BLOCK
+`,
+        `TEST 'm' VAR u : FB_Mem; MEMCPY : INT := 4; a : INT := 7; b : INT; END_VAR u(); ASSERT_EQ(u.q, 113);
+Tc2_System.MEMCPY(ADR(b), ADR(a), 2); ASSERT_EQ(b, 7); ASSERT_EQ(MEMCPY, 4); END_TEST
+`,
+      );
+      expect(text).toContain("1 test, 1 passed, 0 failed");
+    },
+    TIMEOUT,
+  );
 });

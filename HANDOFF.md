@@ -18,10 +18,12 @@ This file is the summary; that file is the detail.
   (`LEN`, `ABS`, `MEMCPY`, a dialect's own library) are refused. No switch: the test syntax is ours, `MyLib.F` follows `library_namespaces`.
   A test's plain call of a library FUNCTION that a variable renamed in C++ (`F__LIB`) takes that name too now (`isRenamedAnyway`; g++ failed before).
   Tests: `tests/integration/mock-library-functions-e2e.test.ts`.
-  Open, minor: where a variable named like the library hides it, `MOCK_FUNCTION MyLib.F` says "a METHOD cannot be mocked" instead of naming the variable.
-  Open, older, rare, found by its review: a library's own `ABS` or `LEN` that a block variable of the name hides, with `MyLib.ABS(1)` called there: a test's
-  bare `ABS(1)` runs the compiler's without a message, and a bare `MOCK_FUNCTION LEN` is refused (qualified ones are right); a test's bare call of a library
-  FUNCTION beside a PROGRAM of the name, `MyLib.F` used there too, fails in g++ (`'F_LIB' was not declared`).
+  Its three open points are fixed (2026-12-27, same tests): a bare `ABS(1)` or `LEN(1)`, in a source or a test, is the user library's FUNCTION also where
+  `MyLib.ABS(1)` beside a variable of the name renamed it (`calledOwner`: the standard functions' library was taken as its owner); a PROGRAM's call as a value
+  in a test is refused as in a source (g++ failed before); a variable named like the library does not hide `MOCK_FUNCTION MyLib.F`: only a FUNCTION is mocked.
+  `lowerTestFileLibraryNamespaces` knows the program's declarations by their declared names: an own `ABS` is `ABS_` by then, and comes before a library's.
+  From its review: `Tc2_System.MEMCPY(...)` beside a variable `MEMCPY` is written `::strucpp::MEMCPY` (g++ failed). Kept: a test reaches the standard `ABS`
+  or `MEMCPY` beside a PROGRAM of the name, where a source is refused. A bare `LEN('abc')` where a user library has a LEN means the library's, also beside a variable LEN.
 - **Seven findings after the dialect libraries (2026-12-26, asked by the user).** Fixed, with what XAE 4026 does (build only):
   a wrong argument of any library's FUNCTION is `Argument 'STR' of 'LEN' expects STRING, got INT` (`nameLibraryArguments`, `type-checker.ts`); messages never
   show `CONCAT__L` (`respellClashRenames`); `Tc2_System.MEMCPY` works beside a library's own `MEMCPY` (`clash-renames.ts`, `emittedFunctionName` in

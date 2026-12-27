@@ -393,7 +393,9 @@ interface CaseValues {
 
 /** The C++ name of the FUNCTION `call` names: the runtime's own where the sources reach it beside another of its name. */
 function emittedFunctionName({ functionName }: FunctionCallExpression): string {
-  return declaredBeside(functionName, MEMORY_LIBRARY);
+  const name = declaredBeside(functionName, MEMORY_LIBRARY);
+  // What it is beside may be a variable, which hides the bare name in C++ too
+  return name === functionName ? name : `::strucpp::${name}`;
 }
 
 /** What a call may change or read beyond its arguments' values (see callEffects). */
